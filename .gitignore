@@ -1,0 +1,31 @@
+# ---- Dependencies ----
+node_modules/
+
+# ---- LocalBridge runtime / credential / audit / status (NEVER commit) ----
+*.jsonl
+workspaces.json
+config.json
+bridge-status.json
+*.audit
+
+# ---- Archives / binaries ----
+*.zip
+*.tar.*
+*.tgz
+*.7z
+
+# ---- Reference / sandbox material not part of the deliverable ----
+reference-windows-bridge/
+upgrade-sandbox/
+
+# ---- Logs ----
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+
+# ---- OS / editor ----
+.DS_Store
+*.swp
+*~
+.idea/
+.vscode/

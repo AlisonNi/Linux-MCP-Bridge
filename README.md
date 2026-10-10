@@ -1,0 +1,270 @@
+# LocalBridge Linux / RK3588
+
+> **开发版（development / reference implementation）**：用于在 Linux aarch64 开发板（RK3588）上，把指定项目目录以 MCP（Model Context Protocol）方式安全地暴露给远程 AI 编码助手。Coding 优先，桌面控制分阶段。
+
+**English abstract:** A workspace-scoped MCP bridge for Linux aarch64 (RK3588). It serves a per-workspace token-authenticated Streamable-HTTP MCP endpoint on `127.0.0.1:6793`, optionally reachable from the internet through a Cloudflare Quick Tunnel. Provides safe file search / paged read / version-checked write / Git read-only / sandboxed command execution, plus optional X11 + AT-SPI desktop control. Default bind is loopback; web clients that send an `Origin` header are rejected by design.
+
+---
+
+## 这是什么
+
+LocalBridge 是一个**工作区级**的 MCP 网桥服务：
+
+- 每个"工作区"就是一个被授权给 AI 助手访问的项目文件夹。
+- 每个工作区有独立的随机令牌（token），令牌直接写在连接 URL 路径里，即 `.../mcp/<token>`（这是 bearer 凭据）。
+- 同一服务进程可以同时承载多个工作区，各用自己的令牌与权限。
+- 默认只监听本机 `127.0.0.1:6793`；需要远程访问时，再用 `cloudflared` Quick Tunnel 临时对外暴露（限时、地址每次变化）。
+
+它不是通用 root shell，也不是 Windows 版 LocalBridge 的 1:1 移植；它的设计目标是**可搜索、可分页、可局部提交、有权限边界、可审计、可急停**的远程 Coding MCP。
+
+---
+
+## 平台要求
+
+| 项目 | 要求 |
+|---|---|
+| 架构 / 系统 | Linux `aarch64`（已在 RK3588 / Ubuntu 20.04.6 LTS / GNOME X11 验证） |
+| Node.js | **≥ 24**（开发用 v24.21.0 linux-arm64 验证） |
+| 命令沙箱 | 可选 `bubblewrap`（`bwrap`）；缺失时命令默认被拒，需本机用户显式同意无沙箱运行 |
+| 桌面控制 | 系统 `python3` + `python3-gi` + `gir1.2-atspi-2.0` + `gir1.2-gtk-3.0`，X11 会话且 X 服务器有 XTEST 扩展（**不能用 conda 的 python**） |
+| 公网隧道 | 可选 `cloudflared`（Quick Tunnel，仅测试用途） |
+
+---
+
+## 特性
+
+- **强 Coding 工具集**：glob 查找、受限全文/正则搜索（遵守 `.gitignore`）、按行/字节分页读取（带 SHA-256 版本号）、版本校验的整文件写入与精确文本补丁、Git 只读 `status`/`diff`。
+- **受控命令执行**：`run_command` 在 bubblewrap 沙箱中运行（系统目录只读，仅工作区与私有 `/tmp` 可写），带回显 token、超时、进程组取消、按会话归属的输出。
+- **桌面控制（可选）**：AT-SPI 控件操作（GTK 应用）＋ X11 截图/键鼠（任意顶层窗口），含锁屏保护、桌面快捷键拦截、系统界面不可控、独占租约。
+- **多工作区 + 多会话**：一个服务承载最多 24 个工作区，最多 24 个并发 MCP 会话；每个工作区独立令牌与权限。
+- **最小权限与可审计**：每工具按 `read / write / shell / desktop` 细分授权；审计日志不记录命令文本、文件正文或令牌。
+- **急停**：`scripts/lb panic` 立即关隧道、断会话、杀命令、停服务。
+- **本机管理 CLI**：全部授权操作只能在板子本机通过 `scripts/lb` 完成，远程 MCP 不能自我提权。
+- **Skills 指引框架**：新增只读工具 `list_skills` / `get_skill`，用于发现并读取安装在全局（`$XDG_DATA_HOME/localbridge-linux/skills`）或工作区 `.skills/` 的指引文件夹（`SKILL.md` + YAML frontmatter）。Skills 是给 Agent 跟随的操作手册，**不是可调用工具**，只读、不执行、不安装、不修改。
+- **MCP 工具注解**：每个工具按 `read / write / shell / desktop` 权限自动暴露 `readOnlyHint` / `openWorldHint` 等注解（纯元数据，不改变任何运行行为），便于客户端在写 / 命令 / 越界操作前给出提示。
+
+---
+
+## 架构概览
+
+```
+MCP 客户端（如 Arena / Claude / 任意支持 Streamable HTTP 的客户端）
+   │  URL: http(s)://host/mcp/<workspace-token>
+   ▼
+LocalBridge 服务（Node.js，默认仅 127.0.0.1:6793）
+   ├─ 令牌路由：/mcp/:token → 匹配唯一工作区（404 若不匹配）
+   ├─ 每工作区权限：enabled / write / shell / desktop
+   ├─ 会话：每连接一个 McpServer 实例，最多 24 个；命令与桌面租约按会话归属
+   ├─ 文件能力：路径防越界、读取版本、写入授权、Git 只读
+   ├─ 命令任务：bubblewrap 沙箱，非完整安全边界
+   └─ 桌面后端：X11（截图/键鼠）+ AT-SPI（控件树/动作）
+        │（公网时）Cloudflare Quick Tunnel（限时、地址随机变化）
+```
+
+服务基于 Express + `@modelcontextprotocol/sdk` 的 `StreamableHTTPServerTransport`（`enableJsonResponse`），无图形界面、可无头运行。
+
+---
+
+## 工具清单
+
+随工作区权限动态注册：
+
+### 基础 / Coding（始终可用，共 12 项）
+
+| 工具 | 说明 |
+|---|---|
+| `connection_info` | 连接/会话恢复信息；提示副作用操作不要盲目重放 |
+| `workspace_info` | 当前工作区身份与权限（read/write/shell/desktop/git） |
+| `list_directory` | 安全目录列表（分页、排除保护路径与链接） |
+| `find_files` | 受限 glob 查找（排除 `node_modules`、构建产物、凭据目录） |
+| `search_files` | 受限文本搜索（默认字面量，`isRegex` 时为限时正则，遵守 `.gitignore`） |
+| `read_file` | UTF-8 分页读取，返回行号、总行数、SHA-256 版本 |
+| `write_file` | 版本校验的整文件替换（已有文件需最新 `expectedVersion`，新文件用 `new`） |
+| `apply_patch` | 版本校验的精确文本补丁（每处 oldText 必须唯一，支持 dry run） |
+| `git_status` | 工作区内只读 Git 状态（不拼 shell） |
+| `git_diff` | 工作区内只读、受限 Git diff |
+| `list_skills` | 发现已安装的 Skills 指引文件夹（全局目录 + 工作区 `.skills/`），返回 name/title/description/目录/SKILL.md 路径；只读，不执行 |
+| `get_skill` | 读取某个 Skill 文件夹内的文件（默认 `SKILL.md`，支持引用文件），只读、防路径穿越、1 MiB 上限 |
+
+### 命令（仅 `shell=true` 工作区注册，共 3 项）
+
+| 工具 | 说明 |
+|---|---|
+| `run_command` | 在沙箱中启动 bash 命令，立即返回 `jobId` 与 `sandboxed` 标志 |
+| `get_command_output` | 查询任务状态与输出末尾（running / exited / killed 等） |
+| `cancel_command` | SIGTERM 后兜底 SIGKILL 终止进程组 |
+
+### 桌面（仅 `desktop=true` 工作区注册，共 17 项）
+
+`desktop_list_windows`、`desktop_acquire`、`desktop_release`、`uia_dump_tree`、`uia_find_elements`、`uia_invoke`、`uia_set_value`、`uia_read_text`、`uia_focus`、`desktop_screenshot`、`desktop_wait_window`、`desktop_move`、`desktop_click`、`desktop_drag`、`desktop_scroll`、`desktop_type_text`、`desktop_press_keys`。
+
+> 全部开启时共 **32 项**工具（基础 12 + 命令 3 + 桌面 17）。工具的权限在会话建立时确定，修改权限后客户端需重新 `initialize`。
+
+---
+
+## 安装
+
+```bash
+# 1) 准备 Node.js ≥ 24（arm64），并将其加入 PATH
+export PATH="$HOME/.local/opt/node-v24.21.0-linux-arm64/bin:$PATH"
+node -v   # 期望 v24.x
+
+# 2) 获取项目并安装依赖（不要复制 Windows 二进制 / node_modules）
+cd LocalBridge-Linux-RK3588
+npm ci --ignore-scripts --no-audit --no-fund
+
+# 3) 运行语法检查与自动化测试
+npm run check
+npm test
+```
+
+- 桌面控制依赖系统 `python3` 与 `gir1.2-atspi-2.0` / `gir1.2-gtk-3.0`，见 `docs/DESKTOP.md`。
+- 命令沙箱依赖 `bubblewrap`（`bwrap`）；未安装时命令会被拒绝并提示需本机确认无沙箱运行。
+
+---
+
+## 快速开始（本机 loopback）
+
+所有管理命令都在**板子本机**执行，项目目录下用 `scripts/lb`。
+
+### 1. 初始化工作区
+
+```bash
+scripts/lb init /absolute/path/to/project "我的项目"
+```
+
+- 必须使用**绝对路径**。
+- 配置写入用户目录 `~/.config/localbridge-linux/workspaces.json`（权限 600，不在项目目录内）。
+- 新建**非公网**工作区默认：`enabled=true`、`write=true`、`shell=true`（命令在沙箱中运行）、`desktop=false`。已存在的工作区保持原设置。
+
+### 2. 启动服务（仅本机）
+
+```bash
+scripts/lb start
+scripts/lb status      # 确认 state: running
+```
+
+### 3. 取得连接地址（含令牌，注意保密）
+
+```bash
+scripts/lb url
+```
+
+输出形如 `我的项目 [<id>]: http://127.0.0.1:6793/mcp/<token>`。**这就是 bearer 凭据，不要截图、不要贴进聊天或仓库。**
+
+### 4. 在 MCP 客户端中连接
+
+- 传输方式：**Streamable HTTP**。
+- 地址：上一步输出的完整 `http://127.0.0.1:6793/mcp/<token>`（公网见下一节）。
+- 令牌在 URL 路径里，不需要单独的 `Authorization` 头。
+
+> 本机客户端（与板子同一台机器，或通过 SSH 端口转发到本机）可直接用上面的 loopback 地址。
+
+---
+
+## 远程访问（公网隧道）
+
+```bash
+# 临时公开 2 小时（默认 12，范围 1–72）；需要手动输入 PUBLIC 确认
+scripts/lb start --public 2
+scripts/lb url          # 此时输出 https://<随机隧道域名>/mcp/<token>
+```
+
+- 所有已启用工作区同时对外，各用自己的令牌与本地权限（含 write/shell/desktop）。
+- 到时服务**自动停止**；Quick Tunnel 地址每次重连都会变，旧地址立即失效，需在客户端更新。
+- 公网模式前置检查：每个已启用工作区根目录必须是 `700`，运行时代码/依赖/node 必须在 HOME 下且不可被组或其他用户写，否则拒绝启动。
+
+### 多工作区 / 多链接
+
+- **一条隧道、每工作区一个链接（推荐）**：`scripts/lb start --public` 开一条隧道，服务承载所有已启用工作区；`scripts/lb url` 为每个工作区打印独立 `https://<host>/mcp/<token>`，天然指向不同工作区。
+- **分端口真·多开**：用 `scripts/public-session.sh` 或环境变量 `LOCALBRIDGE_CONFIG_PATH` / `LOCALBRIDGE_PORT` / `LOCALBRIDGE_STATUS_PATH` 各起独立实例（详见 `docs/BEGINNER_GUIDE.md` 第八节）。
+
+---
+
+## 工作区与权限管理
+
+```bash
+scripts/lb list                       # 列出工作区（不显示令牌）
+scripts/lb add /abs/dir "名字"        # 追加工作区（最多 24 个）
+scripts/lb remove ID                  # 删除工作区（不会删文件夹；最后一个只能 disable）
+scripts/lb set-write  ID on|off       # 文件写权限
+scripts/lb set-shell  ID on|off       # 命令执行（非沙箱警告；关闭后约 3 秒杀掉运行中的命令）
+scripts/lb set-desktop ID on|off      # 桌面控制（需重启服务生效）
+scripts/lb enable ID / disable ID     # 启用 / 停用
+scripts/lb rotate ID                  # 立即作废旧地址，生成新令牌
+scripts/lb stop                       # 正常停止
+scripts/lb panic                      # 急停：关隧道、断会话、杀命令、停服务
+scripts/lb logs 50                    # 查看最近 50 行日志
+```
+
+> `set-shell`/`set-desktop` 开启后，已连上的会话需重新 `initialize` 才能看到新工具。配置改动会被看门狗按约 3 秒周期重新校验。
+
+---
+
+## 安全模型（务必阅读）
+
+1. **默认仅本机**：服务只绑定 `127.0.0.1`，不靠在 SSH 端执行 `show-url` 就声称公网可达。
+2. **令牌即凭据**：连接在 URL 路径里的 64 位十六进制令牌。泄露等同交出该工作区访问权；用 `rotate` 撤销。
+3. **权限按工作区、按工具**：读默认开放；写、命令、桌面分别授权；远程工具**不能**自行提升权限（无 GUI/无 API 可自开权限）。
+4. **命令不是沙箱的安全边界**：bubblewrap 让系统目录只读、仅工作区与 `/tmp` 可写，但仍共享内核与网络；板子无 bubblewrap 时命令以服务用户身份无沙箱运行。只对可信 Agent 开 `shell`。
+5. **审计不记录敏感内容**：仅记录工具名、结果、工作区 id、耗时；不记录命令文本、输出、文件正文或令牌。日志在用户状态目录，不落项目内。
+6. **桌面防护**：锁屏时截图/键鼠/切前台返回 `SCREEN_LOCKED`；`META`/`CTRL+ALT+…`/`ALT+TAB` 等系统快捷键被拒（`HOTKEY_BLOCKED`）；gnome-shell 等系统界面不可控；独占租约防止多会话抢同一窗口。
+7. **公网限时、可撤销**：`--public` 有时限，到期自动停；`panic` 立即全断。
+8. **开机不自动启动**：systemd 用户服务文件故意无 `[Install]` 段；重启板子后需手动 `scripts/lb start`。
+
+---
+
+## 已知限制与注意事项
+
+- **网页端浏览器直连可能被拒（"Connection failed"）**：出于防浏览器跨域滥用的设计，服务端对带 `Origin` 头的请求一律返回 `403 BROWSER_ORIGIN_DENIED`（`src/server.cjs`）。如果 MCP 客户端是从**浏览器上下文**发起连接，请求会带 `Origin`，从而被拒绝。解决方式：使用**服务端/代理侧**连接（不经浏览器直连），或使用不发 `Origin` 头的 MCP 客户端；不要把公网 URL 当作浏览器可直连的地址。
+- **仅 loopback 默认**：不开隧道时，只有本机或经 SSH 端口转发可达。公网必须 `--public` 或自建反向代理/隧道。
+- **Quick Tunnel 仅适合测试**：地址随机、每次重连变化、无 SLA、约 200 并发上限，部分网络会拦截 `trycloudflare`。长期使用建议 Cloudflare Access + 命名隧道。
+- **无 OAuth**：本项目用 token-in-path 认证，没有 OAuth 2.0 发现端点；要求 OAuth 握手的客户端无法连接。
+- **每会话无逐次本机确认**：公网开放写/命令时的"每次确认"尚未实现，属于后续安全措施。
+- **路径保护有边界**：文件工具的越界/符号链接/凭据目录限制对**已授权 shell**无效；shell 可访问工作区之外的用户文件。
+- **bubblewrap 缺失即无沙箱**：命令以服务用户身份运行，请确认权限边界符合预期。
+
+---
+
+## 测试
+
+```bash
+npm run check     # 全部源码语法检查 + 脚本 bash -n
+npm test          # node --test，覆盖文件/搜索/Git/版本写入/补丁/会话/权限/命令/沙箱/桌面/隧道/公网等
+```
+
+测试在隔离 Linux x86 / Node 20 与 RK3588 Linux arm64 / Node 24 双环境通过。桌面相关测试需要真实 X11 + AT-SPI 环境（`scripts/desktop-check.cjs`）。
+
+---
+
+## 目录结构
+
+```
+LocalBridge-Linux-RK3588/
+  src/            # 服务与模块：server / bridge / config / setup / files / search / git / jobs / audit / desktop / tunnel / public / skills
+  scripts/lb      # 本机管理 CLI（systemd 用户服务封装）
+  scripts/*.cjs   # 验收脚本（bridge-check / desktop-check 等）
+  docs/           # 详细文档（见下）
+  test/           # 自动化测试
+  ARCHITECTURE.md       # 模块映射与首版架构
+  MCP_CAPABILITIES.md   # 工具能力清单与增强规划
+  PROJECT_PLAN.md       # 持续状态与交接入口（含阶段计划）
+```
+
+## 文档索引
+
+- `docs/BEGINNER_GUIDE.md` — 板子重启后重连、添加工作区、端到端实测、多开链接
+- `docs/BRIDGE_SERVICE.md` — 后台服务、隧道自动重连、多工作区、急停
+- `docs/COMMANDS.md` — 命令执行与 bubblewrap 沙箱细节
+- `docs/DESKTOP.md` — X11 + AT-SPI 桌面控制与安全设计
+- `docs/NODE24_SETUP.md` — 板上 Node 24 用户目录安装与校验
+- `docs/BOARD_SCP.md` / `BOARD_LOOPBACK.md` / `BOARD_STAGING_CHECK.md` — 板上传输、loopback 验收、暂存哈希核对
+- `docs/REMOTE_ACCESS_PLAN.md` / `REFERENCE_BRIDGES_REVIEW.md` — 远程接入方案与参考桥接对比
+
+---
+
+## 状态与免责声明
+
+- 当前为 **Coding 优先的开发版**；RK3588 上自动化测试通过，但远程/正式公网开发工作流的完整验收仍按 `PROJECT_PLAN.md` 推进。
+- 不复制 Windows 原版的 UAC/管理员服务，不提供通用 root shell，不声称 Wayland 支持（当前目标为 X11）。
+- 仅供在**你自己拥有且可信**的开发板上、对**无机密**的测试/项目工作区使用。令牌、URL、会话 ID 切勿写入代码、日志或公开聊天。

@@ -1,0 +1,25 @@
+'use strict';
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs/promises');
+const path = require('node:path');
+const os = require('node:os');
+const { init, showUrl } = require('../src/setup.cjs');
+const { loadConfig } = require('../src/config.cjs');
+test('local setup creates private read-only config, never overwrites or stores credentials in project', async t => {
+  const base = await fs.mkdtemp(path.join(os.tmpdir(), 'lb-setup-'));
+  t.after(async () => fs.rm(base, { recursive: true, force: true }));
+  const root = path.join(base, 'project'), cfg = path.join(base, 'private', 'workspaces.json');
+  await fs.mkdir(root);
+  const auditPath = path.join(base, 'audit', 'audit.jsonl');
+  const result = await init(root, 'coding test', cfg, auditPath);
+  assert.equal(result.write, true);
+  assert.equal(result.shell, true);
+  assert.equal((await fs.stat(cfg)).mode & 0o077, 0);
+  assert.equal((await loadConfig(cfg))[0].root, root);
+  assert.equal((await fs.readdir(root)).length, 0);
+  const urls = await showUrl(6793, cfg);
+  assert.match(urls[0].url, /^http:\/\/127\.0\.0\.1:6793\/mcp\/[a-f0-9]{64}$/);
+  await assert.rejects(init(root, 'again', cfg, auditPath), /EEXIST/);
+  await assert.rejects(init(root, 'unsafe', path.join(root, 'config.json'), auditPath), /CONFIG_INVALID/);
+});
