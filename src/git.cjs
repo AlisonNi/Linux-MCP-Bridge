@@ -9,7 +9,8 @@ async function git(cwd, args, limit = MAX_OUTPUT) {
     const env = { PATH: process.env.PATH || '/usr/bin:/bin', HOME: process.env.HOME || '',
       LANG: 'C.UTF-8', GIT_OPTIONAL_LOCKS: '0', GIT_TERMINAL_PROMPT: '0', GIT_PAGER: 'cat',
       GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null' };
-    const child = spawn('git', ['--no-pager', '-C', cwd, '-c', 'core.fsmonitor=false', '-c', 'core.hooksPath=/dev/null',
+    // `--` terminates options but still allows Git pathspec magic/globs.
+    const child = spawn('git', ['--no-pager', '--literal-pathspecs', '-C', cwd, '-c', 'core.fsmonitor=false', '-c', 'core.hooksPath=/dev/null',
       '-c', 'diff.external=', '-c', 'submodule.recurse=false', ...args],
     { cwd, env, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
     let output = '', error = '', settled = false;
@@ -45,6 +46,6 @@ async function gitDiff(root, { path: relative = '.', file, staged = false } = {}
     args.push(file);
   }
   const output = await git(r.cwd, args);
-  return { repository: r.relativeRoot, staged, file: file || null, diff: output, clean: output.length === 0 };
+  return { repository: r.relativeRoot, staged, file: file || null, diff: output, diffEmpty: output.length === 0, clean: output.length === 0 };
 }
 module.exports = { gitStatus, gitDiff };

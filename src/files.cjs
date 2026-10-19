@@ -10,6 +10,9 @@ const locks = new Set();
 // .git is visible and writable (owner decision 2026-10-08). Other names below stay protected.
 const forbidden = new Set(['.ssh', '.aws', '.azure', '.gnupg', 'node_modules', '.venv', '__pycache__']);
 const sha = bytes => 'sha256:' + crypto.createHash('sha256').update(bytes).digest('hex');
+// Shared by file reads/patches and search (including regex workers).
+// ignoreBOM=true disables BOM consumption, retaining U+FEFF in the decoded text.
+function decodeUtf8(bytes) { return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes); }
 function parts(relative, allowRoot = false) {
   if (relative === '.' && allowRoot) return [];
   if (typeof relative !== 'string' || !relative || relative.length > 1024 ||
@@ -24,7 +27,7 @@ function parts(relative, allowRoot = false) {
   }
   return p;
 }
-async function resolve(root, relative, { allowRoot = false, createLast = false } = {}) {
+async function resolve(root, relative, { allowRoot = false, createLast = false, allowMissingParents = false } = {}) {
   const p = parts(relative, allowRoot);
   const base = await fs.realpath(root);
   if (!(await fs.stat(base)).isDirectory()) throw new Error('WORKSPACE_NOT_DIRECTORY');
@@ -36,7 +39,10 @@ async function resolve(root, relative, { allowRoot = false, createLast = false }
       if (st.isSymbolicLink()) throw new Error('PATH_DENIED: symlink');
       if (i < p.length - 1 && !st.isDirectory()) throw new Error('PATH_DENIED: parent is not a directory');
     } catch (e) {
-      if (e.code === 'ENOENT' && createLast && i === p.length - 1) break;
+      if (e.code === 'ENOENT' && (allowMissingParents || (createLast && i === p.length - 1))) {
+        target = path.join(base, ...p);
+        break;
+      }
       throw e;
     }
   }
@@ -51,23 +57,52 @@ async function listDirectory(root, relative = '.', { limit = 200, offset = 0 } =
   const entries = (await fs.readdir(dir, { withFileTypes: true }))
     .filter(e => { try { parts(e.name); return !e.isSymbolicLink(); } catch { return false; } })
     .sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
-  return { path: relative, entries: entries.slice(offset, offset + limit).map(e => ({ name: e.name, type: e.isDirectory() ? 'directory' : e.isFile() ? 'file' : 'other' })),
+  const page = [];
+  for (const e of entries.slice(offset, offset + limit)) {
+    let st;
+    try { st = await fs.lstat(path.join(dir, e.name)); }
+    catch (error) { if (error.code === 'ENOENT') continue; throw error; }
+    // A directory entry replaced by a symlink during listing stays excluded.
+    if (st.isSymbolicLink()) continue;
+    page.push({ name: e.name, type: st.isDirectory() ? 'directory' : st.isFile() ? 'file' : 'other',
+      size: st.size, mtime: st.mtime.toISOString(), isSymlink: false });
+  }
+  return { path: relative, entries: page,
     offset, totalEntries: entries.length, hasMore: offset + limit < entries.length };
 }
 async function readRaw(root, relative) {
   const target = await resolve(root, relative);
   const st = await fs.lstat(target);
+  if (st.isDirectory()) {
+    const e = new Error('EISDIR: read_file requires a regular text file, not a directory');
+    e.code = 'EISDIR';
+    throw e;
+  }
   if (!st.isFile() || st.size > MAX_FILE_BYTES) throw new Error('FILE_LIMIT: regular file up to 4 MiB required');
   const bytes = await fs.readFile(target);
   if (bytes.length > MAX_FILE_BYTES || bytes.includes(0)) throw new Error('FILE_LIMIT: text file required');
   let text;
-  try { text = new TextDecoder('utf-8', { fatal: true }).decode(bytes); }
+  try { text = decodeUtf8(bytes); }
   catch { throw new Error('FILE_ENCODING: valid UTF-8 required'); }
   return { target, bytes, text, version: sha(bytes), mode: st.mode };
 }
+function lineEnding(text) {
+  let lf = false, crlf = false, bareCr = false;
+  for (let i = 0; i < text.length; i++) {
+    if (text[i] === '\r') {
+      if (text[i + 1] === '\n') { crlf = true; i++; }
+      else bareCr = true;
+    } else if (text[i] === '\n') lf = true;
+  }
+  return bareCr || (lf && crlf) ? 'mixed' : crlf ? 'crlf' : lf ? 'lf' : 'none';
+}
 async function readFile(root, relative, { startLine = 1, endLine, maxBytes = MAX_READ_BYTES } = {}) {
   if (!Number.isInteger(startLine) || startLine < 1 || (endLine !== undefined && (!Number.isInteger(endLine) || endLine < startLine)) ||
-      !Number.isInteger(maxBytes) || maxBytes < 1 || maxBytes > MAX_READ_BYTES) throw new Error('INVALID_READ_RANGE');
+      !Number.isInteger(maxBytes) || maxBytes < 1 || maxBytes > MAX_READ_BYTES) {
+    const error = new Error('INVALID_READ_RANGE: startLine/endLine are 1-based, endLine must be >= startLine, and maxBytes must be 1..524288');
+    error.details = { fields: ['startLine', 'endLine', 'maxBytes'], constraint: 'endLine >= startLine; 1 <= maxBytes <= 524288' };
+    throw error;
+  }
   const { text, bytes, version } = await readRaw(root, relative);
   const starts = text.length ? [0] : [];
   for (let i = 0; i < text.length; i++) if (text[i] === '\n' && i + 1 < text.length) starts.push(i + 1);
@@ -85,13 +120,28 @@ async function readFile(root, relative, { startLine = 1, endLine, maxBytes = MAX
   }
   const content = actualLast >= startLine ? text.slice(starts[startLine - 1], actualLast < totalLines ? starts[actualLast] : text.length) : '';
   const hasMore = actualLast < totalLines;
-  return { path: relative, version, bytes: bytes.length, totalLines, startLine, endLine: actualLast, content, hasMore,
+  const rangeStatus = totalLines === 0 ? 'empty-file' : startLine > totalLines ? 'beyond-eof' : 'content';
+  return { path: relative, version, bytes: bytes.length, totalLines, rangeStatus, lineEnding: lineEnding(text), hasUtf8Bom: text.startsWith('\ufeff'), startLine, endLine: actualLast, content, hasMore,
     nextStartLine: hasMore ? Math.max(startLine, actualLast + 1) : null };
 }
-async function writeFile(root, relative, content, expectedVersion) {
+async function createParentDirectories(root, relative) {
+  const parentParts = parts(relative).slice(0, -1);
+  for (let i = 0; i < parentParts.length; i++) {
+    const parent = parentParts.slice(0, i + 1).join('/');
+    const target = await resolve(root, parent, { createLast: true });
+    try { await fs.mkdir(target, { mode: 0o700 }); }
+    catch (e) { if (e.code !== 'EEXIST') throw e; }
+    // Resolve again rather than accepting EEXIST: it may be a file or symlink.
+    await resolve(root, parent);
+    if (!(await fs.lstat(target)).isDirectory()) throw new Error('PATH_DENIED: parent is not a directory');
+  }
+}
+async function writeFile(root, relative, content, expectedVersion, { createParents = false } = {}) {
   if (typeof content !== 'string' || Buffer.byteLength(content) > MAX_FILE_BYTES || content.includes('\0')) throw new Error('FILE_LIMIT: UTF-8 text up to 4 MiB required');
   if (expectedVersion !== 'new' && !/^sha256:[a-f0-9]{64}$/.test(expectedVersion || '')) throw new Error('VERSION_REQUIRED');
-  const target = await resolve(root, relative, { createLast: true });
+  if (typeof createParents !== 'boolean') throw new Error('INVALID_WRITE_OPTIONS: createParents must be boolean');
+  // Validate every component before creating anything, including protected names after missing parents.
+  const target = await resolve(root, relative, { createLast: true, allowMissingParents: createParents });
   if (locks.has(target)) throw new Error('FILE_BUSY');
   locks.add(target);
   let tmp;
@@ -106,6 +156,7 @@ async function writeFile(root, relative, content, expectedVersion) {
     } catch (e) { if (e.code !== 'ENOENT') throw e; }
     const currentVersion = previous === null ? 'new' : sha(previous);
     if (expectedVersion !== currentVersion) throw new Error('STALE_FILE: read current version before writing');
+    if (createParents) await createParentDirectories(root, relative);
     await resolve(root, relative, { createLast: true });
     tmp = path.join(path.dirname(target), '.lb-' + crypto.randomUUID() + '.tmp');
     await fs.writeFile(tmp, content, { flag: 'wx', mode: 0o600 });
@@ -118,25 +169,91 @@ async function writeFile(root, relative, content, expectedVersion) {
     return { path: relative, version: sha(Buffer.from(content)), bytes: Buffer.byteLength(content), created: previous === null };
   } finally { locks.delete(target); if (tmp) await fs.unlink(tmp).catch(() => {}); }
 }
+const MAX_CANDIDATE_LINES = 10;
+function textMatches(text, needle) {
+  if (!needle) return { count: 0, lines: [], truncated: false };
+  let count = 0, cursor = 0, line = 1;
+  const lines = [];
+  for (let at = text.indexOf(needle); at >= 0; at = text.indexOf(needle, at + 1)) {
+    count++;
+    if (lines.length < MAX_CANDIDATE_LINES) {
+      for (; cursor < at; cursor++) if (text[cursor] === '\n') line++;
+      lines.push(line);
+    }
+  }
+  return { count, lines, truncated: count > MAX_CANDIDATE_LINES };
+}
+function conflictDetails(text, oldText, hunkIndex, exact) {
+  let candidates = exact, diagnostics = [];
+  if (exact.count === 0) {
+    const normalizedText = text.replace(/\r\n/g, '\n');
+    const normalizedOld = oldText.replace(/\r\n/g, '\n');
+    const endings = textMatches(normalizedText, normalizedOld);
+    if (endings.count) {
+      candidates = endings;
+      diagnostics.push('LINE_ENDING_MISMATCH');
+    } else {
+      const whitespace = textMatches(normalizedText.replace(/^[\t ]+/gm, ''), normalizedOld.replace(/^[\t ]+/gm, ''));
+      if (whitespace.count) {
+        candidates = whitespace;
+        diagnostics.push('LEADING_WHITESPACE_MISMATCH');
+        if (oldText.includes('\r\n') !== text.includes('\r\n')) diagnostics.push('LINE_ENDING_MISMATCH');
+      } else {
+        const anchor = normalizedOld.split('\n').find(s => s.trim());
+        if (anchor) {
+          const lines = normalizedText.split('\n');
+          let count = 0;
+          const candidateLines = [];
+          for (let i = 0; i < lines.length; i++) if (lines[i].trim() === anchor.trim()) {
+            count++;
+            if (candidateLines.length < MAX_CANDIDATE_LINES) candidateLines.push(i + 1);
+          }
+          candidates = { count, lines: candidateLines, truncated: count > MAX_CANDIDATE_LINES };
+        }
+        diagnostics.push('CONTEXT_MISMATCH');
+        if (hunkIndex > 1) diagnostics.push('CHECK_EARLIER_HUNKS');
+      }
+    }
+  }
+  return { hunkIndex, matchCount: exact.count, candidateLines: candidates.lines,
+    candidateLinesTruncated: candidates.truncated, lineEnding: lineEnding(text), diagnostics };
+}
+function patchError(code, message, details) {
+  const e = new Error(code + ': ' + message);
+  e.details = details;
+  return e;
+}
 async function applyPatch(root, relative, expectedVersion, hunks, { dryRun = false } = {}) {
   if (typeof expectedVersion !== 'string' || !/^sha256:[a-f0-9]{64}$/.test(expectedVersion) ||
       !Array.isArray(hunks) || !hunks.length || hunks.length > 50 || typeof dryRun !== 'boolean') throw new Error('INVALID_PATCH');
   const old = await readRaw(root, relative);
   if (old.version !== expectedVersion) throw new Error('STALE_FILE');
   let result = old.text;
-  for (const h of hunks) {
+  for (let i = 0; i < hunks.length; i++) {
+    const h = hunks[i], hunkIndex = i + 1;
     if (!h || typeof h.oldText !== 'string' || !h.oldText || typeof h.newText !== 'string' ||
-        Buffer.byteLength(h.oldText) > 512 * 1024 || Buffer.byteLength(h.newText) > 512 * 1024) throw new Error('INVALID_PATCH_HUNK');
+        Buffer.byteLength(h.oldText) > 512 * 1024 || Buffer.byteLength(h.newText) > 512 * 1024) {
+      const emptyAnchor = h && h.oldText === '';
+      throw patchError('INVALID_PATCH_HUNK', emptyAnchor
+        ? 'hunk ' + hunkIndex + ' oldText must not be empty; insert using a non-empty anchor and include it in newText'
+        : 'hunk ' + hunkIndex + ' requires non-empty oldText and string newText, each up to 512 KiB',
+      { hunkIndex, matchCount: 0, candidateLines: [], candidateLinesTruncated: false,
+        lineEnding: lineEnding(result), diagnostics: [emptyAnchor ? 'USE_NON_EMPTY_ANCHOR' : 'INVALID_HUNK_FIELDS'] });
+    }
+    const exact = textMatches(result, h.oldText);
     const at = result.indexOf(h.oldText);
-    if (at < 0 || result.indexOf(h.oldText, at + 1) >= 0) throw new Error('PATCH_CONFLICT: oldText must match exactly once');
+    if (exact.count !== 1) throw patchError('PATCH_CONFLICT',
+      'hunk ' + hunkIndex + ' oldText has ' + exact.count + ' exact matches; ' +
+      (exact.count ? 'add surrounding context to match exactly once' : 'read the exact file text and check line endings, whitespace, and earlier hunks'),
+      conflictDetails(result, h.oldText, hunkIndex, exact));
     result = result.slice(0, at) + h.newText + result.slice(at + h.oldText.length);
     if (Buffer.byteLength(result) > MAX_FILE_BYTES) throw new Error('FILE_LIMIT');
   }
   const preview = { path: relative, previousVersion: old.version, proposedVersion: sha(Buffer.from(result)),
     bytesBefore: old.bytes.length, bytesAfter: Buffer.byteLength(result), hunksApplied: hunks.length };
   if (dryRun) return { ...preview, dryRun: true };
-  if (result === old.text) return { ...preview, unchanged: true };
+  if (result === old.text) return { ...preview, unchanged: true, version: old.version };
   const saved = await writeFile(root, relative, result, expectedVersion);
   return { ...preview, ...saved, dryRun: false };
 }
-module.exports = { MAX_FILE_BYTES, sha, parts, resolve, listDirectory, readFile, writeFile, applyPatch };
+module.exports = { MAX_FILE_BYTES, sha, decodeUtf8, parts, resolve, listDirectory, readFile, writeFile, applyPatch };

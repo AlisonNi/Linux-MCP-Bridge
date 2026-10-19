@@ -1,20 +1,22 @@
 #!/usr/bin/env bash
 # LocalBridge-Linux control command (systemd --user service; manual start only, never enabled at boot).
-# Usage: scripts/lb start [--public [HOURS]] | stop | panic | restart [--public [HOURS]] | status | url | logs [N]
-#        scripts/lb init /abs/dir [name] | list | add /abs/dir [name] | remove ID | set-write ID on|off | set-shell ID on|off | set-desktop ID on|off | enable ID | disable ID | rotate ID
+# Usage: scripts/lb start [--public|--named [HOURS]] | stop | panic | restart [--public|--named [HOURS]] | status | maintenance | named-check | url | logs [N]
+#        scripts/lb init /abs/dir [name] | list | add /abs/dir [name] | qa-create [name] | qa-check ID | worker-check | remove ID | set-write ID on|off | set-commands ID on|off | set-shell ID on|off | set-desktop ID on|off | enable ID | disable ID | rotate ID
 #   start           local only (127.0.0.1:6793)
 #   start --public [HOURS]  also Quick Tunnel with auto-reconnect: ALL enabled workspaces become reachable from the
 #                   internet with their own token and locally granted permissions (write/shell/desktop). Typed confirmation
 #                   required. The service stops by itself after HOURS (1-72, default 12).
 #   panic           emergency stop: closes the tunnel, drops all sessions, kills all commands, stops the service
+#   start --named [HOURS]  fixed HTTPS via LB_PUBLIC_BASE/LB_NAMED_CONFIG/LB_TUNNEL_NAME; 0 means until stopped
 #   url             prints full bearer URLs (contain tokens) - only in a private terminal
-# Env overrides: LB_NODE_DIR, LB_CLOUDFLARED, LB_PORT (default 6793), LB_SYSTEMCTL, LB_JOURNALCTL
+# Env overrides: LB_NODE_DIR, LB_CLOUDFLARED, LB_PORT, LB_TUNNEL_PROTOCOL (http2|auto|quic; default http2), LB_SYSTEMCTL, LB_JOURNALCTL
 set -euo pipefail
 umask 077
 PROJECT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
 NODE_DIR="${LB_NODE_DIR:-$HOME/.local/opt/node-v24.21.0-linux-arm64}"
 CFD="${LB_CLOUDFLARED:-$HOME/.local/opt/cloudflared-2026.9.3/cloudflared}"
 PORT="${LB_PORT:-6793}"
+TUNNEL_PROTOCOL="${LB_TUNNEL_PROTOCOL:-http2}"
 SYSTEMCTL="${LB_SYSTEMCTL:-systemctl}"
 JOURNALCTL="${LB_JOURNALCTL:-journalctl}"
 UNIT=localbridge.service
@@ -22,6 +24,7 @@ UNIT_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user"
 STATE="${XDG_STATE_HOME:-$HOME/.local/state}/localbridge-linux"
 STATUS="$STATE/bridge-status.json"
 ACK=I_UNDERSTAND_ALL_ENABLED_WORKSPACES_BECOME_PUBLIC
+PUBLIC_CONFIRMED=0
 NODE="$NODE_DIR/bin/node"
 export PATH="$NODE_DIR/bin:$PATH"
 
@@ -33,10 +36,64 @@ status_field() {  # prints a value from the status JSON (no tokens are stored th
   "$NODE" -e 'const s=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));const v=process.argv[2].split(".").reduce((o,k)=>o==null?o:o[k],s);if(v!=null)console.log(typeof v==="object"?JSON.stringify(v):v)' "$STATUS" "$1"
 }
 
-write_unit() {  # $1 = local|public  $2 = hours
+unit_value() { # Escape a literal systemd quoted value, including specifiers.
+  local value="$1"
+  [[ "$value" != *$'\n'* && "$value" != *$'\r'* ]] || die "newline in unit configuration"
+  value="${value//\\/\\\\}"; value="${value//\"/\\\"}"; value="${value//%/%%}"
+  printf '%s' "$value"
+}
+
+start_options() {
+  [[ "$TUNNEL_PROTOCOL" = http2 || "$TUNNEL_PROTOCOL" = auto || "$TUNNEL_PROTOCOL" = quic ]] || die "LB_TUNNEL_PROTOCOL must be http2, auto or quic"
+  [ -x "$NODE" ] || die "node not found at $NODE"
+  MODE=local; HOURS=12
+  [ "$#" -le 2 ] || die "too many start options"
+  case "${1:-}" in
+    '') ;;
+    --public) MODE=public ;;
+    --named) MODE=named ;;
+    *) die "unknown option $1" ;;
+  esac
+  if [ -n "${2:-}" ]; then HOURS="$2"; elif [ "$MODE" = named ]; then HOURS=0; fi
+  [[ "$HOURS" =~ ^[0-9]{1,2}$ ]] && [ "$HOURS" -le 72 ] || die "HOURS must be 1-72 (named also accepts 0)"
+  [ "$HOURS" -ge 1 ] || [ "$MODE" = named ] || die "HOURS must be 1-72"
+  if [ "$MODE" != local ]; then [ -x "$CFD" ] || die "cloudflared not found at $CFD"; fi
+  if [ "$MODE" = named ]; then
+    LB_CLOUDFLARED="$CFD" "$NODE" "$PROJECT/scripts/named-check.cjs" || die "named tunnel preflight failed"
+  fi
+}
+
+confirm_public() {
+  [ "$MODE" = local ] && return 0
+  [ "$PUBLIC_CONFIRMED" = 1 ] && return 0
+  echo "These ENABLED workspaces will be reachable from the internet (each with its own token and permissions):"
+  setup list | awk '/enabled=true/'
+  echo "commands=true allows commands; shell=false enforces sandbox, shell=true uses host Bash. write controls file tools; desktop controls the screen."
+  if [ "$HOURS" -eq 0 ]; then echo "Fixed HTTPS public until manually stopped (no expiry). Emergency stop: scripts/lb panic"
+  else echo "Public for at most $HOURS hour(s); fixed deadline survives automatic restarts. Then the service stops. Emergency stop: scripts/lb panic"; fi
+  local ans
+  read -r -p "Type PUBLIC to continue: " ans
+  [ "$ans" = PUBLIC ] || die "not confirmed; existing service was not changed"
+  PUBLIC_CONFIRMED=1
+}
+
+write_unit() {  # $1 = local|public|named  $2 = hours
   mkdir -p "$UNIT_DIR"
   local extra="" args=""
-  if [ "$1" = public ]; then extra="Environment=LOCALBRIDGE_PUBLIC_ACK=$ACK"$'\n'"Environment=LOCALBRIDGE_PUBLIC_HOURS=$2"; args=" --tunnel"; fi
+  if [ "$1" != local ]; then
+    extra="Environment=LOCALBRIDGE_PUBLIC_ACK=$ACK"$'\n'"Environment=LOCALBRIDGE_PUBLIC_HOURS=$2"; args=" --tunnel"
+    if [ "$2" -gt 0 ]; then
+      local deadline; deadline="$("$NODE" -e 'console.log(new Date(Date.now()+Number(process.argv[1])*3600000).toISOString())' "$2")"
+      extra+=$'\n'"Environment=LOCALBRIDGE_PUBLIC_UNTIL=$deadline"
+    fi
+    if [ "$1" = named ]; then
+      args=" --named"
+      extra+=$'\n'"Environment=LOCALBRIDGE_TUNNEL_MODE=named"
+      extra+=$'\n'"Environment=\"LOCALBRIDGE_PUBLIC_BASE=$(unit_value "$LB_PUBLIC_BASE")\""
+      extra+=$'\n'"Environment=\"LOCALBRIDGE_NAMED_CONFIG=$(unit_value "$LB_NAMED_CONFIG")\""
+      extra+=$'\n'"Environment=\"LOCALBRIDGE_TUNNEL_NAME=$(unit_value "$LB_TUNNEL_NAME")\""
+    fi
+  fi
   local tmp="$UNIT_DIR/.$UNIT.tmp"
   cat > "$tmp" <<EOF
 # Generated by scripts/lb. No [Install] section on purpose: this service is never started at boot.
@@ -49,6 +106,8 @@ WorkingDirectory=$PROJECT
 Environment=PATH=$NODE_DIR/bin:/usr/local/bin:/usr/bin:/bin
 Environment=LB_CLOUDFLARED=$CFD
 Environment=LOCALBRIDGE_PORT=$PORT
+Environment=LOCALBRIDGE_TUNNEL_PROTOCOL=$TUNNEL_PROTOCOL
+Environment=NODE_USE_ENV_PROXY=1
 $extra
 ExecStart=$NODE src/bridge.cjs$args
 KillMode=control-group
@@ -64,6 +123,7 @@ EOF
 }
 
 preflight() {
+  [[ "$TUNNEL_PROTOCOL" = http2 || "$TUNNEL_PROTOCOL" = auto || "$TUNNEL_PROTOCOL" = quic ]] || die "LB_TUNNEL_PROTOCOL must be http2, auto or quic"
   [ -x "$NODE" ] || die "node not found at $NODE"
   "$SYSTEMCTL" --user show-environment >/dev/null 2>&1 || die "systemd --user is not reachable from this session (see docs/BRIDGE_SERVICE.md)"
   active && die "service already running; use: scripts/lb status | stop | restart"
@@ -74,43 +134,62 @@ preflight() {
 }
 
 start() {
-  local mode=local hours=12
-  [ "${1:-}" = --public ] && mode=public
-  [ -n "${1:-}" ] && [ "$mode" != public ] && die "unknown option $1"
-  if [ "$mode" = public ] && [ -n "${2:-}" ]; then hours="$2"; fi
-  [[ "$hours" =~ ^[0-9]{1,2}$ ]] && [ "$hours" -ge 1 ] && [ "$hours" -le 72 ] || die "HOURS must be 1-72"
+  start_options "$@"
+  local mode="$MODE" hours="$HOURS"
   preflight
-  if [ "$mode" = public ]; then
+  if [ "$mode" != local ]; then
     [ -x "$CFD" ] || die "cloudflared not found at $CFD"
     pgrep -x cloudflared >/dev/null && die "another cloudflared is running"
-    echo "These ENABLED workspaces will be reachable from the internet (each with its own token and permissions):"
-    setup list | awk '/enabled=true/'
-    echo "write=true allows remote file changes; shell=true allows remote commands (NOT a sandbox); desktop=true allows remote control of GTK windows on this screen."
-    echo "Public for at most $hours hour(s); then the service stops by itself. Emergency stop: scripts/lb panic"
-    read -r -p "Type PUBLIC to continue: " ans
-    [ "$ans" = PUBLIC ] || die "not confirmed"
+    confirm_public
   fi
   write_unit "$mode" "$hours"
   "$SYSTEMCTL" --user start "$UNIT"
   for _ in $(seq 1 20); do [ "$(status_field state)" = running ] && [ "$(status_field pid)" = "$("$SYSTEMCTL" --user show -p MainPID --value "$UNIT")" ] && break; sleep 0.5; done
   active || { "$SYSTEMCTL" --user stop "$UNIT" 2>/dev/null || true; "$JOURNALCTL" --user -u "$UNIT" -n 20 --no-pager 2>/dev/null || true; die "service did not start (stopped; no restart loop)"; }
-  echo "started ($mode) on 127.0.0.1:$PORT"
-  if [ "$mode" = public ]; then
-    for _ in $(seq 1 90); do [ -n "$(status_field tunnel.url)" ] && break; sleep 1; done
+  echo "MCP started locally ($mode) on 127.0.0.1:$PORT"
+  if [ "$mode" != local ]; then
+    echo "Waiting for public HTTPS health (transport: $TUNNEL_PROTOCOL)..."
+    local wait_seconds=90
+    [ "$TUNNEL_PROTOCOL" = auto ] && wait_seconds=180
+    for _ in $(seq 1 "$wait_seconds"); do [ "$(status_field tunnel.health.state)" = healthy ] && break; active || break; sleep 1; done
     show_status
-    echo "Run 'scripts/lb url' in a private terminal and send the line(s) to the assistant."
+    if active && [ "$(status_field tunnel.health.state)" = healthy ]; then
+      echo "Public MCP is reachable. Run 'scripts/lb url' in a private terminal to copy the current address."
+    else
+      echo "Public MCP is not ready; the local service is retained for diagnosis/reconnect. Check 'scripts/lb status' for the cause; do not repeatedly restart." >&2
+      return 1
+    fi
   fi
 }
 
 show_status() {
-  if active; then echo "service: active (pid $("$SYSTEMCTL" --user show -p MainPID --value "$UNIT"))"; else echo "service: inactive"; fi
+  local live_pid="" label="last recorded state"
+  if active; then
+    live_pid="$("$SYSTEMCTL" --user show -p MainPID --value "$UNIT")"
+    echo "service: active (pid $live_pid)"
+    [ "$live_pid" = "$(status_field pid)" ] && label=state
+  else echo "service: inactive"; fi
   [ -f "$STATUS" ] || { echo "status file: none"; return 0; }
-  echo "state: $(status_field state)  version: $(status_field version)  public: $(status_field public)  until: $(status_field publicUntil)  workspaces: $(status_field workspaces)"
+  [ "$label" = state ] || echo "NOTE: saved status is historical; it does not confirm a running service or reachable tunnel."
+  echo "$label: $(status_field state)  version: $(status_field version)  public: $(status_field public)  until: $(status_field publicUntil)  workspaces: $(status_field workspaces)"
+  echo "public policy: $(status_field publicPolicy)  tunnel mode: $(status_field tunnel.mode)"
   [ -n "$(status_field stoppedAt)" ] && echo "stopped at: $(status_field stoppedAt)"
   echo "tunnel: $(status_field tunnel.state)  host: $(status_field tunnel.url)  addressChanged: $(status_field tunnel.addressChanged)  health: $(status_field tunnel.health.state)"
+  echo "transport: $(status_field tunnel.protocol)  effective: $(status_field tunnel.effectiveProtocol)  retries: $(status_field tunnel.retryCount)"
+  [ -z "$(status_field tunnel.error)" ] || echo "tunnel error: $(status_field tunnel.error)"
+  [ -z "$(status_field tunnel.diagnostic.code)" ] || echo "diagnosis: $(status_field tunnel.diagnostic.code) - $(status_field tunnel.diagnostic.message)"
+  [ -z "$(status_field tunnel.diagnostic.recovery)" ] || echo "next: $(status_field tunnel.diagnostic.recovery)"
+  [ -z "$(status_field tunnel.health.reason)" ] || echo "health error: $(status_field tunnel.health.reason)"
+  return 0
 }
 
 stop_service() { active && "$SYSTEMCTL" --user stop "$UNIT" || true; echo "service: $("$SYSTEMCTL" --user is-active "$UNIT" 2>/dev/null || true)"; }
+
+maintenance() {
+  active || die "service not running; no live maintenance inventory available"
+  [ "$(status_field pid)" = "$("$SYSTEMCTL" --user show -p MainPID --value "$UNIT")" ] || die "historical status; maintenance inventory refused"
+  LB_PORT="$(status_field port)" "$NODE" "$PROJECT/scripts/maintenance-check.cjs"
+}
 
 panic() {
   echo "EMERGENCY STOP"
@@ -127,10 +206,12 @@ panic() {
 
 url() {
   active || die "service not running"
+  [ "$(status_field pid)" = "$("$SYSTEMCTL" --user show -p MainPID --value "$UNIT")" ] || die "status belongs to an older process; wait for the current service to initialize"
   local host; host="$(status_field tunnel.url)"
   if [ "$(status_field public)" = true ]; then
     [ -n "$host" ] || die "tunnel not connected yet (state: $(status_field tunnel.state)); retry in a few seconds"
     [ "$(status_field tunnel.addressChanged)" = true ] && echo "NOTE: the tunnel reconnected with a NEW address; send the new line(s)."
+    [ "$(status_field tunnel.health.state)" = healthy ] || echo "NOTE: public self-check has not passed; this address is registered but reachability is unconfirmed."
     setup show-url "$host"
   else
     setup show-url "$PORT"
@@ -140,13 +221,17 @@ url() {
 cmd="${1:-status}"; shift || true
 case "$cmd" in
   start) start "$@" ;;
-  restart) stop_service >/dev/null; start "$@" ;;
+  restart) start_options "$@"; if active; then maintenance || die "restart refused: active jobs or unknown state; arrange a maintenance window"; fi; confirm_public; stop_service >/dev/null; start "$@" ;;
   stop) stop_service ;;
   panic) panic ;;
   status) show_status ;;
+  maintenance) maintenance ;;
+  named-check) LB_CLOUDFLARED="$CFD" "$NODE" "$PROJECT/scripts/named-check.cjs" ;;
   url) url ;;
   logs) "$JOURNALCTL" --user -u "$UNIT" -n "${1:-50}" --no-pager ;;
-  init|list|add|remove|set-write|set-shell|set-desktop|enable|disable|rotate) setup "$cmd" "$@" ;;
+  worker-check) "$NODE" "$PROJECT/scripts/worker-check.cjs" "$@" ;;
+  qa-check) "$NODE" "$PROJECT/scripts/qa-check.cjs" "$@" ;;
+  init|list|add|qa-create|remove|set-write|set-commands|set-shell|set-desktop|enable|disable|rotate) setup "$cmd" "$@" ;;
   -h|--help|help) sed -n '2,12p' "$0" ;;
   *) die "unknown command $cmd (use -h)" ;;
 esac

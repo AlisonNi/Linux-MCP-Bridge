@@ -4,8 +4,56 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs/promises');
 const path = require('node:path');
 const os = require('node:os');
-const { init, showUrl } = require('../src/setup.cjs');
+const { init, showUrl, createQaWorkspace } = require('../src/setup.cjs');
 const { loadConfig } = require('../src/config.cjs');
+const { checkQa } = require('../scripts/qa-check.cjs');
+test('local QA acceptance uses a disposable MCP instance and cleans only its generated child', async t => {
+  const base = await fs.mkdtemp(path.join(os.tmpdir(), 'lb-qa-accept-'));
+  t.after(() => fs.rm(base, { recursive: true, force: true }));
+  const root = path.join(base, 'project'), cfg = path.join(base, 'private/workspaces.json'), audit = path.join(base, 'audit/audit.jsonl');
+  await fs.mkdir(root); await init(root, 'original', cfg, audit);
+  const qa = await createQaWorkspace('QA', cfg, audit, base), before = await fs.readFile(cfg);
+  const files = (await fs.readdir(qa.root)).sort();
+  const report = await checkQa(qa.id, cfg);
+  assert.equal(report.passed, true); assert.equal(report.publicWorkspaceEnabled, false);
+  assert.equal(report.transport, 'isolated-loopback');
+  for (const item of ['running-job-session-resume', 'utf8-multipage-archive', 'no-command-replay', 'no-python-cache'])
+    assert.ok(report.verified.includes(item));
+  assert.ok(report.toolSequence.filter(name => name === 'get_command_output').length >= 6);
+  assert.deepEqual(await fs.readFile(cfg), before); assert.deepEqual((await fs.readdir(qa.root)).sort(), files);
+  await assert.rejects(checkQa((await loadConfig(cfg))[0].id, cfg), /QA_CHECK_REFUSED/);
+});
+test('local QA preparation is private, disabled and preserves all existing workspace grants', async t => {
+  const base = await fs.mkdtemp(path.join(os.tmpdir(), 'lb-qa-setup-'));
+  t.after(() => fs.rm(base, { recursive: true, force: true }));
+  const root = path.join(base, 'project'), cfg = path.join(base, 'private/workspaces.json'), audit = path.join(base, 'audit/audit.jsonl');
+  await fs.mkdir(root); await init(root, 'original', cfg, audit);
+  const before = JSON.parse(await fs.readFile(cfg, 'utf8')).workspaces[0];
+  const result = await createQaWorkspace('QA test', cfg, audit, base);
+  const list = await loadConfig(cfg), qa = list.find(w => w.id === result.id);
+  assert.equal(qa.enabled, false); assert.equal(qa.write, true); assert.equal(qa.commands, true);
+  assert.equal(qa.shell, false); assert.equal(qa.desktop, false);
+  assert.deepEqual(JSON.parse(await fs.readFile(cfg, 'utf8')).workspaces[0], before);
+  assert.equal((await showUrl(6793, cfg)).length, 1);
+  assert.equal((await fs.stat(result.root)).mode & 0o777, 0o700);
+  assert.equal((await fs.stat(path.join(result.root, 'QA_OWNER.json'))).mode & 0o777, 0o600);
+  const marker = await fs.readFile(path.join(result.root, 'QA_OWNER.json'), 'utf8');
+  assert.equal(JSON.parse(marker).workspaceId, result.id); assert.ok(!marker.includes(qa.token));
+  assert.ok(!(await fs.readFile(audit, 'utf8')).includes(qa.token));
+});
+test('QA preparation refuses unsafe parents and invalid names without changing the config', async t => {
+  const base = await fs.mkdtemp(path.join(os.tmpdir(), 'lb-qa-deny-'));
+  t.after(() => fs.rm(base, { recursive: true, force: true }));
+  const root = path.join(base, 'project'), cfg = path.join(base, 'private/workspaces.json'), audit = path.join(base, 'audit/audit.jsonl');
+  await fs.mkdir(root); await init(root, 'original', cfg, audit);
+  const before = await fs.readFile(cfg);
+  await assert.rejects(createQaWorkspace('', cfg, audit, base), /Invalid workspace name/);
+  await fs.symlink(root, path.join(base, 'LocalBridge-QA'));
+  await assert.rejects(createQaWorkspace('QA', cfg, audit, base), /QA_PATH_DENIED/);
+  assert.deepEqual(await fs.readFile(cfg), before);
+  await fs.unlink(path.join(base, 'LocalBridge-QA')); await fs.mkdir(path.join(base, 'LocalBridge-QA'), { mode: 0o755 });
+  await assert.rejects(createQaWorkspace('QA', cfg, audit, base), /QA_PATH_DENIED/);
+});
 test('local setup creates private read-only config, never overwrites or stores credentials in project', async t => {
   const base = await fs.mkdtemp(path.join(os.tmpdir(), 'lb-setup-'));
   t.after(async () => fs.rm(base, { recursive: true, force: true }));
@@ -14,7 +62,8 @@ test('local setup creates private read-only config, never overwrites or stores c
   const auditPath = path.join(base, 'audit', 'audit.jsonl');
   const result = await init(root, 'coding test', cfg, auditPath);
   assert.equal(result.write, true);
-  assert.equal(result.shell, true);
+  assert.equal(result.commands, true);
+  assert.equal(result.shell, false);
   assert.equal((await fs.stat(cfg)).mode & 0o077, 0);
   assert.equal((await loadConfig(cfg))[0].root, root);
   assert.equal((await fs.readdir(root)).length, 0);

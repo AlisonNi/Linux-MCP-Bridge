@@ -8,16 +8,17 @@ const crypto = require('node:crypto');
 const { createApp } = require('../src/server.cjs');
 const { AuditLog } = require('../src/audit.cjs');
 
-async function setup({ shell = true } = {}) {
+async function setup({ shell = true, version = 1, commands = true } = {}) {
   const base = await fs.mkdtemp(path.join(os.tmpdir(), 'lb-shell-'));
   const root = path.join(base, 'ws'); await fs.mkdir(root, { mode: 0o700 });
   const cfgDir = path.join(base, 'cfg'); await fs.mkdir(cfgDir, { mode: 0o700 });
   const stateDir = path.join(base, 'state'); await fs.mkdir(stateDir, { mode: 0o700 });
   const token = crypto.randomBytes(32).toString('hex');
   const configPath = path.join(cfgDir, 'workspaces.json');
-  const ws = { id: 'w1', name: 'shell test', root, token, enabled: true, write: false, shell };
+  const ws = { id: 'w1', name: 'shell test', root, token, enabled: true, write: false, shell,
+    ...(version === 2 ? { commands } : {}) };
   const writeConfig = async patch => {
-    const tmp = configPath + '.tmp'; await fs.writeFile(tmp, JSON.stringify({ version: 1, workspaces: [{ ...ws, ...patch }] }), { mode: 0o600 });
+    const tmp = configPath + '.tmp'; await fs.writeFile(tmp, JSON.stringify({ version, workspaces: [{ ...ws, ...patch }] }), { mode: 0o600 });
     await fs.rename(tmp, configPath);
   };
   await writeConfig({});
@@ -29,8 +30,8 @@ async function setup({ shell = true } = {}) {
   return { url, root, writeConfig, auditPath, bridge, stop };
 }
 const H = { 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream' };
-async function session(url) {
-  const r = await fetch(url, { method: 'POST', headers: H, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-03-26', capabilities: {}, clientInfo: { name: 't', version: '1' } } }) });
+async function session(url, clientName = 't') {
+  const r = await fetch(url, { method: 'POST', headers: H, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-03-26', capabilities: {}, clientInfo: { name: clientName, version: '1' } } }) });
   assert.equal(r.status, 200);
   const sid = r.headers.get('mcp-session-id');
   await fetch(url, { method: 'POST', headers: { ...H, 'Mcp-Session-Id': sid }, body: JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' }) });
@@ -63,9 +64,12 @@ test('MCP: command tools listed; run + output; permissions reported', async () =
   try {
     const s = await session(env.url);
     const tools = await s.list();
-    for (const t of ['run_command', 'get_command_output', 'cancel_command']) assert.ok(tools.includes(t), t);
-    assert.equal(tools.length, 15);
-    assert.equal((await s.call('workspace_info')).shell, true);
+    for (const t of ['run_command', 'get_command_output', 'cancel_command', 'list_commands']) assert.ok(tools.includes(t), t);
+    assert.equal(tools.length, 16);
+    const info = await s.call('workspace_info');
+    assert.equal(info.commands, true);
+    assert.equal(info.shell, false); // legacy shell=true keeps sandbox execution after upgrade
+    assert.equal(info.commandMode, 'sandbox');
     assert.equal((await s.call('connection_info')).shellAvailable, true);
     const r = await s.call('run_command', { command: 'echo SECRET_COMMAND_TEXT_42; uname -s' });
     assert.ok(r.jobId);
@@ -75,9 +79,11 @@ test('MCP: command tools listed; run + output; permissions reported', async () =
     const audit = await fs.readFile(env.auditPath, 'utf8');
     assert.ok(!audit.includes('SECRET_COMMAND_TEXT_42'));
     assert.match(audit, /"command.started"/); assert.match(audit, /"command.finished"[^\n]*"exit_0"/);
-    // Another session cannot see this job.
+    // Commands are workspace-scoped: a NEW session of the same workspace can still poll the job
+    // (clients like ChatGPT open a fresh session per call).
     const other = await session(env.url);
-    assert.match((await other.call('get_command_output', { jobId: r.jobId })).error, /JOB_NOT_FOUND/);
+    const cross = await other.call('get_command_output', { jobId: r.jobId });
+    assert.equal(cross.jobId, r.jobId); assert.ok(cross.status);
   } finally { await env.stop(); }
 });
 
@@ -107,20 +113,65 @@ test('MCP: local revocation (set shell off) stops a running command', async () =
   } finally { await env.stop(); }
 });
 
-test('MCP: closing the session stops its commands; bridge close stops all', async () => {
+test('MCP: commands outlive their session; a new session can poll, list and cancel; bridge close stops all', async () => {
   const env = await setup();
   try {
     const s = await session(env.url);
     const r = await s.call('run_command', { command: 'sleep 60', timeoutSeconds: 120 });
     const job = env.bridge.jobs.jobs.get(r.jobId);
     await s.close();
+    // Session close no longer kills commands (idle prune / LRU eviction / client reconnects must not interrupt builds).
+    await new Promise(res => setTimeout(res, 300));
+    assert.equal(job.done, false);
+    const s2 = await session(env.url);
+    assert.equal((await s2.call('get_command_output', { jobId: r.jobId })).status, 'running');
+    const listed = await s2.call('list_commands');
+    assert.ok(listed.jobs.some(j => j.jobId === r.jobId && j.status === 'running'));
+    assert.equal((await s2.call('cancel_command', { jobId: r.jobId })).cancelRequested, true);
     const end = Date.now() + 6000;
     while (!job.done && Date.now() < end) await new Promise(res => setTimeout(res, 100));
-    assert.equal(job.done, true); assert.equal(job.reason, 'session_closed');
-    const s2 = await session(env.url);
+    assert.equal(job.done, true); assert.equal(job.reason, 'cancelled');
     const r2 = await s2.call('run_command', { command: 'sleep 60', timeoutSeconds: 120 });
     const job2 = env.bridge.jobs.jobs.get(r2.jobId);
     await env.stop(); env.stop = async () => {};
     assert.equal(job2.done, true);
+  } finally { await env.stop(); }
+});
+
+test('MCP: ChatGPT and Arena use the same sandbox tools and workspace-scoped jobs', async () => {
+  const env = await setup({ version: 2, commands: true, shell: false });
+  try {
+    const chatgpt = await session(env.url, 'ChatGPT');
+    const info = await chatgpt.call('workspace_info');
+    assert.equal(info.commands, true);
+    assert.equal(info.shell, false);
+    assert.equal(info.commandMode, 'sandbox');
+    const job = await chatgpt.call('run_command', { command: 'printf SHARED_MCP_OK' });
+    assert.equal(job.sandboxed, true);
+    await chatgpt.close();
+    const arena = await session(env.url, 'Arena-Max');
+    assert.deepEqual((await arena.list()).sort(), (await (await session(env.url, 'ChatGPT-new')).list()).sort());
+    const result = await poll(arena, job.jobId);
+    assert.equal(result.success, true);
+    assert.equal(result.exitCode, 0);
+    assert.equal(result.output, 'SHARED_MCP_OK');
+    assert.equal(result.executionMode, 'sandbox');
+  } finally { await env.stop(); }
+});
+
+test('MCP: changing host mode to sandbox terminates old host jobs and permits new sandbox jobs', async () => {
+  const env = await setup({ version: 2, commands: true, shell: true });
+  try {
+    const s = await session(env.url);
+    const old = await s.call('run_command', { command: 'sleep 60', timeoutSeconds: 120 });
+    assert.equal(old.sandboxed, false);
+    assert.equal(old.executionMode, 'host');
+    await env.writeConfig({ shell: false });
+    const result = await poll(s, old.jobId, 10000);
+    assert.equal(result.status, 'killed');
+    assert.equal(result.reason, 'revoked');
+    const next = await s.call('run_command', { command: 'printf SANDBOX_NOW' });
+    assert.equal(next.sandboxed, true);
+    assert.equal((await poll(s, next.jobId)).output, 'SANDBOX_NOW');
   } finally { await env.stop(); }
 });

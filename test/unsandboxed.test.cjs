@@ -28,32 +28,49 @@ async function withoutBwrap(fn) {
   try { return await fn(); } finally { BWRAP_CANDIDATES.splice(0, BWRAP_CANDIDATES.length, ...saved); }
 }
 
-test('without bwrap, run_command refuses and asks for confirmation (SANDBOX_UNAVAILABLE_CONFIRM_REQUIRED)', async () => {
+test('without bwrap, sandbox mode refuses and remote allowUnsandboxed cannot bypass local policy', async () => {
   const { ws } = await workspace();
   const jobs = new Jobs();
   await withoutBwrap(async () => {
-    await assert.rejects(jobs.run(ws, 'A', 'echo should-not-run'), /SANDBOX_UNAVAILABLE_CONFIRM_REQUIRED/);
-    await assert.rejects(jobs.run(ws, 'A', 'echo should-not-run', { allowUnsandboxed: false }), /SANDBOX_UNAVAILABLE_CONFIRM_REQUIRED/);
+    await assert.rejects(jobs.run(ws, 'echo should-not-run'), /SANDBOX_UNAVAILABLE/);
+    await assert.rejects(jobs.run(ws, 'echo should-not-run', { allowUnsandboxed: true }), /SANDBOX_UNAVAILABLE/);
   });
 });
 
-test('without bwrap and with explicit allowUnsandboxed=true, the command runs and reports sandboxed=false', async () => {
+test('local v2 shell=true runs host Bash even without bwrap', async () => {
   const { ws } = await workspace();
   const jobs = new Jobs();
   await withoutBwrap(async () => {
-    const r = await jobs.run(ws, 'A', 'echo unsandboxed-ok', { allowUnsandboxed: true });
+    const r = await jobs.run({ ...ws, commands: true, shell: true }, 'echo unsandboxed-ok');
     assert.equal(r.sandboxed, false);
-    const s = await waitDone(jobs, 'A', r.jobId);
+    assert.equal(r.executionMode, 'host');
+    const s = await waitDone(jobs, 'nsb1', r.jobId);
     assert.match(s.output, /unsandboxed-ok/);
   });
 });
 
-test('with bwrap present, run reports sandboxed=true and allowUnsandboxed is not needed', async () => {
+test('with bwrap present, v2 shell=false stays sandboxed even with remote allowUnsandboxed=true', async () => {
   const { ws } = await workspace();
   const jobs = new Jobs();
   if (!BWRAP_CANDIDATES.some(p => require('node:fs').existsSync(p))) return; // no bwrap on this machine
-  const r = await jobs.run(ws, 'A', 'echo sandboxed-ok');
+  const r = await jobs.run({ ...ws, commands: true, shell: false }, 'echo sandboxed-ok', { allowUnsandboxed: true });
   assert.equal(r.sandboxed, true);
-  const s = await waitDone(jobs, 'A', r.jobId);
+  assert.deepEqual(r.ignoredFields, ['allowUnsandboxed']);
+  const s = await waitDone(jobs, 'nsb1', r.jobId);
   assert.match(s.output, /sandboxed-ok/);
+});
+
+test('host Bash can write outside the workspace while sandbox does not change the host fixture', async t => {
+  const { ws, base } = await workspace();
+  t.after(() => fs.rm(base, { recursive: true, force: true }));
+  const outside = path.join(base, 'outside.txt');
+  const jobs = new Jobs();
+  const host = await jobs.run({ ...ws, commands: true, shell: true }, 'printf host > "' + outside + '"');
+  assert.equal((await waitDone(jobs, ws.id, host.jobId)).exitCode, 0);
+  assert.equal(await fs.readFile(outside, 'utf8'), 'host');
+  if (!BWRAP_CANDIDATES.some(p => require('node:fs').existsSync(p))) return;
+  const sandbox = await jobs.run({ ...ws, commands: true, shell: false }, 'printf sandbox > "' + outside + '"');
+  await waitDone(jobs, ws.id, sandbox.jobId);
+  assert.equal(await fs.readFile(outside, 'utf8'), 'host');
+  await assert.rejects(jobs.run({ ...ws, commands: false, shell: true }, 'echo disabled'), /PERMISSION_DENIED/);
 });

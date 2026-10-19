@@ -35,7 +35,7 @@ test('multi-workspace config: add, list, remove, show-url with public base; no t
   const e = await env();
   await setup.init(path.join(e.base, 'a'), 'A', e.configPath, e.auditPath);
   const added = await setup.addWorkspace(path.join(e.base, 'b'), 'B', e.configPath, e.auditPath);
-  assert.equal(added.write, true); assert.equal(added.shell, true);
+  assert.equal(added.write, true); assert.equal(added.commands, true); assert.equal(added.shell, false);
   await assert.rejects(setup.addWorkspace(path.join(e.base, 'b'), 'B again', e.configPath, e.auditPath), /ALREADY_SHARED/);
   await assert.rejects(setup.addWorkspace(os.homedir(), 'home', e.configPath, e.auditPath), /specific project/);
   const list = await setup.listWorkspaces(e.configPath);

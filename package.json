@@ -8,7 +8,7 @@
     "start": "node src/server.cjs",
     "bridge": "node src/bridge.cjs",
     "test": "node --test test/*.test.cjs",
-    "check": "node --check src/files.cjs && node --check src/search.cjs && node --check src/config.cjs && node --check src/public.cjs && node --check src/audit.cjs && node --check src/setup.cjs && node --check src/git.cjs && node --check src/jobs.cjs && node --check src/server.cjs && node --check src/tunnel.cjs && node --check src/bridge.cjs && node --check src/desktop.cjs && node --check scripts/bridge-check.cjs && node --check scripts/desktop-check.cjs && bash -n scripts/lb"
+    "check": "node --check src/build-info.cjs && node --check src/command-policy.cjs && node --check src/agent.cjs && node --check src/tool-calls.cjs && node --check src/tool-schemas.cjs && node --check src/skills.cjs && node --check src/files.cjs && node --check src/search.cjs && node --check src/config.cjs && node --check src/public.cjs && node --check src/audit.cjs && node --check src/setup.cjs && node --check src/git.cjs && node --check src/worker-prototype.cjs && node --check src/job-archive.cjs && node --check src/jobs.cjs && node --check src/server.cjs && node --check src/tunnel.cjs && node --check src/bridge.cjs && node --check src/desktop.cjs && node --check scripts/named-check.cjs && node --check scripts/maintenance-check.cjs && node --check scripts/worker-check.cjs && node --check scripts/qa-check.cjs && node --check scripts/bridge-check.cjs && node --check scripts/desktop-check.cjs && bash -n scripts/lb"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.27.0",

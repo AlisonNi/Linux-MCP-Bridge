@@ -5,7 +5,7 @@
 const fs = require('node:fs/promises');
 const path = require('node:path');
 const wt = require('node:worker_threads');
-const { parts, resolve } = require('./files.cjs');
+const { parts, resolve, decodeUtf8 } = require('./files.cjs');
 const excludedDirs = new Set(['.git', 'node_modules', '.venv', 'venv', '__pycache__', 'build', 'dist', 'out', 'target', '.cache']);
 const MAX_VISITED = 25000;
 const MAX_IGNORE_BYTES = 256 * 1024;
@@ -118,6 +118,7 @@ async function scan(root, subdir, visitor, { maxDepth = 20, maxVisited = MAX_VIS
   const deadline = Date.now() + timeoutMs;
   const stack = [{ absolute: base, relative: '', ws: wsBase, depth: 0, rules: ignore ? await ancestorRules(root, wsBase) : [] }];
   let visited = 0, truncated = false, reason = null;
+  const skipped = { skippedProtected: 0, skippedGitignored: 0, skippedExcluded: 0, skippedSymlinks: 0 };
   while (stack.length) {
     if (Date.now() > deadline || visited >= maxVisited) { truncated = true; reason = Date.now() > deadline ? 'TIME_LIMIT' : 'VISIT_LIMIT'; break; }
     const dir = stack.pop();
@@ -127,23 +128,25 @@ async function scan(root, subdir, visitor, { maxDepth = 20, maxVisited = MAX_VIS
     for (let i = entries.length - 1; i >= 0; i--) {
       if (Date.now() > deadline || visited >= maxVisited) { truncated = true; reason = Date.now() > deadline ? 'TIME_LIMIT' : 'VISIT_LIMIT'; break; }
       const e = entries[i];
-      try { parts(e.name); } catch { continue; }
-      if (e.isSymbolicLink()) continue;
       visited++;
+      // Each encountered entry has one exclusion reason. A skipped directory counts once;
+      // its descendants are deliberately not traversed or included in these counters.
+      if (e.isSymbolicLink()) { skipped.skippedSymlinks++; continue; }
+      if (e.isDirectory() && excludedDirs.has(e.name.toLowerCase())) { skipped.skippedExcluded++; continue; }
+      try { parts(e.name); } catch { skipped.skippedProtected++; continue; }
       const rel = dir.relative ? dir.relative + '/' + e.name : e.name;
       const wsRel = dir.ws ? dir.ws + '/' + e.name : e.name;
-      if (ignore && ignoredBy(rules, wsRel, e.isDirectory())) continue;
+      if (ignore && ignoredBy(rules, wsRel, e.isDirectory())) { skipped.skippedGitignored++; continue; }
       if (e.isDirectory()) {
-        if (excludedDirs.has(e.name.toLowerCase())) continue;
         if (dir.depth < maxDepth) stack.push({ absolute: path.join(dir.absolute, e.name), relative: rel, ws: wsRel, depth: dir.depth + 1, rules });
         else { truncated = true; reason = reason || 'DEPTH_LIMIT'; }
       } else if (e.isFile()) {
         const keepGoing = await visitor(path.join(dir.absolute, e.name), rel);
-        if (keepGoing === false) return { visited, truncated: true, reason: 'RESULT_LIMIT' };
+        if (keepGoing === false) return { visited, ...skipped, truncated: true, reason: 'RESULT_LIMIT' };
       }
     }
   }
-  return { visited, truncated, reason };
+  return { visited, ...skipped, truncated, reason };
 }
 
 async function findFiles(root, { path: subdir = '.', patterns = ['**/*'], maxResults = 200, maxDepth = 20, respectGitignore = true } = {}) {
@@ -195,7 +198,7 @@ async function searchFiles(root, { path: subdir = '.', pattern, include = ['**/*
     const buf = await fs.readFile(absolute);
     if (buf.length > 2 * 1024 * 1024 || buf.includes(0)) { skippedBinary++; return true; }
     let text;
-    try { text = new TextDecoder('utf-8', { fatal: true }).decode(buf); } catch { skippedBinary++; return true; }
+    try { text = decodeUtf8(buf); } catch { skippedBinary++; return true; }
     const lines = text.split(/\r?\n/);
     for (let i = 0; i < lines.length; i++) {
       if (!matchLine(lines[i])) continue;

@@ -3,13 +3,14 @@ const fs = require('node:fs/promises');
 const path = require('node:path');
 const os = require('node:os');
 const crypto = require('node:crypto');
+const { commandPolicy } = require('./command-policy.cjs');
 function defaultPath() { return path.join(process.env.XDG_CONFIG_HOME || path.join(os.homedir(), '.config'), 'localbridge-linux', 'workspaces.json'); }
 async function loadConfig(file = process.env.LOCALBRIDGE_CONFIG_PATH || defaultPath()) {
   const st = await fs.lstat(file);
   if (!st.isFile() || st.isSymbolicLink() || st.size > 128 * 1024) throw new Error('CONFIG_INVALID: regular config file required');
   if (process.platform === 'linux' && ((st.mode & 0o077) !== 0 || st.uid !== process.getuid())) throw new Error('CONFIG_PERMISSIONS: owner-only file required');
   const data = JSON.parse(await fs.readFile(file, 'utf8'));
-  if (!data || data.version !== 1 || !Array.isArray(data.workspaces) || data.workspaces.length < 1 || data.workspaces.length > 24) throw new Error('CONFIG_INVALID: version and workspaces required');
+  if (!data || ![1, 2].includes(data.version) || !Array.isArray(data.workspaces) || data.workspaces.length < 1 || data.workspaces.length > 24) throw new Error('CONFIG_INVALID: version and workspaces required');
   const tokens = new Set(), ids = new Set();
   const workspaces = [];
   for (const w of data.workspaces) {
@@ -17,12 +18,15 @@ async function loadConfig(file = process.env.LOCALBRIDGE_CONFIG_PATH || defaultP
         typeof w.root !== 'string' || !path.isAbsolute(w.root) || typeof w.token !== 'string' || !/^[a-f0-9]{64}$/.test(w.token) ||
         typeof w.enabled !== 'boolean' || typeof w.write !== 'boolean' || typeof w.shell !== 'boolean' ||
         ids.has(w.id) || tokens.has(w.token)) throw new Error('CONFIG_INVALID: workspace fields');
+    if (data.version === 2 && typeof w.commands !== 'boolean') throw new Error('CONFIG_INVALID: commands boolean required in version 2');
+    if (data.version === 1 && w.commands !== undefined) throw new Error('CONFIG_INVALID: commands requires version 2');
+    const policy = commandPolicy(w);
     const publicReadOnly = w.publicReadOnly === true;
     if (w.publicReadOnly !== undefined && typeof w.publicReadOnly !== 'boolean') throw new Error('CONFIG_INVALID: public flag');
     if (w.desktop !== undefined && typeof w.desktop !== 'boolean') throw new Error('CONFIG_INVALID: desktop flag');
     const desktop = w.desktop === true;
     if (publicReadOnly) {
-      if (w.write || w.shell || desktop || typeof w.expiresAt !== 'string') throw new Error('CONFIG_INVALID: public mode is read-only and time-limited');
+      if (w.write || policy.enabled || (data.version === 2 && w.shell) || desktop || typeof w.expiresAt !== 'string') throw new Error('CONFIG_INVALID: public mode is read-only and time-limited');
       const expiry = Date.parse(w.expiresAt);
       if (!Number.isFinite(expiry) || new Date(expiry).toISOString() !== w.expiresAt) throw new Error('CONFIG_INVALID: public expiry');
     } else if (w.expiresAt !== undefined) throw new Error('CONFIG_INVALID: expiry requires public mode');
@@ -31,7 +35,8 @@ async function loadConfig(file = process.env.LOCALBRIDGE_CONFIG_PATH || defaultP
     const configDir = path.dirname(await fs.realpath(file));
     if (root === configDir || configDir.startsWith(root + path.sep)) throw new Error('CONFIG_INVALID: do not share credential directory');
     ids.add(w.id); tokens.add(w.token);
-    workspaces.push({ id: w.id, name: w.name, root, token: w.token, enabled: w.enabled, write: w.write, shell: w.shell, desktop,
+    workspaces.push({ id: w.id, name: w.name, root, token: w.token, enabled: w.enabled, write: w.write,
+      commands: policy.enabled, shell: data.version === 2 && w.shell, commandMode: policy.mode, legacyConfig: data.version === 1, desktop,
       publicReadOnly, expiresAt: publicReadOnly ? w.expiresAt : undefined });
   }
   return workspaces;

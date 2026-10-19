@@ -21,9 +21,9 @@ scripts/release-check.sh --with-desktop gedit   # 另加 desktop-check（需要�
 ## 二、人工确认
 
 - [ ] 已阅读 `docs/BEGINNER_GUIDE.md`，重启后的恢复步骤可以照做。
-- [ ] 新添加的工作区默认值符合预期（启用、可写、shell 开启、桌面关闭）。
+- [ ] 新添加的工作区默认值符合预期（启用、可写、commands 开启、shell 关闭即沙箱、桌面关闭）。
 - [x] 隐藏文件规则已由用户确认：允许 `.git`，其余保护名称不变（见指南第四节）。
-- [ ] 板上没有安装 bubblewrap 时，`run_command` 会先要求用户确认，而不是静默拒绝或静默执行。
+- [ ] 沙箱模式没有 bubblewrap 时，`run_command` 拒绝执行，远端 allowUnsandboxed 不能绕过；宿主模式只能由本机 shell=true 选择。
 
 ## 三、公网
 

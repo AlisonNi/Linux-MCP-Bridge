@@ -4,9 +4,47 @@
 // (name / title / description / enabled). Skills are instruction+resource folders,
 // NOT callable tools: the agent reads the SKILL.md and follows its guidance.
 const fs = require('node:fs');
-const fsp = require('node:fs/promises');
 const path = require('node:path');
 const os = require('node:os');
+const MAX_SKILL_BYTES = 1024 * 1024;
+
+// Validate the skill root, its ancestors and each requested component before reading.
+// A lexical prefix check alone cannot stop symlink references escaping a skill folder.
+function safeStat(target) {
+  const absolute = path.resolve(target);
+  let current = path.parse(absolute).root, st = fs.lstatSync(current);
+  for (const component of absolute.slice(current.length).split(path.sep).filter(Boolean)) {
+    current = path.join(current, component);
+    st = fs.lstatSync(current);
+    if (st.isSymbolicLink()) throw new Error('PATH_DENIED: symbolic links are not allowed in skill paths');
+  }
+  return st;
+}
+
+function readSafeText(target) {
+  const st = safeStat(target);
+  if (!st.isFile()) throw new Error('FILE_NOT_FOUND: regular skill file required');
+  if (st.size > MAX_SKILL_BYTES) throw new Error('FILE_TOO_LARGE');
+  let fd;
+  try {
+    fd = fs.openSync(target, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW);
+    const opened = fs.fstatSync(fd);
+    if (!opened.isFile()) throw new Error('FILE_NOT_FOUND: regular skill file required');
+    if (opened.size > MAX_SKILL_BYTES) throw new Error('FILE_TOO_LARGE');
+    const buffer = Buffer.alloc(MAX_SKILL_BYTES + 1);
+    let used = 0;
+    while (used < buffer.length) {
+      const bytes = fs.readSync(fd, buffer, used, buffer.length - used, null);
+      if (!bytes) break;
+      used += bytes;
+    }
+    if (used > MAX_SKILL_BYTES) throw new Error('FILE_TOO_LARGE');
+    return buffer.subarray(0, used).toString('utf8');
+  } catch (error) {
+    if (error.code === 'ELOOP') throw new Error('PATH_DENIED: symbolic links are not allowed in skill paths');
+    throw error;
+  } finally { if (fd !== undefined) fs.closeSync(fd); }
+}
 
 function defaultGlobalSkillsDir() {
   if (process.env.LOCALBRIDGE_SKILLS_DIR) return process.env.LOCALBRIDGE_SKILLS_DIR;
@@ -44,24 +82,31 @@ function parseFrontmatter(text) {
 }
 
 function skillFileName(dir) {
-  const a = path.join(dir, 'SKILL.md');
-  if (fs.existsSync(a)) return a;
-  const b = path.join(dir, 'skill.md');
-  return fs.existsSync(b) ? b : null;
+  for (const name of ['SKILL.md', 'skill.md']) {
+    const target = path.join(dir, name);
+    try { if (safeStat(target).isFile()) return target; }
+    catch (error) { if (error.code !== 'ENOENT') throw error; }
+  }
+  return null;
 }
 
 function discoverIn(rootDir) {
   const items = [];
-  if (!rootDir || !fs.existsSync(rootDir)) return items;
+  if (!rootDir) return items;
   let entries;
-  try { entries = fs.readdirSync(rootDir, { withFileTypes: true }); } catch { return items; }
+  try {
+    if (!safeStat(rootDir).isDirectory()) return items;
+    entries = fs.readdirSync(rootDir, { withFileTypes: true });
+  } catch { return items; }
   for (const e of entries) {
     if (!e.isDirectory()) continue;
-    const dir = path.join(rootDir, e.name);
-    const skillFile = skillFileName(dir);
-    if (!skillFile) continue;
-    let meta = { name: null, title: null, description: '', enabled: true };
-    try { meta = parseFrontmatter(fs.readFileSync(skillFile, 'utf8')); } catch { /* keep defaults */ }
+    const dir = path.resolve(rootDir, e.name);
+    let skillFile, meta;
+    try {
+      skillFile = skillFileName(dir);
+      if (!skillFile) continue;
+      meta = parseFrontmatter(readSafeText(skillFile));
+    } catch { continue; } // Never read metadata through an unsafe or inaccessible path.
     const name = meta.name || e.name;
     items.push({
       name,
@@ -93,18 +138,18 @@ function listSkills(globalDir, workspaceRoot) {
 
 // Read a file inside a discovered skill folder (read-only). Defaults to SKILL.md. Refuses path traversal.
 async function readSkillFile(globalDir, workspaceRoot, name, file = 'SKILL.md') {
+  if (typeof file !== 'string' || !file || path.posix.isAbsolute(file) || path.win32.isAbsolute(file) ||
+      /[\\\x00-\x1f]/.test(file) || file.split('/').some(component => !component || component === '.' || component === '..'))
+    throw new Error('PATH_DENIED: a relative file inside the skill folder is required');
   const listing = listSkills(globalDir, workspaceRoot);
   const skill = listing.skills.find(s => s.name === name);
   if (!skill) throw new Error('SKILL_NOT_FOUND: ' + name);
-  const base = skill.directory;
-  const rel = String(file).replace(/\\/g, '/').replace(/^\/+/, '');
-  const target = path.resolve(base, rel);
-  if (target !== base && !target.startsWith(base + path.sep)) throw new Error('PATH_TRAVERSAL');
-  let st;
-  try { st = fs.statSync(target); } catch { throw new Error('FILE_NOT_FOUND: ' + file); }
-  if (!st.isFile()) throw new Error('FILE_NOT_FOUND: ' + file);
-  if (st.size > 1024 * 1024) throw new Error('FILE_TOO_LARGE');
-  return { name, file: target, content: await fsp.readFile(target, 'utf8') };
+  const target = file === 'SKILL.md' ? skill.skillFile : path.resolve(skill.directory, file);
+  try { return { name, file: target, content: readSafeText(target) }; }
+  catch (error) {
+    if (error.code === 'ENOENT' || error.code === 'ENOTDIR') throw new Error('FILE_NOT_FOUND: ' + file);
+    throw error;
+  }
 }
 
 module.exports = { defaultGlobalSkillsDir, listSkills, readSkillFile, parseFrontmatter };

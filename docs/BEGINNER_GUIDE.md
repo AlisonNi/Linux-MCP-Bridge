@@ -1,5 +1,7 @@
 # LocalBridge 新手指南（RK3588 板子）
 
+> 2026-10-14 命令规则已更新：commands 控制总开关，shell=false 强制沙箱，shell=true 直接宿主 Bash。下文旧版“set-shell off 停止全部命令”的步骤应改为 set-commands off；当前规则与 ChatGPT/Arena 直连方式见 [共用 MCP 指南](CHATGPT_ARENA_MCP.md)。
+
 这份指南讲两件事：**板子重启后，怎样让 Arena 网页重新连上 MCP**，以及**怎样添加一个新工作区**。
 所有命令都在板子上执行（用你的 `cat` 用户登录），项目目录是 `~/mcp/LocalBridge-Linux-RK3588`。
 

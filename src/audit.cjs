@@ -17,12 +17,14 @@ class AuditLog {
     if (process.platform === 'linux' && ((st.mode & 0o077) !== 0 || st.uid !== process.getuid())) throw new Error('AUDIT_PERMISSIONS: owner-only directory required');
     return actual;
   }
-  async record({ event, workspaceId = null, tool = null, outcome = null, ms = null }) {
+  async record({ event, workspaceId = null, tool = null, outcome = null, ms = null, requestId = null, jobId = null, taskId = null }) {
     // Whitelisted metadata only: never record tool arguments, file content, command text, token or URL.
     if (typeof event !== 'string' || !/^[a-z.]{1,50}$/.test(event) ||
         (workspaceId !== null && !/^[a-zA-Z0-9_-]{1,80}$/.test(workspaceId)) ||
-        (tool !== null && !/^[a-z_]{1,80}$/.test(tool))) throw new Error('AUDIT_INVALID_EVENT');
-    const row = JSON.stringify({ time: new Date().toISOString(), event, workspaceId, tool, outcome, ms }) + '\n';
+        (tool !== null && !/^[a-z_]{1,80}$/.test(tool)) ||
+        [requestId, jobId, taskId].some(id => id !== null && (typeof id !== 'string' || !/^[a-zA-Z0-9_-]{1,80}$/.test(id)))) throw new Error('AUDIT_INVALID_EVENT');
+    const row = JSON.stringify({ time: new Date().toISOString(), event, workspaceId, tool, outcome, ms,
+      ...(requestId ? { requestId } : {}), ...(jobId ? { jobId } : {}), ...(taskId ? { taskId } : {}) }) + '\n';
     const job = this.queue.catch(() => {}).then(async () => {
       const dir = path.dirname(this.file);
       const stDir = await fs.lstat(dir);

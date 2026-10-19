@@ -70,7 +70,7 @@ async function exercise(base, label) {
     if (!sid) continue;
     const list = await rpc(url, 'tools/list', {}, sid, 3);
     const names = (list.body?.result?.tools || []).map(t => t.name);
-    ok(tag + ' tool count', names.length === 10 + (w.shell ? 3 : 0) + (w.desktop ? 17 : 0), names.length + ' tools, shell=' + w.shell + ', desktop=' + !!w.desktop + ', write=' + w.write);
+    ok(tag + ' tool count', names.length === 12 + (w.commands ? 4 : 0) + (w.desktop ? 17 : 0), names.length + ' tools, commands=' + w.commands + ', shell=' + w.shell + ', desktop=' + !!w.desktop + ', write=' + w.write);
     const info = await call(url, sid, 'workspace_info', {});
     ok(tag + ' workspace_info', !info.isError && JSON.parse(info.text).name === w.name && JSON.parse(info.text).desktop === !!w.desktop);
     const hello = await call(url, sid, 'read_file', { path: 'hello.txt' });
@@ -78,9 +78,9 @@ async function exercise(base, label) {
     const esc = await call(url, sid, 'read_file', { path: '../' + path.basename(w.root) + '-outside/x.txt' });
     const esc2 = await call(url, sid, 'list_directory', { path: '..' });
     ok(tag + ' outside paths refused', esc.isError && esc2.isError);
-    if (!w.shell) {
+    if (!w.commands) {
       const rc = await call(url, sid, 'run_command', { command: 'echo no' });
-      ok(tag + ' run_command refused (shell off)', rc.isError);
+      ok(tag + ' run_command refused (commands off)', rc.isError);
       await close(url, sid);
       continue;
     }
@@ -88,6 +88,11 @@ async function exercise(base, label) {
     let out = null;
     if (!echo.isError) { const id = JSON.parse(echo.text).jobId; for (let i = 0; i < 50; i++) { out = JSON.parse((await call(url, sid, 'get_command_output', { jobId: id })).text); if (out.status === 'exited' || out.status === 'killed') break; await sleep(200); } }
     ok(tag + ' run_command echo', out?.status === 'exited' && out.exitCode === 0 && out.output.startsWith(label + '-ok'), out ? 'user ' + out.output.split('\n')[1] : echo.text);
+    if (!w.shell) {
+      console.log('NOTE sandbox workspace: host escaped-process checks do not apply');
+      await close(url, sid);
+      continue;
+    }
     if (shellDone || procs(ESCAPED) || procs(HELD)) { await close(url, sid); continue; }
     // Escaped process that keeps the output pipe: the job must still finish (pipe grace), the process stays in the service cgroup.
     const e1 = await call(url, sid, 'run_command', { command: 'setsid ' + ESCAPED + ' & echo escaped-started', timeoutSeconds: 60 });
@@ -100,7 +105,8 @@ async function exercise(base, label) {
     ok(tag + ' long command running (kept for panic test)', !e2.isError && procs(HELD) === 1, 'count ' + procs(HELD));
     shellDone = true; // session intentionally left open so its command keeps running
   }
-  if (!workspaces.some(w => w.shell)) console.log('NOTE no shell-enabled workspace: command and emergency-stop kill checks skipped');
+  if (!workspaces.some(w => w.commands)) console.log('NOTE no command-enabled workspace: command checks skipped');
+  if (!workspaces.some(w => w.commands && w.shell)) console.log('NOTE no host-shell workspace: host escaped-process checks skipped');
   return st;
 }
 

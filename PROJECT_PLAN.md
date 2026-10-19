@@ -1,5 +1,272 @@
 # LocalBridge Linux / RK3588 项目总计划与交接手册
 
+## 2026-10-19 最新优先级：固定公网入口与服务生命周期
+
+用户现明确要求处理此项，**覆盖下方“最低优先级/延后”历史安排**。目标为固定HTTPS/命名隧道、明确公开期限和退出登录存活、维护前检查作业；不把网络连续性与命令跨进程保活混同。
+
+### 已完成的本机开发
+
+- `scripts/lb start --named [0或1–72小时]`接入已有Named底层，读取本机LB_PUBLIC_BASE/LB_NAMED_CONFIG/LB_TUNNEL_NAME；0为手动停止前公开，仍需PUBLIC确认，普通--public仍Quick且默认12小时。未配置Named时拒绝而非偷偷降级。
+- `named-check`仅离线校验私有配置权限/位置与cloudflared ingress语法，原始配置诊断不外泄；固定域名和DNS/凭据需要用户提供并本机配置，不替用户创建云端资源。
+- 有期限unit写入LOCALBRIDGE_PUBLIC_UNTIL绝对截止，自动故障重启不再重置公开时长；过期拒绝再次监听，退出78避免重启循环。现有已运行unit未被覆盖，须维护窗口部署后才生效。
+- 新增`maintenance`，只经loopback读取全部启用工作区的runtime/作业，忙碌返回1、未知返回2。restart先验证参数/作业并确认PUBLIC，再停止；拒绝或未确认不先中断服务。检查只是快照，维护期间必须暂停新任务提交，不声称原子排空或零停机。
+- `~/.cloudflared`新增到sandbox凭据遮蔽，用独立假凭据fixture验证，不创建/读取真实Cloudflare证书。stop/panic、控制组终止、归档及认证保持。
+
+### 运行核查与剩余落地条件
+
+当前服务active/MainPID6593，用户unit为static（无开机自启），Linger=no。只读真实loopback维护检查通过：runtime50aaaa43…、两个启用工作区、activeJobs=[]，仅代表检查时刻；未执行命令、切换入口或重启服务。设备load0.33/0.84/1.00、available6679MiB、根盘13GiB，测试nice10串行。
+
+已向用户询问，答复前不执行依赖操作：
+1. Cloudflare域名/子域名、已有命名隧道情况（不收集token/私钥）。
+2. 是否采用“命名模式手动启用、持续公开至stop/panic、linger保持退出登录后运行、设备重启仍不自动公开”，或保留有期限模式。
+
+配置/测试完成后再选择具体维护窗口：暂停新任务→maintenance无活动→保留私有unit回退副本→Named切换→健康/真实MCP/同域名重连确认→客户端恢复。启用linger须明确同意，不改全局logind；本轮尚未修改。
+
+验证：针对性30/30通过；最终全量175/175（fail=0/skipped=0，约110秒），npm run check与git diff --check通过。正式DNS/TLS/Named接入、退出登录存活及公网重连尚未验证，不能据模拟cloudflared重连称已部署成功。完整操作说明及限制见docs/BRIDGE_SERVICE.md“固定HTTPS与生命周期”。
+
+
+## 2026-10-19 最新：第二次补测复核完成，转向真实任务
+
+本节覆盖下方“下一轮补轮询/分页”的历史安排。完整阅读原报告新增第10、11节，并只读核查poll_utf8.py/count.txt及该job审计；未重跑用户作业、修改报告或业务目录。
+
+- **网页已通过**：waitMs=0实际返回running；查询同jobId完成exit0；440字节中文emoji日志按0→127→253→380→440完整分页；另一对话复读结果/日志，count仍为x。
+- **跨实例结果恢复已有真实证据**：新runtime读取原R9三个旧job，historyRecovered=true且sourceRuntimeInstanceId为旧runtime。提升为“网页报告跨实例已完成结果恢复通过”，不等于运行中进程保活、受控重启过程通过或永久保留。
+- **本轮小改进已完成**：工具输出Schema明确completed/success/nextPollAfterMs/sourceRuntimeInstanceId语义，Agent指引区分pending与失败、历史结果与进程续跑。字段名、值和权限不变，体验9不变；源码sourceId随启动快照变化。QA及归档恢复测试补断言锁定语义，不新增工具或任务目录管理。
+- **验证**：本轮相关SDK/QA/归档恢复12/12（fail=0/skipped=0），npm run check、git diff --check通过。上一轮全量169/169作为历史基线，本轮仅说明/Schema描述与已有回归断言改变，未重复无关全量；不将历史全量写成本轮执行。
+
+| 下一步顺序 | 任务 | 执行边界 |
+|---|---|---|
+| 1 / 最高 | 真实项目的小范围日常开发任务 | 用户给出具体项目、允许修改范围和目标/已有验证命令后，直接操作授权工程；不复制工程、不故意破坏真实代码。单任务文件→编辑→测试→Git复查→计划接续，不再重复合成样例。当前不擅自选择业务需求或写入业务项目。 |
+| 2 / 按需 | 修复实际阻塞；持续观察LB-003外层包装 | 记录领域码/requestId/jobId/sourceRuntimeInstanceId和恢复是否成功；只有可复现服务缺陷才改运行逻辑。当前外层包装未阻止任务完成，不以伪成功绕过，不扩增同类工具。 |
+| 3 / 需评审 | 生产worker保活、严格宿主读取隔离/硬件访问 | 仍不接入生产、不创建账号/服务，不将归档恢复当保活交付。 |
+| 4 / 最低 | 公网固定入口与生命周期 | 按用户要求延后；不重启、换入口或延长公开期限。 |
+
+当前没有由新增报告确认、仍待修复的服务端Bug；后续以真实任务发现的问题为开发输入。业务配置、QA停用选择和已有服务状态不变。
+
+
+## 2026-10-19 当前：ChatGPT体验9两次实测复核与补齐验收
+
+本节覆盖下方历史待验收表述。已完整读取用户提供的报告：`/home/cat/Projs/yolo/.localbridge-tasks/mcp-test3-r9-20261018-2014-c61021d8/MCP_TEST_REPORT.md`，包括第9节独立对话续接。原报告及业务测试目录保持不变。
+
+| 优先级 | 结论与下一步 | 当前进度 |
+|---|---|---|
+| P1 / 已验收基础能力 | LB-002：明确授权的工作区内，文件→失败测试→诊断→SHA预览/修复→测试通过→Git差异→计划更新闭环成功；第二对话取回原文件与3个作业结果成功。日常复用真实项目，不新增任务目录/token管理。 | **网页报告通过**；同一runtime，不能扩展为跨运行实例或服务重启保活通过。真实业务工程的小范围任务另按具体授权执行。 |
+| P1 / 本轮补齐覆盖 | 短作业waitMs=0→原jobId轮询→新MCP会话查询；中文/emoji日志按127字节预算分页拼接、核对偏移/结束条件；计数文件证明命令只执行一次。 | qa-check已实现小型fixture（日志440字节），setup集成回归覆盖新验收项；先前针对性8/8通过。2026-10-19最终全量169/169（fail=0/skipped=0，约98秒），check/diff通过。 |
+| P2 / 保留观察 | LB-003：领域码/恢复提示可从文本取回，网页仍加INVALID_ARGUMENT外包装；没有证据证明新的服务输出契约缺陷。dryrun可能被客户端Schema预检拒绝，缺少服务requestId不自动算服务Bug。 | 保持isError/认证/严格Schema；Agent指引解释预检与服务错误区别，不改成伪成功，不盲加工具。报告4个requestId此前已在审计匹配；workspace ID的8ce8为转录差异，实际审计ce8b。 |
+| P2 / 测试卫生 | Python默认生成__pycache__是运行环境行为。 | 指引及示例使用python3 -B，不删除用户已有缓存、不修改真实工程ignore规则。 |
+| 需评审 / 未实施 | 生产worker保活、严格宿主读取隔离。 | 原型与本机归档恢复测试不等于生产部署；保留既定边界。 |
+| 最低 / 延后 | 公网固定入口和服务生命周期。 | 不启动或重启服务、不改变公开范围；QA保持停用。 |
+
+验证命令：`nice -n 10 node --test --test-concurrency=1 test/*.test.cjs`、`npm run check`、`git diff --check`。全量包含官方SDK、临时HTTP+bwrap、QA完整多工具闭环及新增轮询/分页场景；本轮没有新增真实公网或ChatGPT调用。日志临时位于`/tmp/localbridge-r9-followup-full.log`、`/tmp/localbridge-r9-followup-check.log`，永久结论以迭代记录为准。
+
+本机验证与用户网页报告分开记录；本轮改动仅测试编排、Agent说明及文档，不新增工具/改变执行权限，体验版本仍9。新源码以sourceId区分；不为指引更新打断现有任务。后续网页只补短作业轮询/小日志分页，无需反复重做已通过的大闭环。详见双Agent迭代记录最新章节。
+
+
+## 2026-10-18 当前：R6复核与ChatGPT连续开发优化
+
+本节优先于历史路线：ChatGPT网页Chat自定义MCP为主要验收客户端，Codex/其他标准MCP客户端保持兼容；Arena不再同等优先。公网入口/服务生命周期仍最后处理，现有QA继续停用，不启动已急停的真实服务。
+
+- 设备预检：负载0.32/0.22/0.19，可用内存6778MiB、根盘13GiB；真实服务inactive/历史panic-stopped。源码仓库是/home/cat/mcp/LocalBridge-Linux-RK3588；配置业务roots仍/home/cat/Projs与/home/cat/Projs/yolo，独立QA为/home/cat/LocalBridge-QA/qa-5a513a1a-0185-4637-8c86-e8b63ce84aa0且disabled，三者不混用。
+- LB-003：确认服务声明只含成功结构，但错误带structuredContent.error。安装的官方MCP SDK Client在listTools缓存schema后，无条件校验有structuredContent的错误，复现-32602 InvalidParams；此前raw HTTP/Python测试没经过此校验，覆盖不足。原始领域码正确，不应笼统归因平台。已改tools/list输出契约同时接受严格成功结果与错误对象，保留isError/旧字段，增加error.category与第二文本块的JSON恢复信息；真正ChatGPT内部路径及刷新后表现仍需网页复测。
+- LB-002：现有配置root内文件本来可跨文件/命令/Git调用共享；报告在业务root连接下只授权/tmp写入，私有/tmp再次隔离，未证明共享root能力损坏。已用真实SDK+工具发现升级qa-check，多独立调用完成故障→新会话接续→搜索/读取/预览/补丁→测试通过→Git差异→计划更新；不把一次Shell脚本当完整开发验收。
+- LB-002最新决策（用户明确否决一任务一目录方案）：日常Vibe Coding直接复用明确授权的真实项目workspace/root，文件、Shell cwd与Git path保持一致；不复制工程、不按任务新建root/ID/token、不新增任务TTL/容量扫描/自动清理机制。安全测试使用小型临时隔离工作区，仅创建必要样本；本机qa-check继续使用临时配置和唯一子目录，结束只清理自身创建的测试内容。既有QA保持停用，真实项目的技术可写权限不等于本次具体操作授权。
+- 后续优先级：先在既有本机验收基础上准备ChatGPT真实项目的小范围、多工具开发复测，检查错误恢复与会话接续；不为此扩展存储管理功能。真实项目验收须由用户明确指定项目和允许修改范围；当前不修改业务工程、不启用QA、不启动真实服务。公网入口/服务生命周期保持最低优先级。
+- 归档：保留现有24h/64MiB/8MiB与UTF-8分页；新增独立Node服务进程正常重启和受控崩溃恢复测试，仅临时进程。确认结果恢复、无终态JOB_INTERRUPTED、过期/损坏处理及计数器不重放验证；真实生产服务不重启。
+- 体验版本9，16个Coding工具；普通工具名称、成功结果字段、SHA/补丁、认证和默认sandbox保留。开发/测试状态及下一轮网页场景见docs/DUAL_AGENT_REVIEW_2026-10-15.md最新章节。
+
+基线164/164；LB-003新增回归在修复前1失败（-32602），修复后针对性25/25、QA/SDK针对性7/7。最终全量168/168（fail=0/skipped=0）、check/diff通过；实际QA验收体验9、官方SDK多工具闭环通过。实际ChatGPT连接器当前不可用，不等同已完成网页验收。
+
+### 下一步执行安排（2026-10-18，工作区方案修订后）
+
+本次执行结果：官方SDK恢复针对性4/4，全量169/169（fail=0/skipped=0，约102秒），npm run check和git diff --check通过。代码修改仅Agent指引；新增连续错误恢复集成用例，未改变工具契约或安全机制。真实网页/公网和业务项目写入未验证。
+
+1. **P1 / 已实施并验证**：服务端Agent指引跟随新决策，日常直接编辑已授权真实项目，安全测试使用小型临时隔离工作区；不要求新增任务目录/token。新增官方SDK多调用恢复用例，覆盖错误参数拒绝后纠正、用户并发修改导致STALE_FILE、重新读取与预览补丁、保留用户修改后提交。
+2. **P1 / 下一轮网页验收**：用户后续明确真实项目及允许修改范围后，直接在该项目做小范围文件→命令→错误诊断→补丁→验证→Git差异→计划接续；安全性失败用例留在临时测试工作区。先刷新工具元数据并记录体验9/sourceId，不将本机SDK结果当网页通过。当前不自行选业务项目写入。
+3. **P2 / 按证据修复**：收集网页外层错误与领域码/requestId、原jobId和版本信息；只针对可复现缺陷开发，不自动重提不确定命令、不为无证据猜测增加工具。
+4. **需单独评审**：生产worker保活、严格宿主读取隔离仍保留待评审，不接入原型或改变安全边界。
+5. **最低优先级**：公网固定入口与服务生命周期，按既定要求延后。本机验证不启动当前真实服务、启用QA或改变公开期限。
+
+---
+
+## 2026-10-16 当前执行顺序：按开发任务成功率排序
+
+本节为当前路线，优先于下方历史建议。用户明确要求：**公网入口与服务生命周期排在最后，其他事项解决后再考虑**；本轮不改隧道、公开期限、linger或服务启停。
+
+| 顺序 | 工作项 | 收益 / 成本与依赖 | 当前实施边界与验收 |
+|---|---|---|---|
+| 1 / P1 | 独立QA工作区与可重复多工具验收 | 收益最高、成本低；先消除多轮测试只允许/tmp但连接业务root的阻塞。 | 开发本机qa-create，生成home下私有唯一目录和默认停用的sandbox工作区；不扩大已启用范围。实际启用公网可写入口在目录/配置可审查后由owner决定。验收普通文件/命令/Git共享及业务配置不变。 |
+| 2 / P1 | 错误兼容与偶发桥接故障诊断 | 中等成本；错误code被泛化直接影响Agent恢复，先复用requestId/jobId证据。 | 保持isError与领域码；完善可重复的只读诊断和客户端识别，不承诺修改平台桥接。诊断不运行命令、不自动重试写入。 |
+| 3 / P2 | 长任务完整日志与执行结果存档 | 高价值、中等成本；先让Agent取到完整错误，后续任务恢复依赖持久结果。 | 设计私有、有配额/保留期的日志和元数据存档；不保存命令/凭据，不因归档失败盲重放。长编译先分阶段，超时上限扩展须本机受控配置，不直接取消限额。 |
+| 4 / P2 | 任务进度恢复 | 高价值、较高成本；依赖第3项的持久结果。 | 结果恢复已实现；用户进一步同意独立worker本机原型，验证控制器退出/重新接入、停止与撤权。原型不接在线MCP、不创建系统服务/身份；生产保活仍需独立cgroup及生命周期接入评审。 |
+| 5 / P3 | 严格执行隔离和按需硬件调试 | 对普通编辑非前置，对不可信工程/设备调试重要；成本和权限风险高。 | 提出独立低权限身份、路径/设备白名单、固定服务动作方案，再讨论实施；不直接放开host模式或创建系统账号/服务。 |
+| 6 / P4（最低） | 公网固定入口与服务生命周期 | 当前入口可用，用户明确延后；依赖前述任务能力与验收稳定。 | 等其他事项处理后再考虑命名隧道、固定HTTPS、服务期限/linger。当前不开发、不部署。 |
+
+历史桥接内部失败并入第2项，长期稳定性验证随每阶段进行，不额外进行设备压力或破坏性故障注入。每阶段更新本节状态与实际验证结果，不以工具数量衡量进展。
+
+- 当前设备预检：负载1.18/1.38/0.89，可用内存6750MiB、根盘剩余14GiB；服务PID3973、healthy/http2。
+- 阶段1：本机实现完成。新增qa-create/qa-check；已准备agent-qa（42062c3b-a473-4451-80bf-76cb12dcdd58），root=/home/cat/LocalBridge-QA/qa-5a513a1a-0185-4637-8c86-e8b63ce84aa0，独立loopback验收通过。用户明确选择保持停用，仅本机验证；不启用此公网工作区，不再重复询问。
+- 阶段2：本机完成。helper1.3新增只读diagnose，优先识别error.code并输出身份/请求/现有作业摘要，诊断不提交命令；真实在线服务loopback诊断healthy，历史平台异常未复现，未声称修复客户端平台。
+- 阶段3：已完成。用户明确同意受限归档；目录默认 `~/.local/state/localbridge-linux/jobs`（随audit/XDG状态目录），700/文件600；保留24小时、归档数据总量64MiB、每作业预算8MiB，**包含最多1MiB元数据预留，合流日志上限7MiB**，超限保留连续UTF-8前缀并标truncated。归档含有界输出快照、workspaceId/root摘要/jobId/runtime身份、时间、退出码/原因与计数；不主动保存命令行/令牌/环境。输出可能敏感，沙箱遮蔽归档目录（含自定义位置）。活动作业预留预算，完成结果按期限/容量回收；归档初始化/容量不足在命令启动前拒绝，运行后写盘失败返回archiveState=failed、保留内存结果。新接口见docs/COMMANDS.md。
+- 阶段4：完成“确认结果恢复+项目计划接续”的基础层；用户同意后进一步完成独立worker本机原型。临时MCP重启恢复失败结果→取中段日志→SHA补丁→验证成功→更新计划，计数器证明未重放。原型另以私有Unix socket、独立临时token/config、强制sandbox，验证真实控制器进程退出后原命令继续、新控制器取同jobId，以及原型stop/panic/到期/撤权终止；scripts/lb worker-check可重复。无终态归档仍JOB_INTERRUPTED，不虚构成功。**未把worker接入在线MCP/现有lb stop/panic；未创建系统服务/账号或改变生产进程归属**。现有KillMode=control-group仍会清掉服务组；生产保活、低权限worker身份及结构化TaskStore注册仍需后续评审，设备重启不自动续跑。
+- 阶段5：现有execution/device/tasks是未接入的草案；不能宣称严格隔离或设备调试已交付。执行身份/服务拆分、路径与设备白名单的具体评审范围见双Agent迭代记录本轮章节；不直接创建系统账号/服务或修改host权限。
+- 阶段6：按用户要求延后。
+
+验证记录：归档前全量146/146；归档完成最终156/156；worker针对性7/7；最终全量164/164，收尾归档/恢复/worker针对性17/17，check/diff通过。QA-check和worker-check真实本机通过，QA仍停用。新增worker后的最终全量/check结果见双Agent迭代记录，不将本机IPC/loopback当公网或网页验收。收尾观察设备已于20:59重新开机、服务曾inactive，随后active/PID7535；本次仅只读核验，未启停服务或迁移作业。线上已体验8/归档available，磁盘含后续原型改动，sourceId不同；原型未接在线，不能把体验8理解为生产worker保活。
+
+---
+
+## 2026-10-16 最新：R5报告复核 / R6连续开发任务优化
+
+详见 [双Agent迭代记录](docs/DUAL_AGENT_REVIEW_2026-10-15.md)。本轮先检查设备资源，nice+按测试文件串行；真实服务发现1个运行作业，未操作它或启停服务。
+
+- **部署疑点澄清**：修改前运行目录正确，磁盘/在线sourceId均230d7605…；R5只改脚本/测试/文档，本来不在服务摘要内，helper1.2已交付。不能要求每轮sourceId/schema必变。新增sourceScope与独立参考脚本artifacts，体验版本 **7**、16工具；helper仍1.2。
+- **体验修复**：参数错误标题分缺字段/未知/类型/越界，保留错误码与严格拒绝。read_file加rangeStatus(content/empty-file/beyond-eof)，保留旧空页坐标与SHA，不改变分页行为。
+- **完整任务**：两个Agent身份/独立MCP会话共享同一临时多文件项目和Git历史；五测试初始恰两失败，接手查原job→搜索→预览/patch→拒旧SHA→五项通过→CLI11.70→更新计划→Git提交/clean。BOM/CRLF字节保真独立核对。
+- **验证**：基线136/136，新增标题复现1失败，针对性37/37；最终串行全量 **141/141通过（fail=0/skipped=0）**，check/diff通过。真实本机六种领域错误、旧版公网ENOENT正确；连接器附加INVALID_ARGUMENT但保留error.code/requestId，历史RuntimeException未重现。
+- **在线/剩余**：未重启、换址或延长公开期限，线上仍体验6/PID3524；新7仅临时实例验证，维护窗口启用需先查作业。QA入口授权/tmp公网预检策略未改；持续作业与平台异常仍未根治。
+- **下轮**：R21身份范围与参考脚本、R22参数自纠/空页、R23获授权QA上的跨会话全链路、R24原始/连接器错误对照，保留历史基线。
+
+---
+
+## 2026-10-15 最新：R4报告复核 / R5客户端完善与集成验收
+
+详见 [双Agent迭代记录](docs/DUAL_AGENT_REVIEW_2026-10-15.md)。两份R4报告没有确认新服务端Bug；主要是/tmp-only与当前业务workspace不匹配、客户端错误包装和验收覆盖空白。
+
+- **独立验证**：现有sandbox先私有/tmp后绑定workspace，已支持指定/tmp子目录跨工具共享，无需改权限/挂载。新增临时真实HTTP+bwrap测试覆盖BOM读搜补丁、SHA/CAS、Git字面筛选、修代码执行及外部/tmp隔离。线上未新增workspace；公网受限测试预检仍不接受/tmp root，部署方案需owner另行授权/核验。
+- **功能完善**：Python helper **1.2**，call/batch可选--raw-result保留_meta；新增wait JOB_ID有界轮询，0成功/1失败/2仍运行，绝不重提或取消命令。旧输出兼容。MCP协议行为不变，体验版本仍 **6**、16工具；R5不是协议版本号。
+- **证据与回归**：报告两个requestId在真实审计找到requested/ok，报告开发job有started/finished(exit0)和关联tool.ok。基线131/131，针对性35/35，最终 **136/136通过（fail=0/skipped=0）**，check/diff通过。
+- **公网/客户端**：新版helper真实公网只读info/ENOENT/wait既有完成job通过；首次公网失败、复查成功，不隐去失败。当前ChatGPT连接器Unknown tool，历史包装未重现。临时实例真实写入不等于网页新版本验收。
+- **未改在线状态/权限**：未重启、换址、延长公开期限或修改业务工程。下一轮R17授权QA环境、R18文件/Git真闭环、R19raw/wait、R20连接器错误对照。自动workspace租约、持久作业、上游包装和长期可靠性仍待后续。
+
+---
+
+## 2026-10-15 最新：R3报告复核 / R4修复
+
+本节优先于历史快照，详见 [双Agent迭代记录](docs/DUAL_AGENT_REVIEW_2026-10-15.md)。第二份报告实际文件名含R3前缀，已完整阅读两份对应报告。
+
+- **确认修复**：Arena LB-006，search_files 独立解码仍吞首部BOM，上一轮read/patch修复未覆盖搜索。统一decodeUtf8供文件与搜索/正则worker共用，增加跨工具矩阵；工具仍16项，体验版本 **6**。
+- **可观测性**：tools/call响应增加_meta.localbridge.requestId/runtimeInstanceId，错误增加error.requestId；审计使用已有requestId/jobId字段串联工具与作业，新增拒绝和输出合同失败事件，不记录参数/内容/凭据，保持审计不可用拒绝执行。
+- **真实对照**：旧版体验5服务的本机及Python公网同路径ENOENT无附加分类；当前ChatGPT连接器额外添加error_code=INVALID_ARGUMENT。当前list正常，历史RuntimeException/内部失败未重现，不能判取消退化。Node公网一次ECONNRESET保留为失败记录。
+- **验证**：基线128/128；修改前BOM搜索复现1失败；针对性33/33；最终 **131/131通过，fail=0/skipped=0**，check/diff检查通过。R4新代码在临时真实HTTP实例验证，公网仅旧版只读对照，未修改业务工程或扩大权限。
+- **未部署/后续**：未重启线上服务或延长公网期限，15:33前检查仍体验5。需择机启动新代码并刷新schema，确认体验6/sourceId。R13搜索、R14错误关联、R15顺序取消/超时/跨会话、R16端点恢复流程为下一轮重点；保留R01–R12。
+- **暂缓**：私有/tmp策略不改；自动workspace分配/TTL/清理需单独设计，持久作业与重大架构变更不在本轮实现。
+
+---
+
+## 2026-10-15 最新：第二轮反馈核查 / 第三轮修复
+
+本节优先于下方历史快照，完整核查与复测步骤沿用 [双 Agent 迭代记录](docs/DUAL_AGENT_REVIEW_2026-10-15.md)。
+
+- **确认并修复**：Arena BOM 丢失及 no-op 预览元数据错误；Git 特殊文件名触发 pathspec 误选邻居。修改前两项新增测试失败，原基线121/121通过；不能据此认定是上轮修改引入的退化。
+- **共同改进**：connection_info 增 buildInfo 启动源码 SHA-256 指纹，体验版本升至 **5**，工具仍16项。指纹不等于 Git SHA/构建时间；配置/token/工作区内容不参与。文件读取保留 U+FEFF，增加 hasUtf8Bom；Git file 按字面路径筛选。
+- **待验证/暂缓**：ChatGPT 错误外包装仍缺当前网页对照；真实本机原始 MCP 正常返回结构化 ENOENT，已连接插件返回 Unknown tool。每命令私有 /tmp 是隔离策略，不取消；自动分配隔离测试工作区及 TTL/清理需要单独设计。
+- **验证**：基线121/121；最终 **128/128通过（fail=0、skipped=0）**，npm run check、git diff --check通过。独立临时实例完成真实 MCP 文件工具/Git联合调用、Python客户端调用；细节见迭代记录。不修改用户业务工程、不扩大权限。
+- **部署状态**：本轮未重启真实服务或延长公网时限；10:10（Asia/Shanghai）前只读检查体验版本仍4、healthz=200。新代码需择机启动，客户端刷新工具定义后确认体验版本5及 sourceId；历史运行状态不代表当前在线。
+- **下一轮重点**：R09 BOM字节保真、R10特殊Git路径、R11部署指纹、R12原始响应与网页错误对照，同时保留R01–R08旧回归。
+
+---
+
+## 2026-10-15 最新：Arena / ChatGPT 双报告交叉复核
+
+**本节优先于下方历史快照。** 已完整阅读实际位于 docs/ 的两份 Agent 测试报告（myDocs 路径不存在），不修改报告原文。核查矩阵、取舍与下一轮 R01–R08 场景见 [双 Agent 修复记录](docs/DUAL_AGENT_REVIEW_2026-10-15.md)。
+
+- **共同与独有结论**：共同关注错误呈现与暂存路径；Arena 的未知字段/dryrun 落盘、校验错误和取消 hint 均确认；ChatGPT 的列表截断误报确认，Git clean 属语义歧义。ChatGPT 未及时取消与 Arena 活跃取消成功不矛盾。上游 RuntimeException 包装、原生 Arena 挂载与长期网络可靠性分开记录，不当作本轮后端已修复事实。
+- **P1 修复**：顶层工具参数和 hunk 严格校验，未知字段在动作前 INVALID_ARGUMENT；不猜测字段或默认剥离。src/tool-calls.cjs 通过 SDK 公开调用接口统一参数/输出契约处理，原有实时权限、token、审计、SHA 和沙箱限制保留；无效请求不写文件、不启动命令。
+- **接口完善**：校验错误提供有界字段路径/约束/允许字段、不回显参数值；业务错误补 retryable 与范围/FILE_BUSY 恢复提示，保留旧文本。列表按内存缓冲标记截断；新 outputIncluded/truncationScope/BufferTruncated 区分裁剪与缓存损失。git_diff 增 diffEmpty、clean 保留别名。
+- **取消与暂存**：cancel 的 idempotentHint=true，重复取消不重设 SIGKILL 期限；workspace_info 提供建议 .localbridge-tasks 父路径与 ephemeralPaths，不自动分配或清理目录。增加 commandsEnabled/hostShellAllowed 别名，旧字段保留。体验版本 **4**，工具仍16项；空范围读取语义写入 schema。
+- **验证**：基线 **110/110**；初轮针对性 **37/37**；最终 **121/121 通过（fail=0、skipped=0）**。npm run check、git diff --check 通过。Python 实际连接本机独立真实 MCP 验证版本4、batch、拼错预览拒绝且 SHA/内容不变、后续操作停止和沙箱命令 exitCode=0；全量含权限/路径/桌面/隧道旧回归、输出契约故障注入和 rename 暂停下的 FILE_BUSY/后续 STALE_FILE 联合测试。测试仅用临时配置/目录，未触及业务工程。
+- **运行与未验证**：当前真实用户服务 inactive，MCP-test 插件只读连接尝试不可用。本轮未启停真实公网或制造断网，网页外包装和新版本网页端到端仍待用户复测。部署时启动新代码、重新取得 URL、刷新元数据并确认体验版本4；历史 healthy 状态/PID/期限均不代表当前在线。
+- **后续**：优先 R01/R02 参数拒绝与 SHA 不变、R04 列表日志、R05 活跃取消、R06 Git 未跟踪、R07 暂存、R08 跨会话。固定入口、持久作业、网络故障/大仓库压测与自动清理 API 暂缓，不扩张权限或重构整个架构。
+
+---
+
+## 2026-10-14 最新：公网隧道恢复
+
+**本节优先于下方历史运行状态。** 用户反馈 public 启动后 degraded/reconnecting、无法取得可用地址。本轮已实际定位、修复并恢复公网，详见 [故障与恢复记录](docs/TUNNEL_RECOVERY_2026-10-14.md)。
+
+- **证据**：板端 MCP /healthz=200；QUIC 实际流超时，HTTP/2 可注册；原管理器只暴露退出码且 90 秒可能打断 auto 回退；Node 自检未启用已有环境代理。新域名也曾短暂出现本机 DNS 与公共记录不一致，随后同地址恢复。
+- **代码**：lb 默认 HTTP/2，本机 LB_TUNNEL_PROTOCOL 可选择 auto/quic；暴露实际协议、安全分类诊断/恢复提示，auto 启动宽限 180 秒；启用已有环境代理；start 只有公网自检通过才报告可接入，失败返回非零且保留本地运行，不自动轮换健康失败地址。
+- **恢复**：无运行中用户作业后重启原有两工作区，PID=24302，running/healthy/http2、retryCount=0；目录/权限保留（均沙箱）。截止 **2026-10-15 01:08:15 Asia/Shanghai**。完整地址仅保存在本机私有连接文件；使用 scripts/lb url 获取当前两个工作区地址，旧域名需在客户端替换。
+- **验证**：真实公网两个工作区均完成初始化、16 工具发现、沙箱命令 exitCode=0 和跨会话查询，体验版本3。全量 **110/110 通过**，check/diff 检查通过；未运行业务工程。HTTP/2/TCP7844、Quick Tunnel、Linger=no 的环境限制已记录，不宣称用户网页会话已经验收。
+
+---
+
+## 2026-10-14 最新：Arena 黑盒评估反馈修复
+
+**本节优先于后续历史快照。** 本轮直接依据 Arena-localbridge-mcp评估报告.md 核对源码与实现，完整 16 项建议的准确性、处理和暂缓原因见 [本轮核查记录](docs/ARENA_FEEDBACK_2026-10-14.md)。原始报告保留；不扩大真实共享范围、不改变实际工作区权限、不做大规模重构。
+
+- **已完成**：命令 run/query 支持 waitMs=0..10000，默认异步兼容；首轮建议轮询 200ms、逐步至 1000ms。保留合流 output，增加 bounded 开头与 stdout/stderr 尾部及截断统计；tailChars=0 默认不返回正文，显式 headChars 可覆盖；allowUnsandboxed=true 回显 ignoredFields、模式不变。
+- **已完成**：write_file.createParents（默认关闭、逐段验证、版本与原子写不变）；read_file.lineEnding、目录 EISDIR；列表 size/mtime/isSymlink（链接仍排除）；patch hunkIndex/matchCount/有界候选行与空锚点恢复；搜索四类跳过计数及完整性指引。
+- **已完成**：16 个 Coding 工具的输入说明/outputSchema，保留旧文本 JSON 与 structuredContent；所有只读错误标记 actionMayHaveCompleted=false，写入后审计失败继续提示结果不确定。Agent 指令与客户端无关，体验版本提升至 **3**。
+- **已完成**：Python JSONL batch（64 次/5 MiB、同会话、预检、首错停止、无重放、凭据脱敏），DNS/超时/1033 恢复说明，空响应不能误报成功，初始化失败会清理会话。
+- **额外安全修复**：已知常用凭据路径补充遮蔽并拒绝遮蔽路径链接；Skills 发现/读取拒绝链接、绝对路径及遍历，最终文件 O_NOFOLLOW+1 MiB 有界读取。报告中的“凭据不可见”不能由不存在推出，也不等于全面隔离。
+- **纠正结论**：现有异步前台作业已支持“服务运行中、另一个命令验证”，不需新增 detach 才能做到。宿主模式可访问硬件，但沙箱设备直通仍未实现。只读 Git/文件保护规则不约束已授权 Bash。resources/prompts 不支持属于可选能力缺失，未视为协议故障。
+- **验证**：基线 74/74；最终 npm test **104/104 通过，fail=0、skipped=0**，含真实本机 Bash/bwrap、16 工具 MCP 整合、错误/审计边界、跨会话、Skills 逃逸和客户端 fake HTTP。npm run check、Python AST、git diff --check 通过。未执行用户业务工程功能测试，未将本机结果宣称为网页验收。
+- **收尾验证**：目录元数据读取容忍条目同时被删除；文件/MCP 相关回归 13/13 通过。CLI 用独立状态/systemctl fixture 验证当前/历史状态和旧 PID 地址拒绝，真实只读公网启动前置检查通过；未开隧道。
+- **文档**：新增 docs/ARENA_FEEDBACK_2026-10-14.md，README、COMMANDS、ChatGPT/Arena 共用指南和 Arena 快速指南同步。
+- **部署状态**：现场 systemd 用户服务 inactive，状态文件保存的是此前运行快照；lb status 已区分历史状态，lb url 拒绝使用旧进程地址。本轮未启动/重启真实公网服务或更改 systemd/Linger。要体验新功能需启动更新后的服务、取得当前 scripts/lb url、刷新插件元数据，并确认 connection_info.agentExperienceVersion=3；Python 适配需重新上传更新脚本。后续历史段落中的地址截止时间不代表当前可用。
+- **后续讨论**：设备白名单、服务托管、固定 HTTPS/Named 部署、网络隔离、持久作业恢复。保留现有草案，不把它们算作本轮交付；更多 Git/删除/move/tree/resources 按后续真实反馈选择。
+
+---
+
+## 2026-10-14 最新：命令策略与 ChatGPT / Arena 共用 MCP
+
+**本节优先于下方历史快照。** 用户要求 shell=false 仍可执行沙箱命令、shell=true 直接宿主 Bash；同时所有 Agent 体验改善必须兼容 ChatGPT 网页 Chat 插件与 Arena。
+
+- **规则已实现**：version=2 配置新增 commands 总开关。commands=false 完全禁止命令；commands=true 时 shell=false 强制 bubblewrap、shell=true 直接以服务用户身份运行 Bash。远端 allowUnsandboxed 仅保留参数兼容，不能绕过本机模式；缺少 bwrap 的沙箱模式拒绝执行。
+- **迁移**：version=1 旧 shell=true 安全解释为 commands=true/shell=false；旧 false 仍禁止命令。读取不修改私有配置；本机配置操作原子迁移到 v2，保留凭据/目录/其他工作区权限。宿主执行必须本机明确 set-shell ID on。
+- **本机管理**：新增 scripts/lb set-commands ID on|off；set-shell 只选择宿主/沙箱。默认新工作区启用沙箱命令；只读公测禁止所有命令。watchdog 在总开关关闭或模式/工作区变化时结束不符合策略的作业。
+- **通用接口**：workspace_info 返回 commands/shell/commandMode/legacyConfig；作业返回 executionMode/sandboxed；agentExperienceVersion=2。Agent 指令、工具注解、结构化结果、错误恢复、异步命令和跨会话查询不按客户端分叉。
+- **ChatGPT 直连**：添加自定义 MCP 服务器，粘贴 scripts/lb url 中完整 HTTPS URL，包含路径 token，Authentication 选 No authentication；认证仍由本服务的路径凭据执行。无需 Python 适配。创建/安装后在支持工具的 Chat 对话选择插件；更新后 Refresh 元数据。
+- **验证**：最终全量测试 **74/74 通过**，fail=0、skipped=0；语法及差异检查通过。板端实际 MCP 初始化、16 工具发现、跨会话命令查询通过，exitCode=0、executionMode=sandbox、输出 SHARED_MCP_V2_OK。未执行真实业务工程功能测试，也未在用户网页会话中验收。
+- **运行**：更新后板端服务 active，临时公网截止 **2026-10-14 16:50:13 Asia/Shanghai**；Projs 工作区实际 commands=true/shell=false/mode=sandbox，旧配置边界保留。旧隧道持续 530/1033 后，仅重建隧道子进程，MCP 实例与作业记录保留。**新公网地址实际初始化、16 工具发现、命令执行及跨会话结果查询均通过**，exitCode=0、输出 SHARED_PUBLIC_MCP_V2_OK。板端 Node 健康自检仍因 ETIMEDOUT 报 degraded；实际 Python 公网 MCP 调用（使用现有代理环境）成功，不能将自检状态等同于网页验收。
+- **私有接入文件**：完整最新地址保存在 /home/cat/.local/state/localbridge-linux/mcp-url.txt（0600），arena-mcp-url.txt 同步；Python 客户端 connection.json 已刷新。两种网页客户端使用相同完整 URL。地址未写入仓库，尚未在用户 ChatGPT/Arena 网页中验收。
+- **文档**：docs/CHATGPT_ARENA_MCP.md 为当前双客户端接入与命令规则；README、COMMANDS、BRIDGE_SERVICE、Arena 指南和发布清单同步。BEGINNER_GUIDE 顶部标明旧 set-shell 总开关步骤已废弃。
+
+---
+
+## 2026-10-14 当前优先级：Arena Max 立即接入与 Agent 体验
+
+**本节为前一阶段快照，当前命令语义及运行状态以上方最新章节为准。** 用户明确暂不拟定项目功能测试目录，先完善通用功能；随后进一步将最紧急目标调整为官方 https://arena.ai/agent 的 Max 远程开发体验。完整架构改造后置，不再等待测试工程或固定域名配置才提供可用接入。
+
+- **已实现并启用**：src/agent.cjs 提供按权限裁剪的 Agent 指令、真实工具注解和结构化错误恢复；server 返回结构化结果并兼容原文本 JSON；workspace_info 返回实际 root/相对路径约定/Shell 边界/并发；connection_info 返回 runtimeInstanceId、agentExperienceVersion=1、内存作业边界；jobs 输出增加 completed/success/轮询提示/cwd/时间并修复零尾部；会话回收避开正在处理请求的会话并计入初始化配额。
+- **接入辅助**：scripts/arena-mcp.py，Python 标准库客户端，可由 Arena Bash 调用 MCP；凭据从 stdin/私有文件输入、不在 argv/输出暴露。每次调用自动初始化并关闭会话，依靠工作区作业归属实现跨会话查询。保留 SHA 文件版本，HTTP 错误精简为状态/错误码，不倾倒网关 HTML。
+- **当前工具集**：12 基础 + 4 命令 = 16，桌面关闭；没有把尚未验证的新模块注册为工具。现有 /home/cat/Projs 工作区 enabled/write/shell=true，code/robot 两个工作区仍禁用；未新增目录或扩大权限。
+- **运行状态**：按用户立即体验意图，恢复既有 Quick Tunnel 公网服务 2 小时；截止 **2026-10-14 12:26:05 Asia/Shanghai**。完整 bearer 地址仅保存在本机 owner-only 私有连接文件，不写仓库或计划。公网刚启动曾返回 530/1033，随后同地址恢复健康并完成实际 MCP 初始化/connection_info/workspace_info；没有通过重启盲目更换地址。
+- **验证**：接入相关现有回归 24/24 通过；check 与新增文件语法通过。板端真实 MCP 烟测通过：16 工具、体验版本 1、跨会话命令 exit=0、零尾部为空。**公网 MCP 也已通过实际初始化、16 工具发现和跨会话命令查询，exitCode=0、输出 ARENA_REMOTE_MCP_OK**；使用即将交付的 Python 客户端完成。没有运行用户业务工程或测试其业务功能。
+- **产品核验**：Arena 官方确认 Max 路由与 Agent Bash。未查到自定义 MCP 入口的公开添加流程，故 docs/ARENA_QUICKSTART.md 提供“账号已有入口直连 / 没有入口经 Bash 客户端”两条路线，不编造客户端 UI。尚未在用户 Arena 网页会话中验收，不能把板端/公网烟测当作 Arena 已接通。
+- **后置/未交付**：src/device.cjs、src/execution.cjs、src/tasks.cjs 为此前编写的模块草案，未接入 MCP；持久作业实现尚未完成。bridge/tunnel 有 Named 模式代码草案但未配置域名/凭据或部署。当前命令仍仅存内存，停服/重启会结束或丢失作业。
+- **操作限制**：Linger=no，最后一个板端登录会话退出可能停止用户服务；本次未更改该系统设置。停止体验可用 scripts/lb panic。后续优先根据 Arena 实际调用反馈修复工具体验，再继续持久化与固定入口。
+- **交付指引**：[Arena 快速接入](docs/ARENA_QUICKSTART.md)。原有未提交改动保留；未改业务工程。
+
+---
+
+## 2026-10-14 当前进度：远程开发能力评估与架构收敛
+
+**本节及 [远程开发评估方案](docs/REMOTE_DEVELOPMENT_ASSESSMENT.md) 是本次工作树的最新快照；下方 2026-09-27 的开头摘要、M0–M7 表格和历史描述保留作沿革，不代表当前实现状态。代码能力以当前源码和实际测试为准。**
+
+- **目标**：设备所有者本人，通过 ChatGPT 网页 Chat 插件与 Arena 网页 Agent MCP，在 RK3588 指定工程中进行读写、Shell 和 Git 状态/差异查看。完整编译/测试/调试作为后续阶段，首轮不要求演示自动修复或服务异常诊断。
+- **GrillMe**：entry → grill-with-docs → grilling + domain-modeling；三轮九项问题已回答。第一阶段源码盘点与测试基线完成；第二阶段架构、第三阶段路线、第四阶段复用分析、第五阶段改造方案已写成评审文档，待用户确认共同理解，**尚未实施改造**。
+- **范围已确认**：/home/cat/Projs/yolo/rk3588_3d_semantic_perception_test 可写并可受控执行；相邻 rknn_yolo_world_demo 单独只读；运行依赖按需只读。Git 首期只提供 status/diff。固定 HTTPS/命名隧道为长期主方案。命令继续并保存进度，下次对话恢复；不做常驻自主模型循环。宿主操作必须由执行层实际限制，指定服务动作另行预授权。
+- **当前实现**：基础 12 项工具、命令 4 项、可选桌面 17 项，全开 33 项。已有版本文件写/补丁、搜索、Git 只读、异步 Shell、同工作区跨会话作业查询/取消/列表、隧道/审计/本机管理。没有内嵌 SSH 管理器；Python 为桌面辅助进程。
+- **本轮验证**：在 LubanCat-5 V2 / Ubuntu20.04.6 / aarch64 / kernel5.10.160 / Node24.21.0 / npm11.19.0 环境运行 npm test **69/69 通过（fail=0、skipped=0）**，npm run check **退出码0**。使用临时测试实例，不运行真实工程任务、不操作桌面或急停真实服务。
+- **当前接入状态**：MCP-RK 两个只读查询均连接失败；本地 scripts/lb status 返回 inactive / expired-stopped，服务于 **2026-10-13 21:48:03 Asia/Shanghai** 到期停止。本轮未重启/部署；历史 2026-10-10 用户报告 ChatGPT 跨会话命令成功仍作为历史证据，不能视为当前连接有效。
+- **关键差距**：当前 Jobs 仅内存，跨会话可恢复不等于跨服务重启恢复；停服杀命令。Shell 独立于文件 write 开关，当前沙箱仍可读部分宿主文件，/run 与网络未隔离，合成 /dev 未透传摄像头/NPU。缺设备快照、动作级宿主授权、持久任务/输出、请求去重、资源预算与审计关联 ID。
+- **测试工程事实**：主要为计划/benchmark 文本/启动脚本，目前不是 Git 仓库；脚本引用工作区外 Demo/FFmpeg，默认 TEXT_FILE 路径存在静态问题。仅记录发现，未修业务脚本、未 git init、未修改工程。
+- **本轮文件**：新增 docs/REMOTE_DEVELOPMENT_ASSESSMENT.md（评估、能力映射、架构、路线和优先级）、CONTEXT.md（领域术语），两份新文档权限为 644，避免新增文件触发既有公网预检；本文件新增最新快照。启动时已有的八个未提交文件全部保留；未修改源码/测试/README、私有配置或已有文件权限。
+
+| 新阶段 | 目标/验收重点 | 本轮状态 |
+|---|---|---|
+| Phase 1A | 双网页客户端固定入口；测试 RW/Demo RO；文件/Shell/Git 只读；跨会话输出与撤销 | 已有工具复用，接入与隔离改造待实施 |
+| Phase 1B | 基础设备快照，SSH 运维/可选转发路径 | 设计，待实施 |
+| Phase 2 | 按需项目扫描、构建/测试与验证 | 后续可选，不作为当前工程首轮验收 |
+| Phase 3 | 日志/硬件诊断、固定服务动作 Broker | 后续按需 |
+| Phase 4 | 完整任务存档、PROJECT_PLAN.md 摘要、重启对账与恢复 | 设计；最小作业落盘前移到 Phase 1 |
+
+**下一步**：用户确认方案与目标理解一致后，先形成固定入口/两个客户端认证和会话行为验收，再具体设计隔离执行 profile 与持久作业接口。保持现有功能，分切片验证；每阶段或暂停前更新本文件。当前不创建插件、不配置域名、不安装系统服务或账号、不启动隧道。
+
+---
+
 > **本文件是项目唯一的持续状态入口（source of truth）。** 无论由哪个 AI 模型、哪个会话接手，请先读本文件，再核对项目目录和实际源码；不要只凭旧对话或历史文档判断进度。每次工作结束、因等待用户答复而暂停、发生阻塞或移交前，先更新这里的进度、验证证据、未解决问题和下一步，并重新读取核对写入结果。计划和已实现能力必须严格区分。
 >
 > 最后更新：2026-09-27（用户时区 Asia/Shanghai）；Windows 权威项目已同步离线短期公测安全增量并逐文件 SHA 读回；板上仍是旧版且公网未开放。状态：**M0 已验证；M1 部分完成；M2 板上 Node24/arm64 自动化测试 13/13 与 check 通过，用户报告仅 loopback 服务已启动且健康；用户报告板上仅本机 MCP 工具烟测 PASS/会话 DELETE 2xx/退出码 0，随后按 Ctrl+C 停机且 6793 不再监听；远程连接、Git/写流程仍待验收**。Linux 版移植尚未完成，未开放公网/通用远程 shell。负责人：用户决定需求和授权；AI 辅助设计、编码、测试记录与交接。
@@ -138,9 +405,13 @@ xprop -root _NET_ACTIVE_WINDOW 2>/dev/null || true
 
 统一记录：`日期与时区｜阶段/状态｜改动的相对路径｜实测/证据｜风险/阻塞｜下一步｜等待用户决定`。不要把未完成的测试写作已通过。
 
+- **2026-10-10 Asia/Shanghai｜生产实测验证（ChatGPT Connector 端到端通过）｜板上服务 + ChatGPT 插件｜用户回报：`run_command`→`get_command_output` 跨会话成功取回（标记 `MCP_JOB_RECOVERY_OK`，`exitCode=0`，输出含两个目录），本轮**无 `JOB_NOT_FOUND`、无 `RATE_LIMITED: SESSION_LIMIT`**。三项历史错误已闭环映射：① `UNAVAILABLE: Connection failed` = 此前 `PUBLIC_UNTRUSTED_PATH`（skills.cjs 664 致 exit 78 起不来）+ 10-09 日志里多次 `EMERGENCY STOP` 的停机期；② `JOB_NOT_FOUND` = 命令按会话归属的旧缺陷（已由工作区归属修复）；③ `RATE_LIMITED: SESSION_LIMIT` = 会话数触顶硬拒（已由 LRU 回收修复）。板子侧对账：`scripts/lb status` 显示 `active(pid 13994) public healthy`，磁盘源码含三项新标记（list_commands=3 / LRU recycle=1 / workspace scoping=1），确为修复后代码在跑；当前隧道 host `cafe-bureau-plus-displays.trycloudflare.com`。**注意 URL 漂移**：Quick Tunnel 每次重启得到随机域名，且 `--public` 最多 2 小时自动停（`until` 见 status）；若 ChatGPT 仍指向旧域名（曾用 `massive-glasses-oclc-trail`、`porcelain-contrast-separate-flight`）则下一次重启后即变死链、再现 `UNAVAILABLE`，须把连接器 URL 改成当前 `scripts/lb url` 输出。对账限制：用户 `cat` 读 journalctl 返回 "-- No entries --"（非 adm/systemd-journal 组），故服务端日志错误交叉核验改以"磁盘代码标记 + 实时状态"替代。下一步：提醒用户每次重启后重指 ChatGPT 连接器 URL；如需稳定域名可改用命名隧道/固定 hostname。**背景：ChatGPT 插件反复开新会话，旧机制下 (a) 会话堆积触发 `SESSION_LIMIT`（已由 LRU 回收修复），(b) `run_command` 的 jobId 归属旧会话 owner，新会话查询报 `JOB_NOT_FOUND`（用户已观测到"依赖会话状态的命令执行失败"），(c) 会话关闭/LRU 回收会 `killOwner` 误杀仍在运行的长命令。方案：令牌即工作区身份，`Jobs.run/output/cancel/list` 全部改按 `workspaceId` 授权（跨工作区仍 `JOB_NOT_FOUND`，单元测试断言）；`closeSession`/`transport.onclose` 不再杀命令（仅释放桌面租约，桌面租约仍按会话）；新增只读风格工具 `list_commands`（shell 门控，列出本工作区任务供重连后恢复 jobId）；`connection_info`、系统 instructions、工具描述同步改写（明确命令跨会话存活、由完成/超时/取消/撤销/停服终止）。安全边界：命令最长 `maxTimeoutSeconds=600` 自然终止，`set-shell off` 看门狗撤销、`panic`/`stop` 全杀不变；同一工作区令牌持有者本就可启动命令，故工作区内跨会话可见不扩大信任域。测试：`npm run check` 0 错误；`npm test` **69/69 通过**（shell 工具组 3→4，`tools.length` 断言 15→16；原"会话关闭杀命令"用例改写为"命令跨会话存活、新会话可查询/列出/取消、停服全杀"）｜边界：桌面租约仍按会话（ChatGPT 工作区 desktop=false，暂不影响）；客户端仍不复用 `Mcp-Session-Id` 时每次调用为全新会话，但工具均为无状态或工作区态，功能完整｜等待用户重启服务后用 ChatGPT 复验 git/cmake/shell 全链路。**
+
 - **2026-10-10 Asia/Shanghai｜M2 增量：Phase 0 注解 + Phase 1 Skills 合入正式 src/（已落地，未破坏原服务形态）｜`src/skills.cjs`（新建）、`src/server.cjs`、`PROJECT_PLAN.md`、`README.md`、`docs/BEGINNER_GUIDE.md`｜来源：本次升级内容取自 `upgrade-sandbox/src/server.cjs` 与正式 `src/server.cjs` 的 `diff`，二者唯一差异即 Phase 0（工具注解）与 Phase 1（Skills）两块，故为沙箱实现逐字节一致地增量并入；未改动原工具注册、权限闸门（`server.cjs:38-39`）、审计或 loopback 6793 形态。新增 `src/skills.cjs`：从全局 skills 目录（`$LOCALBRIDGE_SKILLS_DIR` 或 `$XDG_DATA_HOME/localbridge-linux/skills`）与每个工作区 `.skills/` 读取只读指引文件夹（`SKILL.md` + YAML frontmatter：name/title/description/enabled），含防穿越与 1 MiB 上限；`server.cjs` 新增两个始终注册的只读工具 `list_skills` / `get_skill`（权限 `read`，计入基础 12 项、全开 32 项），并在系统 instructions 与 `tool()` 注册器加入 MCP 注解（read→`readOnlyHint:true`、write→`false`、shell/desktop→`openWorldHint:true`）。实测（助手经公网 Quick Tunnel 以 MCP 客户端身份连 `patent-conflicts-ball-toolkit.trycloudflare.com`，用 `upgrade-sandbox/mcp-probe.cjs`）：`tools/list` 返回 15 项含 `list_skills`/`get_skill`；`list_skills` 正确返回示例 skill `rk3588-safe-edit`；`get_skill` 正确读回 SKILL.md 全文；token 仅本机读取未外贴。注解由与运行时鉴权同源的 `permission` 常量驱动（静态、按工具），不随 `workspace.write` 动态翻转，与沙箱一致且符合 MCP 注解语义（描述工具能力而非会话授权）｜边界：① 注解为纯元数据，不改变任何运行行为，真实权限闸门仍是 `server.cjs:38-39`（未变）；② 新工具只读，不提供可执行/安装/修改；③ 未影响原服务形态（6793 loopback、既有工具/权限/审计不变）；④ 公网隧道仍限时、地址每次变化、无 SLA，Skills 默认全局目录可能含指引，公网暴露仍建议仅限无机密只读临时工作区；⑤ `upgrade-sandbox/` 为沙箱验证副本，正式代码已不依赖该目录。下一步：按需为正式服务放置示例 skill（全局目录）使其开箱可用；继续 M2 远程接入 / 写入流程验收。**
 
 - **2026-10-10 Asia/Shanghai｜修复：公网预检 `PUBLIC_UNTRUSTED_PATH` 拦下新建 `src/skills.cjs`（664 组可写）｜`src/skills.cjs`｜`write_to_file` 在系统 `umask 002` 下新建文件落盘为 664（组可写），触发 `--public` 的"owner-only / 非组他写"预检失败，进程 `exit 78`；已对全项目（排除 `node_modules`/`.git`）执行 `chmod go-w`，`skills.cjs` 现为 644，与 `server.cjs`(600) 同属非组/他写。注意：`scripts/lb status` 在启动被预检拦截时不会刷新状态文件，会显示上次成功运行的陈旧 `running/public`；服务实际 `inactive`。教训：本项目新增源文件若要走 `--public`，须确保 600/644（无组/他写），否则预检拒绝；`start --status` 不是合法参数（正确为 `status`）｜重跑 `scripts/lb start --public 2` 应可正常起隧道｜等待用户复验。**
+
+- **2026-10-10 Asia/Shanghai｜修复：`RATE_LIMITED: SESSION_LIMIT` 阻断 ChatGPT Connector 的后续工具调用｜`src/server.cjs`｜根因：ChatGPT 的 MCP Connector 在连接/工具调用时反复发起新的 `initialize`（新会话），旧会话因 transport 未显式关闭、又未到 30 分钟空闲清理（pruner）而堆积；会话数达 `maxSessions=24` 后，每一次"新会话"请求在 `server.cjs:230` 被 `return 429 SESSION_LIMIT` 拒掉——故首次少量调用成功、后续 git/cmake/shell 被拦。修复：触顶时回收"最久未活动且空闲 >5s"的会话（LRU eviction），而非硬性拒绝；真正 24 个活跃会话仍并发占用、额度满且无空闲可回收时才返回 429。语法 `node --check src/server.cjs` 通过；无既有测试断言该硬行为。注意：若 Connector 对每次工具调用都开全新会话（不复用 `Mcp-Session-Id`），则 `run_command`→`get_command_output` 这类依赖同会话 owner 的状态查询可能跨会话失效，需客户端按规范复用会话 id；建议先验证 git_status/read_file（无状态）再试 shell｜下一步：请用户重连 ChatGPT 复验 git/cmake/shell 不再被 SESSION_LIMIT 阻断。**
 
 - **2026-09-28 Asia/Shanghai｜板上只读补查（第 1 步）通过｜`PROJECT_PLAN.md`｜用户粘贴原始输出：三路径 ABSENT 非符号链接、无链接/残留、6793 无监听、无相关进程、暂存路径不存在；`ls -ld` 输出截断。助手未直连板子，未执行 run_command/SSH/npm/chmod/公网｜conda (base) 可能影响后续 node/npm 解析；项目权限仍不适合公网｜请用户执行第 2 步（创建 700 暂存目录）、第 3 步（Windows SCP）、第 4 步（逐文件哈希），异常即停｜等待用户回传。**
 

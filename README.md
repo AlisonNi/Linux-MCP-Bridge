@@ -25,7 +25,7 @@ LocalBridge 是一个**工作区级**的 MCP 网桥服务：
 |---|---|
 | 架构 / 系统 | Linux `aarch64`（已在 RK3588 / Ubuntu 20.04.6 LTS / GNOME X11 验证） |
 | Node.js | **≥ 24**（开发用 v24.21.0 linux-arm64 验证） |
-| 命令沙箱 | 可选 `bubblewrap`（`bwrap`）；缺失时命令默认被拒，需本机用户显式同意无沙箱运行 |
+| 命令环境 | `commands` 控制执行；`shell=false` 强制 bubblewrap，`shell=true` 直接宿主 Bash |
 | 桌面控制 | 系统 `python3` + `python3-gi` + `gir1.2-atspi-2.0` + `gir1.2-gtk-3.0`，X11 会话且 X 服务器有 XTEST 扩展（**不能用 conda 的 python**） |
 | 公网隧道 | 可选 `cloudflared`（Quick Tunnel，仅测试用途） |
 
@@ -34,14 +34,20 @@ LocalBridge 是一个**工作区级**的 MCP 网桥服务：
 ## 特性
 
 - **强 Coding 工具集**：glob 查找、受限全文/正则搜索（遵守 `.gitignore`）、按行/字节分页读取（带 SHA-256 版本号）、版本校验的整文件写入与精确文本补丁、Git 只读 `status`/`diff`。
-- **受控命令执行**：`run_command` 在 bubblewrap 沙箱中运行（系统目录只读，仅工作区与私有 `/tmp` 可写），带回显 token、超时、进程组取消、按会话归属的输出。
+- **受控命令执行**：`run_command` 按本机策略运行：`shell=false` 使用 bubblewrap，`shell=true` 直接宿主 Bash，返回 jobId，支持超时、进程组取消和最多 10 秒等待完成；保留输出开头及 stdout/stderr 尾部。命令按**工作区归属**（令牌即身份），不随 MCP 会话结束而终止：跨会话/重连后可用 `get_command_output`、`list_commands`、`cancel_command` 继续管理。
 - **桌面控制（可选）**：AT-SPI 控件操作（GTK 应用）＋ X11 截图/键鼠（任意顶层窗口），含锁屏保护、桌面快捷键拦截、系统界面不可控、独占租约。
 - **多工作区 + 多会话**：一个服务承载最多 24 个工作区，最多 24 个并发 MCP 会话；每个工作区独立令牌与权限。
 - **最小权限与可审计**：每工具按 `read / write / shell / desktop` 细分授权；审计日志不记录命令文本、文件正文或令牌。
+- **ChatGPT连续开发（体验9）**：工具公告覆盖成功与错误结构，保留领域码和恢复信息；官方SDK多调用验收覆盖文件→命令→补丁→Git→计划接续。ChatGPT为主要验收客户端，其他标准MCP保持兼容，见 [共用开发指南](docs/CHATGPT_ARENA_MCP.md)。
+- **受限命令结果归档（体验8）**：日志可分页取中段、确认结果可跨服务重启查询；目录700/文件600，24小时、64MiB总量、8MiB单作业预算（含元数据）。输出本身可能敏感；不保存命令/环境、不自动重跑、不提供进程保活，见 [命令文档](docs/COMMANDS.md)。
 - **急停**：`scripts/lb panic` 立即关隧道、断会话、杀命令、停服务。
-- **本机管理 CLI**：全部授权操作只能在板子本机通过 `scripts/lb` 完成，远程 MCP 不能自我提权。
+- **本机管理 CLI**：MCP 不提供权限修改专用工具，本机通过 `scripts/lb` 管理。宿主 Bash 具有服务账号文件权限，不能将它视作工作区隔离或配置文件不可修改的保证。
 - **Skills 指引框架**：新增只读工具 `list_skills` / `get_skill`，用于发现并读取安装在全局（`$XDG_DATA_HOME/localbridge-linux/skills`）或工作区 `.skills/` 的指引文件夹（`SKILL.md` + YAML frontmatter）。Skills 是给 Agent 跟随的操作手册，**不是可调用工具**，只读、不执行、不安装、不修改。
 - **MCP 工具注解**：每个工具按 `read / write / shell / desktop` 权限自动暴露 `readOnlyHint` / `openWorldHint` 等注解（纯元数据，不改变任何运行行为），便于客户端在写 / 命令 / 越界操作前给出提示。
+- **Agent 调用体验**：16 个 Coding 工具具备参数说明和输出契约；新增父目录创建、行尾/补丁诊断、搜索排除统计，Python 客户端支持同会话 JSONL batch。核查结论、兼容边界与待办见 [Arena 反馈处理记录](docs/ARENA_FEEDBACK_2026-10-14.md)。
+- **R5 客户端完善**：Python helper 1.2 支持 `call/batch --raw-result` 保留请求关联，`wait JOB_ID` 仅查询已有作业。独立 `/tmp` 工作区的跨文件/命令/Git 集成回归通过，线上新增测试入口仍需单独授权配置。
+- **R6 连续任务验证**：构建信息明确服务摘要范围与参考脚本身份；参数错误按原因提示，读取用rangeStatus标明空页。新增跨MCP会话、多文件、五测试故障修复与Git提交闭环回归。
+- **双 Agent 反馈修复（体验版本7）**：读取与搜索统一保留 UTF-8 BOM，提供调用/作业审计关联；Git 按字面路径筛选并提供启动源码指纹；严格拒绝未知参数（包括 dryrun 拼错），统一结构化校验错误；区分列表缓存截断与响应裁剪，增加 Git diffEmpty 与工作区暂存路径约定。详见 [双报告核查与复测场景](docs/DUAL_AGENT_REVIEW_2026-10-15.md)。
 
 ---
 
@@ -53,8 +59,8 @@ MCP 客户端（如 Arena / Claude / 任意支持 Streamable HTTP 的客户端�
    ▼
 LocalBridge 服务（Node.js，默认仅 127.0.0.1:6793）
    ├─ 令牌路由：/mcp/:token → 匹配唯一工作区（404 若不匹配）
-   ├─ 每工作区权限：enabled / write / shell / desktop
-   ├─ 会话：每连接一个 McpServer 实例，最多 24 个；命令与桌面租约按会话归属
+   ├─ 每工作区权限：enabled / write / commands / shell / desktop
+   ├─ 会话：每连接一个 McpServer 实例，最多 24 个（满时回收最久空闲会话）；命令按工作区归属、桌面租约按会话归属
    ├─ 文件能力：路径防越界、读取版本、写入授权、Git 只读
    ├─ 命令任务：bubblewrap 沙箱，非完整安全边界
    └─ 桌面后端：X11（截图/键鼠）+ AT-SPI（控件树/动作）
@@ -75,30 +81,31 @@ LocalBridge 服务（Node.js，默认仅 127.0.0.1:6793）
 |---|---|
 | `connection_info` | 连接/会话恢复信息；提示副作用操作不要盲目重放 |
 | `workspace_info` | 当前工作区身份与权限（read/write/shell/desktop/git） |
-| `list_directory` | 安全目录列表（分页、排除保护路径与链接） |
+| `list_directory` | 安全目录列表（分页、size/mtime、排除保护路径与链接） |
 | `find_files` | 受限 glob 查找（排除 `node_modules`、构建产物、凭据目录） |
 | `search_files` | 受限文本搜索（默认字面量，`isRegex` 时为限时正则，遵守 `.gitignore`） |
-| `read_file` | UTF-8 分页读取，返回行号、总行数、SHA-256 版本 |
-| `write_file` | 版本校验的整文件替换（已有文件需最新 `expectedVersion`，新文件用 `new`） |
-| `apply_patch` | 版本校验的精确文本补丁（每处 oldText 必须唯一，支持 dry run） |
+| `read_file` | UTF-8 分页读取，返回行号、总行数、SHA-256 版本与 lineEnding |
+| `write_file` | 版本校验的整文件替换（已有文件需最新 `expectedVersion`，新文件用 `new`），可选 createParents |
+| `apply_patch` | 版本校验的精确文本补丁（每处 oldText 必须唯一，支持 dry run），失败提供 hunk/匹配数/候选行 |
 | `git_status` | 工作区内只读 Git 状态（不拼 shell） |
-| `git_diff` | 工作区内只读、受限 Git diff |
+| `git_diff` | 工作区内只读、受限 Git diff；diffEmpty/旧 clean 仅表示本次 diff 为空 |
 | `list_skills` | 发现已安装的 Skills 指引文件夹（全局目录 + 工作区 `.skills/`），返回 name/title/description/目录/SKILL.md 路径；只读，不执行 |
 | `get_skill` | 读取某个 Skill 文件夹内的文件（默认 `SKILL.md`，支持引用文件），只读、防路径穿越、1 MiB 上限 |
 
-### 命令（仅 `shell=true` 工作区注册，共 3 项）
+### 命令（仅 `commands=true` 工作区注册，共 4 项）
 
 | 工具 | 说明 |
 |---|---|
-| `run_command` | 在沙箱中启动 bash 命令，立即返回 `jobId` 与 `sandboxed` 标志 |
-| `get_command_output` | 查询任务状态与输出末尾（running / exited / killed 等） |
+| `run_command` | 按本机沙箱/宿主策略启动 Bash，默认异步，waitMs 可等待完成；返回 jobId/执行模式/完整状态；命令跨会话存活 |
+| `get_command_output` | 查询或长轮询状态，返回合流开头/尾部、stdout/stderr 尾部与截断标志；可跨会话查询 |
 | `cancel_command` | SIGTERM 后兜底 SIGKILL 终止进程组 |
+| `list_commands` | 列出本工作区的命令任务（运行中在前），用于重连/会话重置后恢复 jobId |
 
 ### 桌面（仅 `desktop=true` 工作区注册，共 17 项）
 
 `desktop_list_windows`、`desktop_acquire`、`desktop_release`、`uia_dump_tree`、`uia_find_elements`、`uia_invoke`、`uia_set_value`、`uia_read_text`、`uia_focus`、`desktop_screenshot`、`desktop_wait_window`、`desktop_move`、`desktop_click`、`desktop_drag`、`desktop_scroll`、`desktop_type_text`、`desktop_press_keys`。
 
-> 全部开启时共 **32 项**工具（基础 12 + 命令 3 + 桌面 17）。工具的权限在会话建立时确定，修改权限后客户端需重新 `initialize`。
+> 全部开启时共 **33 项**工具（基础 12 + 命令 4 + 桌面 17）。工具的权限在会话建立时确定，修改权限后客户端需重新 `initialize`。
 
 ---
 
@@ -119,7 +126,7 @@ npm test
 ```
 
 - 桌面控制依赖系统 `python3` 与 `gir1.2-atspi-2.0` / `gir1.2-gtk-3.0`，见 `docs/DESKTOP.md`。
-- 命令沙箱依赖 `bubblewrap`（`bwrap`）；未安装时命令会被拒绝并提示需本机确认无沙箱运行。
+- 沙箱模式依赖 `bubblewrap`；缺失时拒绝执行。宿主模式必须由本机 `set-shell ID on` 显式选择。
 
 ---
 
@@ -135,7 +142,7 @@ scripts/lb init /absolute/path/to/project "我的项目"
 
 - 必须使用**绝对路径**。
 - 配置写入用户目录 `~/.config/localbridge-linux/workspaces.json`（权限 600，不在项目目录内）。
-- 新建**非公网**工作区默认：`enabled=true`、`write=true`、`shell=true`（命令在沙箱中运行）、`desktop=false`。已存在的工作区保持原设置。
+- 新建**非公网**工作区默认：`enabled=true`、`write=true`、`commands=true`、`shell=false`（沙箱）、`desktop=false`。已存在的工作区保持原设置。
 
 ### 2. 启动服务（仅本机）
 
@@ -188,7 +195,8 @@ scripts/lb list                       # 列出工作区（不显示令牌）
 scripts/lb add /abs/dir "名字"        # 追加工作区（最多 24 个）
 scripts/lb remove ID                  # 删除工作区（不会删文件夹；最后一个只能 disable）
 scripts/lb set-write  ID on|off       # 文件写权限
-scripts/lb set-shell  ID on|off       # 命令执行（非沙箱警告；关闭后约 3 秒杀掉运行中的命令）
+scripts/lb set-commands ID on|off    # 命令总开关
+scripts/lb set-shell  ID on|off       # on=宿主 Bash；off=强制沙箱
 scripts/lb set-desktop ID on|off      # 桌面控制（需重启服务生效）
 scripts/lb enable ID / disable ID     # 启用 / 停用
 scripts/lb rotate ID                  # 立即作废旧地址，生成新令牌
@@ -197,7 +205,7 @@ scripts/lb panic                      # 急停：关隧道、断会话、杀命�
 scripts/lb logs 50                    # 查看最近 50 行日志
 ```
 
-> `set-shell`/`set-desktop` 开启后，已连上的会话需重新 `initialize` 才能看到新工具。配置改动会被看门狗按约 3 秒周期重新校验。
+> `set-commands`/`set-desktop` 开启后，已连上的会话需重新 `initialize` 才能看到新工具；模式切换后也应刷新客户端元数据。配置改动会被看门狗按约 3 秒周期重新校验。
 
 ---
 
@@ -205,8 +213,8 @@ scripts/lb logs 50                    # 查看最近 50 行日志
 
 1. **默认仅本机**：服务只绑定 `127.0.0.1`，不靠在 SSH 端执行 `show-url` 就声称公网可达。
 2. **令牌即凭据**：连接在 URL 路径里的 64 位十六进制令牌。泄露等同交出该工作区访问权；用 `rotate` 撤销。
-3. **权限按工作区、按工具**：读默认开放；写、命令、桌面分别授权；远程工具**不能**自行提升权限（无 GUI/无 API 可自开权限）。
-4. **命令不是沙箱的安全边界**：bubblewrap 让系统目录只读、仅工作区与 `/tmp` 可写，但仍共享内核与网络；板子无 bubblewrap 时命令以服务用户身份无沙箱运行。只对可信 Agent 开 `shell`。
+3. **权限按工作区、按工具**：读默认开放；写、命令、桌面分别授权；配置 CLI 不注册为 MCP 工具；宿主 Bash 具有服务用户文件权限，不能以此宣称工作区强隔离。
+4. **命令不是沙箱的安全边界**：bubblewrap 让系统目录只读、仅工作区与 `/tmp` 可写，但仍共享内核与网络；沙箱缺失时拒绝执行，只有本机选择 `shell=true` 才直接运行宿主 Bash。
 5. **审计不记录敏感内容**：仅记录工具名、结果、工作区 id、耗时；不记录命令文本、输出、文件正文或令牌。日志在用户状态目录，不落项目内。
 6. **桌面防护**：锁屏时截图/键鼠/切前台返回 `SCREEN_LOCKED`；`META`/`CTRL+ALT+…`/`ALT+TAB` 等系统快捷键被拒（`HOTKEY_BLOCKED`）；gnome-shell 等系统界面不可控；独占租约防止多会话抢同一窗口。
 7. **公网限时、可撤销**：`--public` 有时限，到期自动停；`panic` 立即全断。
@@ -222,7 +230,7 @@ scripts/lb logs 50                    # 查看最近 50 行日志
 - **无 OAuth**：本项目用 token-in-path 认证，没有 OAuth 2.0 发现端点；要求 OAuth 握手的客户端无法连接。
 - **每会话无逐次本机确认**：公网开放写/命令时的"每次确认"尚未实现，属于后续安全措施。
 - **路径保护有边界**：文件工具的越界/符号链接/凭据目录限制对**已授权 shell**无效；shell 可访问工作区之外的用户文件。
-- **bubblewrap 缺失即无沙箱**：命令以服务用户身份运行，请确认权限边界符合预期。
+- **沙箱模式不自动降级**：bubblewrap 缺失时拒绝；`allowUnsandboxed` 不能绕过本机模式。
 
 ---
 
@@ -233,7 +241,7 @@ npm run check     # 全部源码语法检查 + 脚本 bash -n
 npm test          # node --test，覆盖文件/搜索/Git/版本写入/补丁/会话/权限/命令/沙箱/桌面/隧道/公网等
 ```
 
-测试在隔离 Linux x86 / Node 20 与 RK3588 Linux arm64 / Node 24 双环境通过。桌面相关测试需要真实 X11 + AT-SPI 环境（`scripts/desktop-check.cjs`）。
+本轮在 RK3588 Linux arm64 / Node 24 环境运行 **141/141 自动化测试通过**，包含临时实例的真实 Bash/bwrap 与 MCP 工具调用。GUI 端到端验收另需真实 X11 + AT-SPI 环境（`scripts/desktop-check.cjs`）；自动化通过不代表网页或业务工程已验收。
 
 ---
 
@@ -252,6 +260,10 @@ LocalBridge-Linux-RK3588/
 ```
 
 ## 文档索引
+
+- [ChatGPT / Arena 共用 MCP 与命令权限](docs/CHATGPT_ARENA_MCP.md) — 直接粘贴 URL、认证选项、commands/shell 规则与旧配置迁移。
+
+- [Arena Max 快速接入](docs/ARENA_QUICKSTART.md) — 现有 MCP 直连或经 Arena Bash 客户端调用、Agent 操作提示与当前边界。
 
 - `docs/BEGINNER_GUIDE.md` — 板子重启后重连、添加工作区、端到端实测、多开链接
 - `docs/BRIDGE_SERVICE.md` — 后台服务、隧道自动重连、多工作区、急停
