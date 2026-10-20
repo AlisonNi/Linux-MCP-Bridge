@@ -35,7 +35,10 @@ async function fixture(t, { invalidArchive = false, archiveOptions } = {}) {
     await fs.rename(next, configPath);
   };
   await save({});
-  if (invalidArchive) await fs.mkdir(archiveDirectory, { mode: 0o755 });
+  if (invalidArchive) {
+    await fs.mkdir(archiveDirectory, { mode: 0o755 });
+    await fs.chmod(archiveDirectory, 0o755); // Preserve the invalid fixture under a restrictive umask.
+  }
   let instance, http;
   const stop = async () => {
     if (!instance) return;

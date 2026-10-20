@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # LocalBridge-Linux control command (systemd --user service; manual start only, never enabled at boot).
-# Usage: scripts/lb start [--public|--named [HOURS]] | stop | panic | restart [--public|--named [HOURS]] | status | maintenance | named-check | url | logs [N]
+# Usage: scripts/lb start [--public|--named|--funnel [HOURS]] | stop | panic | restart [--public|--named|--funnel [HOURS]] | status | maintenance | named-check | tailscale-check | funnel-check | url | logs [N]
 #        scripts/lb init /abs/dir [name] | list | add /abs/dir [name] | qa-create [name] | qa-check ID | worker-check | remove ID | set-write ID on|off | set-commands ID on|off | set-shell ID on|off | set-desktop ID on|off | enable ID | disable ID | rotate ID
 #   start           local only (127.0.0.1:6793)
 #   start --public [HOURS]  also Quick Tunnel with auto-reconnect: ALL enabled workspaces become reachable from the
@@ -8,6 +8,7 @@
 #                   required. The service stops by itself after HOURS (1-72, default 12).
 #   panic           emergency stop: closes the tunnel, drops all sessions, kills all commands, stops the service
 #   start --named [HOURS]  fixed HTTPS via LB_PUBLIC_BASE/LB_NAMED_CONFIG/LB_TUNNEL_NAME; 0 means until stopped
+#   start --funnel [HOURS]  foreground HTTPS via explicit LB_TAILSCALE/LB_TAILSCALE_SOCKET; 1-72, default 12
 #   url             prints full bearer URLs (contain tokens) - only in a private terminal
 # Env overrides: LB_NODE_DIR, LB_CLOUDFLARED, LB_PORT, LB_TUNNEL_PROTOCOL (http2|auto|quic; default http2), LB_SYSTEMCTL, LB_JOURNALCTL
 set -euo pipefail
@@ -25,6 +26,7 @@ STATE="${XDG_STATE_HOME:-$HOME/.local/state}/localbridge-linux"
 STATUS="$STATE/bridge-status.json"
 ACK=I_UNDERSTAND_ALL_ENABLED_WORKSPACES_BECOME_PUBLIC
 PUBLIC_CONFIRMED=0
+RESTART_PREFLIGHT=0
 NODE="$NODE_DIR/bin/node"
 export PATH="$NODE_DIR/bin:$PATH"
 
@@ -52,12 +54,21 @@ start_options() {
     '') ;;
     --public) MODE=public ;;
     --named) MODE=named ;;
+    --funnel) MODE=funnel ;;
     *) die "unknown option $1" ;;
   esac
   if [ -n "${2:-}" ]; then HOURS="$2"; elif [ "$MODE" = named ]; then HOURS=0; fi
   [[ "$HOURS" =~ ^[0-9]{1,2}$ ]] && [ "$HOURS" -le 72 ] || die "HOURS must be 1-72 (named also accepts 0)"
   [ "$HOURS" -ge 1 ] || [ "$MODE" = named ] || die "HOURS must be 1-72"
-  if [ "$MODE" != local ]; then [ -x "$CFD" ] || die "cloudflared not found at $CFD"; fi
+  if [ "$MODE" = public ] || [ "$MODE" = named ]; then [ -x "$CFD" ] || die "cloudflared not found at $CFD"; fi
+  if [ "$MODE" = funnel ]; then
+    if [ "$RESTART_PREFLIGHT" = 1 ] && active && [ "$(status_field tunnel.mode)" = funnel ]; then
+      [ "$(status_field pid)" = "$("$SYSTEMCTL" --user show -p MainPID --value "$UNIT")" ] || die "historical Funnel status; restart refused"
+      "$NODE" "$PROJECT/scripts/funnel-check.cjs" --managed-restart "$STATUS" "$(status_field pid)" || die "managed Funnel restart preflight failed"
+    else
+      "$NODE" "$PROJECT/scripts/funnel-check.cjs" || die "funnel preflight failed; existing service was not changed"
+    fi
+  fi
   if [ "$MODE" = named ]; then
     LB_CLOUDFLARED="$CFD" "$NODE" "$PROJECT/scripts/named-check.cjs" || die "named tunnel preflight failed"
   fi
@@ -77,7 +88,7 @@ confirm_public() {
   PUBLIC_CONFIRMED=1
 }
 
-write_unit() {  # $1 = local|public|named  $2 = hours
+write_unit() {  # $1 = local|public|named|funnel  $2 = hours
   mkdir -p "$UNIT_DIR"
   local extra="" args=""
   if [ "$1" != local ]; then
@@ -85,6 +96,13 @@ write_unit() {  # $1 = local|public|named  $2 = hours
     if [ "$2" -gt 0 ]; then
       local deadline; deadline="$("$NODE" -e 'console.log(new Date(Date.now()+Number(process.argv[1])*3600000).toISOString())' "$2")"
       extra+=$'\n'"Environment=LOCALBRIDGE_PUBLIC_UNTIL=$deadline"
+    fi
+    if [ "$1" = public ]; then extra+=$'\n'"Environment=LOCALBRIDGE_TUNNEL_MODE=quick"; fi
+    if [ "$1" = funnel ]; then
+      args=" --funnel"
+      extra+=$'\n'"Environment=LOCALBRIDGE_TUNNEL_MODE=funnel"
+      extra+=$'\n'"Environment=\"LB_TAILSCALE=$(unit_value "$LB_TAILSCALE")\""
+      extra+=$'\n'"Environment=\"LB_TAILSCALE_SOCKET=$(unit_value "$LB_TAILSCALE_SOCKET")\""
     fi
     if [ "$1" = named ]; then
       args=" --named"
@@ -138,8 +156,10 @@ start() {
   local mode="$MODE" hours="$HOURS"
   preflight
   if [ "$mode" != local ]; then
-    [ -x "$CFD" ] || die "cloudflared not found at $CFD"
-    pgrep -x cloudflared >/dev/null && die "another cloudflared is running"
+    if [ "$mode" != funnel ]; then
+      [ -x "$CFD" ] || die "cloudflared not found at $CFD"
+      pgrep -x cloudflared >/dev/null && die "another cloudflared is running"
+    fi
     confirm_public
   fi
   write_unit "$mode" "$hours"
@@ -150,13 +170,17 @@ start() {
   if [ "$mode" != local ]; then
     echo "Waiting for public HTTPS health (transport: $TUNNEL_PROTOCOL)..."
     local wait_seconds=90
-    [ "$TUNNEL_PROTOCOL" = auto ] && wait_seconds=180
+    if [ "$TUNNEL_PROTOCOL" = auto ] || [ "$mode" = funnel ]; then wait_seconds=180; fi
     for _ in $(seq 1 "$wait_seconds"); do [ "$(status_field tunnel.health.state)" = healthy ] && break; active || break; sleep 1; done
     show_status
     if active && [ "$(status_field tunnel.health.state)" = healthy ]; then
       echo "Public MCP is reachable. Run 'scripts/lb url' in a private terminal to copy the current address."
     else
-      echo "Public MCP is not ready; the local service is retained for diagnosis/reconnect. Check 'scripts/lb status' for the cause; do not repeatedly restart." >&2
+      if active; then
+        echo "Public MCP is not ready; the local service is retained for diagnosis/reconnect. Check 'scripts/lb status' for the cause; do not repeatedly restart." >&2
+      else
+        echo "Public MCP is not ready; the backend stopped. Check 'scripts/lb status' for startup or cleanup failures." >&2
+      fi
       return 1
     fi
   fi
@@ -173,17 +197,30 @@ show_status() {
   [ "$label" = state ] || echo "NOTE: saved status is historical; it does not confirm a running service or reachable tunnel."
   echo "$label: $(status_field state)  version: $(status_field version)  public: $(status_field public)  until: $(status_field publicUntil)  workspaces: $(status_field workspaces)"
   echo "public policy: $(status_field publicPolicy)  tunnel mode: $(status_field tunnel.mode)"
-  [ -n "$(status_field stoppedAt)" ] && echo "stopped at: $(status_field stoppedAt)"
+  [ -n "$(status_field stoppedAt)" ] && echo "stopped at: $(status_field stoppedAt)  reason: $(status_field stopReason)"
+  [ -z "$(status_field tunnelFailure)" ] || echo "Funnel startup/ownership failure: $(status_field tunnelFailure)"
   echo "tunnel: $(status_field tunnel.state)  host: $(status_field tunnel.url)  addressChanged: $(status_field tunnel.addressChanged)  health: $(status_field tunnel.health.state)"
   echo "transport: $(status_field tunnel.protocol)  effective: $(status_field tunnel.effectiveProtocol)  retries: $(status_field tunnel.retryCount)"
   [ -z "$(status_field tunnel.error)" ] || echo "tunnel error: $(status_field tunnel.error)"
   [ -z "$(status_field tunnel.diagnostic.code)" ] || echo "diagnosis: $(status_field tunnel.diagnostic.code) - $(status_field tunnel.diagnostic.message)"
   [ -z "$(status_field tunnel.diagnostic.recovery)" ] || echo "next: $(status_field tunnel.diagnostic.recovery)"
   [ -z "$(status_field tunnel.health.reason)" ] || echo "health error: $(status_field tunnel.health.reason)"
+  [ -z "$(status_field tunnel.cleanup.state)" ] || echo "public cleanup: $(status_field tunnel.cleanup.state)  code: $(status_field tunnel.cleanup.code)"
   return 0
 }
 
-stop_service() { active && "$SYSTEMCTL" --user stop "$UNIT" || true; echo "service: $("$SYSTEMCTL" --user is-active "$UNIT" 2>/dev/null || true)"; }
+report_cleanup() {
+  if [ "$(status_field tunnel.mode)" = funnel ] && [ "$(status_field tunnel.cleanup.state)" != verified ]; then
+    echo "WARN: Funnel public revocation is unverified; inspect the private daemon. Backend stopped does not prove the public rule was removed." >&2
+    return 1
+  fi
+}
+
+stop_service() {
+  active && "$SYSTEMCTL" --user stop "$UNIT" || true
+  echo "service: $("$SYSTEMCTL" --user is-active "$UNIT" 2>/dev/null || true)"
+  report_cleanup
+}
 
 maintenance() {
   active || die "service not running; no live maintenance inventory available"
@@ -202,6 +239,7 @@ panic() {
   pgrep -u "$(id -u)" -x cloudflared >/dev/null && echo "WARN: a cloudflared process is still running (not started by this service?)"
   if ss -ltn 2>/dev/null | grep -Eq "127\.0\.0\.1:$PORT([^0-9]|$)"; then echo "WARN: port $PORT still listening"; else echo "port $PORT: NO LISTEN"; fi
   echo "service: $("$SYSTEMCTL" --user is-active "$UNIT" 2>/dev/null || true)"
+  report_cleanup
 }
 
 url() {
@@ -221,11 +259,13 @@ url() {
 cmd="${1:-status}"; shift || true
 case "$cmd" in
   start) start "$@" ;;
-  restart) start_options "$@"; if active; then maintenance || die "restart refused: active jobs or unknown state; arrange a maintenance window"; fi; confirm_public; stop_service >/dev/null; start "$@" ;;
+  restart) RESTART_PREFLIGHT=1; start_options "$@"; if active; then maintenance || die "restart refused: active jobs or unknown state; arrange a maintenance window"; fi; confirm_public; RESTART_PREFLIGHT=0; stop_service >/dev/null; start "$@" ;;
   stop) stop_service ;;
   panic) panic ;;
   status) show_status ;;
   maintenance) maintenance ;;
+  tailscale-check) "$NODE" "$PROJECT/scripts/tailscale-check.cjs" ;;
+  funnel-check) "$NODE" "$PROJECT/scripts/funnel-check.cjs" ;;
   named-check) LB_CLOUDFLARED="$CFD" "$NODE" "$PROJECT/scripts/named-check.cjs" ;;
   url) url ;;
   logs) "$JOURNALCTL" --user -u "$UNIT" -n "${1:-50}" --no-pager ;;

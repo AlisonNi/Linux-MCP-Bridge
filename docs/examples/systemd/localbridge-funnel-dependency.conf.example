@@ -1,0 +1,10 @@
+# REVIEW TEMPLATE ONLY: a future drop-in for localbridge.service in Funnel mode.
+# Install only during approved cutover, after daemon ownership/readiness checks.
+# Remove before reverting to Quick/Named or an unmanaged daemon.
+[Unit]
+BindsTo=localbridge-tailscaled.service
+After=localbridge-tailscaled.service
+
+[Service]
+# First deployment stays manual: a crash must not silently reopen public access.
+Restart=no

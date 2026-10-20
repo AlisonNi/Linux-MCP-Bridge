@@ -1,5 +1,135 @@
 # LocalBridge 双 Agent 反馈复核与迭代记录
 
+2026-10-20 Stage6-B：专用daemon/登录退出/公开期限/维护回退方案和两个未安装systemd示例已形成，隔离systemd语法验证通过；当前没有安装unit、启用linger、停止原daemon或新开公网。首轮受管方案建议手动启动、Restart=no，保持绝对公开期限，实际交接及退出登录验收须后续明确授权。详情见[Tailscale迁移方案](<LocalBridge MCP — Tailscale Funnel 安全接入与迁移实施方案.md>)顶部Stage6-B章节。
+
+2026-10-20 20:37更新：30分钟授权上限内已完成一次真实所属CLI中断（约1.9秒恢复），ChatGPT同一插件前后三项只读调用通过，runtime/source/文件版本内容与权限一致；入口提前关闭、12项本机收尾和阶段记录通过，owner独立外网已确认无法访问，本轮综合验收完成。原业务/QA/网络未改，未部署常驻/linger/生产；下一步评审Stage6-B运行与维护策略。完整证据及限制见[Tailscale迁移方案](<LocalBridge MCP — Tailscale Funnel 安全接入与迁移实施方案.md>)顶部章节；下方重连未测等为历史记录。
+
+2026-10-20晚间更新：20:00新15分钟窗口的ChatGPT基线通过，但人工反馈近截止，CLI未中断；20:15:01自然关闭及本机/外网收尾通过。为改进协调，owner仅授权本机增加30分钟选项，现已实现显式--external-readonly-30m，默认8/15及权限、绝对到期、20秒收尾保护保持；39/39针对性、最终CLI2/2和静态检查通过。没有30分钟实网/生产部署，重连仍待新授权窗口。完整结果、时限与后续方案见[Tailscale迁移方案](<LocalBridge MCP — Tailscale Funnel 安全接入与迁移实施方案.md>)最新20:00/30分钟准备章节。
+
+2026-10-20第二轮更新：ChatGPT重连前基线通过，但owner确认主动断电，受控CLI中断尚未执行；新阶段记录正确显示unfinished/previous-boot。过期配置、取址文件、旧锁及合成目录已按归属撤销清理，owner外网确认无法访问。当前daemon/入口关闭，owner明确“暂不开公网，稍后再测”，不自动重开；第一轮自然到期通过结论保留。源码未改，完整证据与后续窗口前提见[Tailscale迁移方案](<LocalBridge MCP — Tailscale Funnel 安全接入与迁移实施方案.md>)最新第二轮章节。
+
+2026-10-20最新实网：第一轮15分钟自然到期验收已通过，ChatGPT真实只读与审计对应、活跃外网health成功；15:17:02按原计划关闭，12项本机检查/五阶段记录/空规则/端口与控制组/凭据及目录清理通过，owner外网确认无法访问。期间没有手工停止/CLI中断/续期。初次ChatGPT连接失败后恢复、板端SDK高延迟/目录超时仍待定位；同域名受控重连未测，常驻/生产未实施。当前公网入口关闭，私有daemon保持运行；详细分层证据与下轮边界见[Tailscale迁移方案](<LocalBridge MCP — Tailscale Funnel 安全接入与迁移实施方案.md>)最新自然到期记录。
+
+2026-10-20后续本机开发：ISSUE-TF-06增加600权限、无token的同步阶段记录及`funnel-trial.cjs --inspect-journal`只读检查；可识别unfinished/旧boot，停止时写入延迟不阻塞撤销/关闭，不自动恢复入口或清理未知文件。新增真实子进程SIGKILL及生命周期边界测试，最终全量254/254（198.77秒）和静态检查通过；本轮未公开公网、启动daemon或改生产/业务/QA。真实按期撤销和同域名重连仍待单独窗口，完整结果与使用方法见[Tailscale迁移方案](<LocalBridge MCP — Tailscale Funnel 安全接入与迁移实施方案.md>)最新ISSUE-TF-06章节。
+
+2026-10-20最新：15分钟合成只读试验已获ChatGPT真实目录/中文读取/ENOENT/恢复通过证据，requestId与服务审计对应；默认8分钟保留，新增显式15分钟试验参数，本轮针对性20/20、SDK7/7及静态检查通过。反馈处理时设备已重启，缺少正常到期最终报告且发现私有残留，已按归属核验撤销/清理，owner外网确认无法访问。不能判定正常到期或受控重连通过；当前daemon/端口关闭，未部署生产/常驻。ISSUE-TF-06与后续优先级、完整证据统一见[Tailscale迁移方案](<LocalBridge MCP — Tailscale Funnel 安全接入与迁移实施方案.md>)最新15分钟记录；下方“未有网页结果”等仅是历史阶段。
+
+2026-10-20最新实网：外网只读模式已按owner两次明确请求执行两个独立窗口（472.8秒、462.4秒），均已按期关闭。真实临时unit/凭据撤销/旧新本机404/空规则/锁释放/端口与控制组/取址文件及fixture清理通过，原配置与网络保持。尚无本轮ChatGPT结果，审计没有发布后工具事件，独立外网关闭待反馈；不能算网页或公网MCP通过。板端Node仍ECONNRESET、curl退出35/28，未改网络/权限。没有部署生产或常驻；后续优先收取客户端结果，再安排明确的新窗口验证完整MCP和同域名重连。详细证据与优先级统一见[Tailscale迁移方案](<LocalBridge MCP — Tailscale Funnel 安全接入与迁移实施方案.md>)最新章节；下方“仅本机/未公开”是此前阶段记录。
+
+## 外网只读联调模式本机实现（2026-10-20）
+
+owner已确认仅本机实现/回归。funnel-trial新增显式external-readonly与独立确认值，默认自动流程保持；本机预检/loopback失败不发布，板端公网health仅诊断，原截止/stop-panic/权限撤销/归属异常仍关闭。私有socket目录600取址文件，先关闭后端再核实晚写清除，路径替换不删未知对象；摘要限64条元数据且不自动归因为外网。外窗success/externalMcpVerified固定false，windowClosedCleanly仅表示本机安全收尾。私有控制器支持显式新模式并以双模式完整替身验证，未实际创建unit。针对性26/26（55.3秒）、全量243/243（189.0秒，失败/跳过0）及静态/diff检查通过。未开放公网、未动业务/QA/网络或生产；后续具体窗口/取址/关闭与证据边界集中在迁移方案最新章节。
+
+## 独立只读SDK客户端与代理只读排查（2026-10-20，本机完成）
+
+当前mihomo为rule模式，域名匹配候选指向配置策略、无直接主机名REJECT；仅关闭后只读快照，不能还原失败请求的实际出口/IP规则命中，未修改网络。新增mcp-readonly-check：私密stdin地址、合成只读scope保护、四个只读工具、七项流程/两会话、30秒总期限、限量脱敏诊断及本机/远端源码区分；不创建入口、不改权限，运行位置不自动认证。针对性7/7、全量233/233（135.3秒，失败/跳过0）；随后仅补客户端起止时间，最终针对性7/7复验及静态/diff检查通过，未重复全量。外网联调可选模式只形成评审方案，未改变原失败即关闭或新开公网；详细命令/ChatGPT提示词与边界集中在迁移方案最新章节。
+
+## Stage6-A第三次实网对照（2026-10-20，已关闭）
+
+获新单次10分钟授权后复用已核实私有daemon；首次复用控制器把Path当Popen取proc.pid，发布前退出，无unit/规则。修正后沿同一trial/原截止继续，总120.5秒收尾。真实unit8分钟/控制组/无重启，loopback八项通过。初次板端Node/curl均失败，后续health曾200，紧接公网initialize约607ms ECONNRESET；公网工具和受控重连未到达。owner确认关闭前独立外网看到health JSON、关闭后不再可达；答复到达时已关闭，随后核对实际观察时间，不伪称精确同步或外网MCP通过。
+
+实际空规则/锁释放、端口关闭、单元inactive/MainPID0、控制组0进程、凭据停用及本机旧新404、fixture清除、网络/原配置及daemon身份保持。TF-14为间歇传输失败、来源待验证；不等同全球不可用。修正私有控制器跨分支PID引用并新增完整main替身回归，服务/诊断三脚本未改，原226/226未重跑。实际证据、失败/收尾、观察时间和后续外网MCP验收评审集中在迁移方案第三次记录。
+
+## ISSUE-TF-05：短期启动器复用与试验溯源（2026-10-20，本机完成）
+
+新增只读funnel-trial-check，以当前boot/PID启动标记/UID/真实可执行文件/精确私有userspace参数核验已有daemon，再查私有state、空规则/锁、网络偏好、期望节点和能力；实际只读预检已通过。新判断最初漏认1.104.1的能力短名funnel，已按实际字段兼容并补回归，未改账号策略。验收报告及私有控制器现在核对三脚本hash，已有实例验证后复用，未知拒绝；缺少新窗口确认或外网观察者就绪则不执行。控制器仅语法/拒绝路径/替身分支检查，未启动新的unit或公开。针对性16/16（34.0秒）、全量226/226（161.0秒，失败/跳过0）及静态/diff检查通过。TF-14网络根因仍未确认，具体边界与命令集中在迁移方案ISSUE-TF-05章节。
+
+## TF-14对照工具开发（2026-10-20，本机完成）
+
+新增只读funnel-health-check，在原试验的活跃入口阶段并行取Node/curl健康样本；验收器新增同trialId的实时阶段通知，便于owner在closing之前提供独立外网观察。未改变SDK门槛、TLS/权限/原期限或失败收尾，不重新公开。针对性14/14（34.8秒）、全量219/219（145.3秒，失败/跳过0）及静态/diff检查通过。根因仍未知，常驻/linger/生产切换未实施；具体操作、证据分类和下一次窗口前置条件集中在Tailscale迁移方案最新TF-14章节。
+
+## Stage6-A第二次实网诊断结果（2026-10-20）
+
+新获准10分钟窗口运行诊断版真实CLI/HTTPS，trial e5c328db-9231-49b3-b9c4-99bc6161443a在123.1秒安全收尾。实际脚本hash与已回归版一致；原身份、规则/网络偏好和临时控制组核验通过。loopback SDK八项通过，公网health未通过，trace为HTTP响应头之前的ECONNRESET。没有进入公网SDK和CLI重连，不将该结果当SDK兼容性失败或公网MCP成功。
+
+关闭确认：凭据停用/本机旧新404、空规则/锁释放、端口关闭、单元inactive/MainPID0、控制组0进程、自己的合成目录删除、原配置/unit及网络摘要不变。私有daemon保留在线且无公开规则；原服务和QA保持停用。关闭后同环境Node/curl/Python对普通HTTPS均200、对已关闭Funnel均失败，只能说明通用出口可用，不能证明活跃入口故障来源。没有新代码改动、没有重复213项本机测试或重开公网，diff检查通过。
+
+新增TF-14跟踪板端公网访问路径，标为部分确认/来源待验证。下一步已改为活跃规则下的独立外网与板端双侧对照，再按结果处理网络或入口；旧“health已通过”的首次记录不覆盖这次差异。完整边界/证据和新的短期窗口条件见迁移方案最新章节。
+
+## Stage6-A真实失败复核与安全诊断（2026-10-20）
+
+owner批准后真实运行短期临时单元/新适配器；首次launcher环境块被旧systemd拒绝（未公开），修正为显式NAME=VALUE后仍沿同一原截止。实际原身份、空规则、网络偏好、8分钟控制组边界均核实。loopback SDK所有步骤、公网health通过；公网SDK在发现结果前失败，受控CLI重连尚未执行。缺少请求细分，不能武断认定为Funnel/SDK/超时原因。
+
+实际105.4秒内提前关闭，独立凭据停用/本机旧新404、规则为空、18794关闭、单元退出、自己的合成目录清除、原配置/unit和网络摘要一致；没有公网MCP或公网撤销404通过证据。保留私有stage6-43727532-974c-40a9-a657-a215d48af139结果及初次未启动记录。今早设备另行重启，当前daemon未运行、旧owner不匹配本boot，未自动恢复或操作旧PID。
+
+新增TF-11：旧健康探针不能把已退出的自己的CLI正常撤销判为漂移，修复前精确mock可复现，修复后Funnel18/18通过；存活CLI的缺失/外来规则仍拒绝。TF-12：验收脚本对后台GET SSE的5秒body超时已修正为transport/总期限；普通HTTP/RPC保持5秒。TF-13：补分阶段、限量、白名单HTTP/SDK诊断和502初始化失败回归，严格不保存URL/token/会话值/正文/异常文本。TF-12属确认缺陷，但首次失败根因仍待新实网证据，不把本机修复当公网通过。首组25/25；最终全量213/213（137.4秒，失败/跳过0，含Funnel18和验收器8项）、npm run check和git diff --check通过。当前没有再公开。细节、日志/命令及后续一次短期试验条件统一见迁移方案最新章节。
+
+## Stage6-A验收脚本本机开发（2026-10-19，真实公开待确认）
+
+新增scripts/funnel-trial.cjs，使用新Funnel与现有短期只读配置/服务及官方SDK形成可重复验收：合成目录/空Skills、原TTL、单次自己CLI中断后同域名重连、领域错误恢复、凭据停用后各会话404、规则与后端独立清理状态、脱敏JSON。没有放宽runBridge对试验配置的拒绝或增加远程授权/MCP工具。新增test/funnel-trial.test.cjs最终5/5本机集成通过（16.0秒），真实路径预检/HTTP/SDK配模拟CLI及回环出口，明确不是公网证据。全量208/208（136.5秒，失败/跳过0）；随后仅CLI复用bridge的环境代理设置与对应脱敏断言，最终5/5已重跑，没有再次重复全量。npm run check/git diff --check通过；日志与命令统一见迁移方案Stage6-A。
+
+独立真实预检发现Stage5新src/funnel.cjs、src/tailscale.cjs为664而无法公开，已仅收紧这两个新增文件为644，未改预检/系统或业务目录。新脚本白名单错误码保留PUBLIC_*前缀和阶段，避免把权限拒绝隐藏成通用连接错误。部署前方案已具体到原私有daemon恢复、8分钟临时用户单元/控制组、18794合成只读服务、最多10分钟总窗口及提前关闭检查，集中在迁移方案最新Stage6-A章节；尚未启动真实daemon/临时单元、未开公网/改原服务或linger。
+
+## Stage5受管Funnel本机实现（2026-10-19，未部署）
+
+owner明确授权本机开发/隔离回归，继续指令沿用此范围。实现独立src/funnel.cjs、共享src/tailscale.cjs及只读funnel-check，bridge/lb增加显式funnel模式、原deadline、并行停止后端与有界撤销核实；清理未知保留warning，stop/panic非零、restart不越过。凭据固定在既有遮蔽state树，归属锁含PID/boot/tick/CLI/Foreground，存活不抢占，失效仅空规则且无活进程时回收，不杀历史PID或reset共享。普通健康失败不换地址，归属漂移/启动异常停止自己的后端并保存原因；已有Quick/Named路径及MCP认证/工具/体验9不变。
+
+核查修正正常restart误拒自身规则：只读验证当前服务/锁/Foreground后才允许进入maintenance/PUBLIC，重启后的首次publish仍需空配置；Funnel预检后复核绝对deadline，截止后不开监听。新增适配器、真实fake-CLI子进程、临时HTTP/sandbox sleep命令急停、期限/漂移/未知清理、CLI及兼容回归。设备重启后重做验证并将日志保存在私有持久development-checks目录。
+
+最终适配器/CLI针对性24/24（27.1秒）；全量203/203（129.1秒，失败/跳过0），`npm run check`及`git diff --check`通过。首次全量200/203，3个旧拒绝权限fixture在umask077下的755变700而不再“不安全”，已显式chmod仅自身临时fixture，相关14/14通过，未改安全实现。一次后续全量202/203暴露panic测试等待2秒短于原SIGKILL宽限3秒；改用可控查询门闩，验证查询阻塞期间已开始终止且实际作业结束，再放行清理，未改生产宽限。最终全量也覆盖归属boot/tick缺字段时拒绝受管重启。
+
+测试命令和逐层证据统一记录在迁移方案Stage5章节；最终日志为私有development-checks/stage5-full-final.log，早期失败日志保留以便复查。真实已安装Tailscale/公网/生产unit/linger/业务/QA均未操作；Stage4公网证据不冒称新适配器验收。只读收尾核对原服务inactive/MainPID0、6793/18793/18794无监听、2个启用工作区及QA停用状态不变。详细实现、限制和Stage6门槛集中在迁移方案最新章节。
+
+
+## Stage4真实HTTPS SDK/ChatGPT只读联调与关闭完成（2026-10-19）
+
+用户按20分钟具体范围回复继续，复用原私有身份恢复userspace daemon，原MCP仍inactive；未动业务/QA/unit/网络/SSH/linger。首次公网SDK未成功且15.4秒安全收尾；第二次沿最初绝对截止，早期SSLEOFError后health200，真实HTTPS SDK发现12工具/读回/错误与写入拒绝/空Skills/独立会话重连通过。没有放宽TLS或无限重试。
+
+owner添加ChatGPT自定义插件并实际通过connection_info/workspace_info/list_directory、中文emoji读回、missing.txt领域错误后再读恢复、unicode.txt前5行；全部权限关闭。请求c4c96dc8-281b-4797-a48a-7b16dcc31a93已匹配本次服务read_file requested/error审计。外层INVALID_ARGUMENT仍有，领域ENOENT和恢复有效，LB-003继续观察。INITIALIZE_REQUIRED已明确是直接浏览器GET的预期行为，非插件失败；补说明及GET400/无效tokenGET404回归。
+
+网页完成后提前撤销：本机/公网旧会话和新initialize四项404，结束自己的CLI后配置为空/Foreground0，关闭18794并清除合成目录/凭据/取址文件。第二trial843.5秒，整体未超首次20分钟期限。板端新HTTPS取不到health，owner独立外网也确认无法访问/不再返回JSON；私有daemon保留在线且无公开规则，原服务仍inactive，网络基线匹配。最终证据聚合在私有trial/final-result.json。
+
+本轮自动化13/13、npm run check/diff通过；自动化、本机start预检、真正公网SDK、owner网页及外部关闭证据分开记录。没跑历史181全量、没测本轮Arena/命令保活或公网自然TTL/轮换。Stage5源码级受管Funnel/stop-panic设计已准备，进程和停止语义修改按原要求另行评审，不因试验通过自动部署。详细覆盖TF-05～10及设计集中在迁移方案。
+
+
+## Stage3本机只读MCP准备与设备重启后状态（2026-10-19）
+
+owner独立外网确认Stage2关闭（无法访问），TF-03/04通过。之后设备已重新开机：原服务inactive、6793/18793/18794无监听；私有daemon旧boot记录、残留socket状态不可用。未操作旧PID、恢复生产或开启Funnel；历史PID/健康状态只描述试验时刻。
+
+新增test/public.test.cjs官方SDK只读流程：发现12工具后验证中文读取、错误Schema/领域码/requestId、写入/命令拒绝、重连读取与停用后新旧会话拒绝、令牌不入审计。针对public/tailscale-preparation共13/13；另用真正start/路径预检启动18794，验证空全局Skills及实际等待短TTL到期后原会话404，清理完成。首次测试目录祖先775被预检拒绝，改用/home/cat/mcp下700临时目录，不改宿主权限。未知工具测试先前误预期JSON-RPC error，按既有isError+TOOL_NOT_FOUND纠正断言，未改变服务。
+
+本轮npm run check/git diff --check通过；代码仅新增回归，未重跑历史181全量。完整Stage4待授权20分钟只读公网边界和网页提示词集中在迁移方案，不公开业务/QA或默认全局Skills；生产生命周期和linger尚未实施。
+
+
+## Tailscale Stage2真实公网与关闭验证（2026-10-19）
+
+owner启用Funnel能力后重试，trial-7d25ff9c-59eb-4205-af67-5ec5f29f68b3实际建立前台HTTPS443→本机固定文本18793，无MCP/文件工具。公网DNS解析成功，证书验证开启的GET内容SHA匹配、HEAD200/空正文、未知路径404、POST405；owner独立外网看到匹配probeId。首次两次HTTPS为URLError，后续成功，原因未捕获不武断归因；请求约2.3–2.8秒样本，不代表长期性能。web抓取工具仍不可访问，记录为工具限制，未将板端调用伪装独立外网。
+
+总205秒后只结束自己的前台CLI，验证Serve/Funnel为空，再关闭探针；18793关闭，板端新HTTPS连接不能取回文本。owner以独立外网无痕复查回复“显示无法访问该网站”，人工外部关闭验证通过；TF-03/TF-04完成。原MCP PID6593、Cloudflare running/healthy、可观测路由/DNS基线不变。没有生产代码更改/重复单测，没有变更原QA、unit、认证或令牌。完整证据及限制集中在迁移方案最新Stage2记录。
+
+后续仅为拟议独立只读MCP联调；公开前需具体授权，不直接接6793，不把探针成功当生产生命周期迁移完成。
+
+
+## Tailscale Stage2已授权首次试验（2026-10-19）
+
+私有daemon无既有配置/18793空闲后，启动固定文本Node探针，本机SHA核对通过。前台Funnel仅指向18793，发现tailnet能力未启用，未自动批准策略。立即关闭本次CLI、确认无配置、再关闭探针；实际4.7秒，无新公网入口，原MCP PID6593及Cloudflare未改。试验元数据在私有trial-ff4d1ea0-bc3d-409a-9a49-a420b86e0678，管理链接未写入文档或聊天。
+
+等待owner在私人终端打开CLI所给管理链接、核对范围并批准；本次Stage2授权仍有效，完成后可继续同范围试验。当前本机探针通过，真实公网/DNS/TLS/公开后撤销未验证。本轮无生产代码变化、未重复无关单测；具体交接集中在迁移方案Stage2实际章节。
+
+
+## Tailscale Stage 1登录后只读验收（2026-10-19）
+
+owner完成私人终端登录，私有socket实际检查Running/Online、健康告警0、Serve/Funnel为空；CorpDNS/RouteAll/RunSSH均false，无出口节点或广告路由。原可观测路由/DNS基线不变，规则查询仍不可用；daemon身份匹配、socket600；原MCP PID6593保持active，维护查询两个workspace可用。未申请HTTPS证书、变更Funnel能力、开公网或动原Cloudflare。无代码修改，仅实际验收与文档更新，diff检查通过，不重复无关测试。
+
+Stage1完成，Stage2仍待单独授权。已按1.104.1官方源码修正清理预案：前台watch/Foreground须结束本次CLI并验证消失，根级off不能代替前台会话撤销；不重置共享配置。完整方案与实际数据集中在迁移方案最新章节。
+
+
+## Tailscale Stage 1实机隔离试运行（2026-10-19）
+
+用户条件授权后完成官方1.104.1 ARM64静态安装（SHA256匹配，约69.1MiB、不留归档）及私有userspace daemon启动，未改apt/系统服务/路由/DNS/原MCP。当前NeedsLogin，无Funnel配置；原服务PID6593保持active。可观测路由与DNS摘要不变，ip rule查询启动前即不可用，不能冒称该项全面通过。完整资源、启动身份、登录及回退边界集中在迁移方案Stage1实际记录，不读/输出真实身份文件或日志。
+
+实机发现并修复预检版本字段兼容缺口（官方majorMinorPatch/short而非mock shortVersion）；新增NeedsLogin/NeedsMachineAuth操作提示与脱敏回归。另将daemon新建私有socket从666收紧到600，保持检查严格。针对性8/8通过；本轮未重复历史181全量，npm run check和git diff --check通过。下一步本人私人终端登录后继续只读验证，Stage2仍未授权；没有以此原型替换生产或开启公网。
+
+
+## Tailscale Funnel迁移方案复核与准备（2026-10-19）
+
+用户要求评审免购买域名方案，完整核查与阶段边界集中在[方案最新复核章节](<LocalBridge MCP — Tailscale Funnel 安全接入与迁移实施方案.md>)，不重复另建报告。结论为候选可行，userspace+Funnel实机兼容、DNS/TLS和生命周期尚未验收。纠正Cloudflare Tunnel本身必须付费、OAuth必须先重写、固定域名等于永久地址/可用性的误解；保留生产公开策略待选。
+
+当前HEAD33fec0dd0ae6，分支codex/tailscale-funnel-readiness。Stage0真实loopback维护检查两个workspace无活动作业，正式服务PID6593不变，Linger=no，未安装Tailscale或开Funnel。新增只读脱敏scripts/tailscale-check.cjs（CLI入口lb tailscale-check）及固定文本/自动关闭的scripts/funnel-probe.cjs，不接生产隧道控制。前者只检查明确的私有socket，识别Foreground/未知状态；后者不读取目录、不回显URL、不记access日志。
+
+test/tailscale-preparation.test.cjs针对性6/6；全量181/181（fail=0/skipped=0，约101秒），check/diff通过。CLI状态解析用mock，探针只在随机loopback端口测试，不等于真实Tailscale部署。候选下一步是明确授权后的Stage1私有静态版/userspace daemon，保留持久身份，私人终端登录；公网探针及生产适配另行决定。未修改MCP工具接口、认证、工作区权限、线上unit或路由。
+
+
 ## 固定入口与生命周期专项（2026-10-19）
 
 用户将公网稳定性提升为当前任务，覆盖此前最低优先级安排。独立核查：Named底层已有初步实现但lb CLI未接通；运行unit=static/MainPID6593、Linger=no；未配置Cloudflare私有目录，不假定有域名/凭据。未启停运行实例，业务/QA权限未改变。

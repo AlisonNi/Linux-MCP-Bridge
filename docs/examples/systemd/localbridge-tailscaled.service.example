@@ -1,0 +1,19 @@
+# REVIEW TEMPLATE ONLY: not installed or enabled by this repository.
+# Reuse the verified lab identity only after an approved maintenance handover.
+# The existing unmanaged daemon must be stopped by verified identity first.
+[Unit]
+Description=LocalBridge dedicated userspace Tailscale daemon (manual start)
+StartLimitIntervalSec=60
+StartLimitBurst=3
+
+[Service]
+Type=simple
+ExecStart=%h/.local/opt/tailscale-1.104.1/tailscaled --tun=userspace-networking --statedir=%h/.local/state/localbridge-linux/tailscale-lab --state=%h/.local/state/localbridge-linux/tailscale-lab/tailscaled.state --socket=%h/.local/state/localbridge-linux/tailscale-lab/tailscaled.sock --port=0 --no-logs-no-support --syspolicy-file=
+UMask=0077
+NoNewPrivileges=yes
+KillMode=control-group
+TimeoutStopSec=15
+Restart=no
+
+# Deliberately no [Install]: starting a login/user manager must not start this unit.
+# Do not add PrivateNetwork or move/delete the persistent identity state.

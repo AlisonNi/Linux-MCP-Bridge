@@ -4,6 +4,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs/promises');
 const os = require('node:os');
 const path = require('node:path');
+const net = require('node:net');
 const { execFile } = require('node:child_process');
 const { promisify } = require('node:util');
 const execute = promisify(execFile);
@@ -27,6 +28,7 @@ async function fixture(t, ready) {
     'show) echo 1234;;\n' +
     'show-environment|daemon-reload) exit 0;;\n' +
     'start) touch "$LB_TEST_BASE/active"; cp "$LB_TEST_BASE/status-template.json" "$XDG_STATE_HOME/localbridge-linux/bridge-status.json";;\n' +
+    'stop|kill) rm -f "$LB_TEST_BASE/active";;\n' +
     '*) exit 1;;\nesac\n', { mode: 0o700 });
   for (const [name, body] of [['pgrep', 'exit 1'], ['ss', 'exit 0'], ['seq', 'echo 1'], ['sleep', 'exit 0']])
     await fs.writeFile(path.join(bin, name), '#!/bin/bash\n' + body + '\n', { mode: 0o700 });
@@ -51,6 +53,56 @@ test('lb public start selects HTTP/2 and proxy-aware health before reporting rea
   const unit = await fs.readFile(f.unit, 'utf8');
   assert.match(unit, /Environment=LOCALBRIDGE_TUNNEL_PROTOCOL=http2/);
   assert.match(unit, /Environment=NODE_USE_ENV_PROXY=1/);
+});
+
+async function privateFunnel(t, f) {
+  const parent = path.join(os.homedir(), '.local/state/localbridge-linux');
+  await fs.mkdir(parent, { recursive: true, mode: 0o700 });
+  const dir = await fs.mkdtemp(path.join(parent, 'funnel-cli-test-'));
+  const socket = net.createServer(), socketPath = path.join(dir, 'private 100%.sock');
+  await new Promise(resolve => socket.listen(socketPath, resolve)); await fs.chmod(socketPath, 0o600);
+  t.after(async () => { await new Promise(resolve => socket.close(resolve)); await fs.rm(dir, { recursive: true, force: true }); });
+  const cli = path.join(dir, 'fake-tailscale.cjs');
+  await fs.writeFile(cli, '#!' + process.execPath + '\n' +
+    "if(process.env.LB_FAKE_FUNNEL_FAIL){console.error('SECRET_MANAGEMENT_URL');process.exit(1);}" +
+    "console.log(JSON.stringify(process.argv.includes('funnel')?{}:{BackendState:'Running',Self:{Online:true,DNSName:'rk.fixture.ts.net'}}));\n", { mode: 0o700 });
+  return { ...f.env, LB_TAILSCALE: cli, LB_TAILSCALE_SOCKET: socketPath, LB_CLOUDFLARED: '/missing-cloudflared' };
+}
+
+test('lb Funnel mode is explicit, timed, private-socket-only and independent of cloudflared', async t => {
+  const f = await fixture(t, true), env = await privateFunnel(t, f);
+  const result = await start(env, ['--funnel']);
+  assert.equal(result.code, 0, result.stderr); assert.match(result.stdout, /Type|ENABLED/);
+  const unit = await fs.readFile(f.unit, 'utf8');
+  assert.match(unit, /src\/bridge.cjs --funnel/); assert.match(unit, /LOCALBRIDGE_TUNNEL_MODE=funnel/);
+  assert.match(unit, /LOCALBRIDGE_PUBLIC_HOURS=12/); assert.match(unit, /LOCALBRIDGE_PUBLIC_UNTIL=/);
+  assert.ok(unit.includes(env.LB_TAILSCALE_SOCKET.replaceAll('%', '%%')));
+  assert.match(unit, /KillMode=control-group/); assert.doesNotMatch(unit, /^\[Install\]$|--bg|enable-linger/m);
+});
+
+test('lb Funnel preflight/zero-hours rejection does not stop a live service or leak CLI diagnostics', async t => {
+  const f = await fixture(t, true), env = await privateFunnel(t, f);
+  await fs.writeFile(path.join(env.LB_TEST_BASE, 'active'), 'existing');
+  const before = path.join(env.LB_TEST_BASE, 'active');
+  await assert.rejects(execute('bash', [lb, 'restart', '--funnel', '0'], { env }), /HOURS must be 1-72/);
+  let rejection;
+  try { await execute('bash', [lb, 'restart', '--funnel'], { env: { ...env, LB_FAKE_FUNNEL_FAIL: '1' } }); }
+  catch (e) { rejection = e; }
+  assert.ok(rejection); assert.match(rejection.stderr, /FUNNEL_PREFLIGHT_FAILED/);
+  assert.doesNotMatch(rejection.stderr, /SECRET_MANAGEMENT_URL/);
+  assert.equal(await fs.readFile(before, 'utf8'), 'existing'); await assert.rejects(fs.stat(f.unit), /ENOENT/);
+});
+
+test('lb stop/panic surface unverified Funnel cleanup instead of reporting success', async t => {
+  const f = await fixture(t, true), status = path.join(f.env.XDG_STATE_HOME, 'localbridge-linux/bridge-status.json');
+  await fs.writeFile(status, JSON.stringify({ state: 'panic-stopped', tunnel: { mode: 'funnel', state: 'cleanup-warning', cleanup: { state: 'warning' } } }));
+  for (const cmd of ['stop', 'panic']) {
+    await assert.rejects(execute('bash', [lb, cmd], { env: f.env }), error => {
+      assert.match(error.stderr, /Funnel public revocation is unverified/); return true;
+    });
+  }
+  await fs.writeFile(status, JSON.stringify({ state: 'stopped', tunnel: { mode: 'funnel', state: 'off', cleanup: { state: 'verified' } } }));
+  await execute('bash', [lb, 'stop'], { env: f.env });
 });
 
 test('lb public start fails readiness honestly while keeping the local service for reconnect', async t => {

@@ -52,6 +52,7 @@ test('QA preparation refuses unsafe parents and invalid names without changing t
   await assert.rejects(createQaWorkspace('QA', cfg, audit, base), /QA_PATH_DENIED/);
   assert.deepEqual(await fs.readFile(cfg), before);
   await fs.unlink(path.join(base, 'LocalBridge-QA')); await fs.mkdir(path.join(base, 'LocalBridge-QA'), { mode: 0o755 });
+  await fs.chmod(path.join(base, 'LocalBridge-QA'), 0o755); // Test the actual unsafe mode, not the caller's umask.
   await assert.rejects(createQaWorkspace('QA', cfg, audit, base), /QA_PATH_DENIED/);
 });
 test('local setup creates private read-only config, never overwrites or stores credentials in project', async t => {

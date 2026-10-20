@@ -8,6 +8,7 @@ const path = require('node:path');
 const { start } = require('./server.cjs');
 const { loadConfig } = require('./config.cjs');
 const { Tunnel } = require('./tunnel.cjs');
+const { Funnel } = require('./funnel.cjs');
 const { AuditLog, defaultAuditPath } = require('./audit.cjs');
 const { assertPublicReady } = require('./public.cjs');
 const { commandPolicy } = require('./command-policy.cjs');
@@ -48,7 +49,7 @@ async function runBridge({ configPath = process.env.LOCALBRIDGE_CONFIG_PATH, aud
   publicMs = null, publicUntil = process.env.LOCALBRIDGE_PUBLIC_UNTIL, onExpire = () => {} } = {}) {
   const workspaces = await loadConfig(configPath);
   const mode = tunnelOptions.mode || process.env.LOCALBRIDGE_TUNNEL_MODE || 'quick';
-  if (!['quick', 'named'].includes(mode)) throw new Error('INVALID_TUNNEL_MODE');
+  if (!['quick', 'named', 'funnel'].includes(mode)) throw new Error('INVALID_TUNNEL_MODE');
   const named = mode === 'named';
   const lifetime = wantTunnel ? publicLifetime({ named, publicHours, publicMs, publicUntil }) : 0;
   const selectedTunnelOptions = { ...(named ? {
@@ -68,8 +69,18 @@ async function runBridge({ configPath = process.env.LOCALBRIDGE_CONFIG_PATH, aud
   const statusFile = path.resolve(statusPath);
   for (const w of workspaces) { const rel = path.relative(w.root, statusFile); if (!rel.startsWith('..') && !path.isAbsolute(rel)) throw new Error('STATUS_PATH_DENIED: status file must be outside shared workspaces'); }
   await fs.mkdir(path.dirname(statusFile), { recursive: true, mode: 0o700 });
-  // Validate Named configuration before opening the MCP listener.
+  // Provider configuration must pass before opening the MCP listener.
   if (wantTunnel && named) require('./tunnel.cjs').namedOptions(selectedTunnelOptions);
+  let tunnel = null, stop;
+  if (wantTunnel && mode === 'funnel') {
+    tunnel = new Funnel((event, meta = {}) => audit.record({ event, ...meta }).catch(() => {}),
+      { ...selectedTunnelOptions, executable: selectedTunnelOptions.executable || process.env.LB_TAILSCALE,
+        socketPath: selectedTunnelOptions.socketPath || process.env.LB_TAILSCALE_SOCKET,
+        workspaceRoots: workspaces.map(w => w.root), onUnsafe: code => { status.tunnelFailure = code; void stop?.('tunnel-error'); },
+        onChange: s => { status.tunnel = s; void flush(); } });
+    await tunnel.prepare(); // Read-only; does not create a lease or a public rule.
+    if (publicUntil && Date.parse(publicUntil) <= Date.now()) throw new Error('PUBLIC_DEADLINE_EXPIRED');
+  }
   const instance = await start({ configPath, auditPath, port });
   const status = { state: 'running', version: require('../package.json').version, pid: process.pid, startedAt: new Date().toISOString(), port: instance.port, public: wantTunnel,
     workspaces: { enabled: enabled.length, write: enabled.filter(w => w.write).length,
@@ -81,24 +92,28 @@ async function runBridge({ configPath = process.env.LOCALBRIDGE_CONFIG_PATH, aud
   if (deadline) status.publicUntil = deadline;
   let flushing = Promise.resolve();
   const flush = () => (flushing = flushing.then(() => writeStatus(statusPath, status)).catch(() => {}));
-  let tunnel = null;
   if (wantTunnel) {
-    tunnel = new Tunnel((event, meta = {}) => audit.record({ event, ...meta }).catch(() => {}),
+    tunnel ||= new Tunnel((event, meta = {}) => audit.record({ event, ...meta }).catch(() => {}),
       { ...selectedTunnelOptions, onChange: s => { status.tunnel = s; void flush(); } });
-    tunnel.start(instance.port).catch(() => {});
   }
   await flush();
   let stopping = null, expiry = null;
-  const stop = (reason = 'stop') => stopping ||= (async () => {
+  stop = (reason = 'stop') => stopping ||= (async () => {
     clearTimeout(expiry);
     await audit.record({ event: reason === 'panic' ? 'bridge.panic' : reason === 'expired' ? 'bridge.expired' : 'bridge.stopping' }).catch(() => {});
-    tunnel?.stop();
-    await instance.stop();
+    // Start revocation, but stop commands/backend immediately rather than waiting for private-daemon queries.
+    const closingTunnel = tunnel?.stop();
+    const results = await Promise.allSettled([instance.stop(), Promise.resolve(closingTunnel)]);
     status.state = reason === 'panic' ? 'panic-stopped' : reason === 'expired' ? 'expired-stopped' : 'stopped';
     status.stoppedAt = new Date().toISOString();
-    status.tunnel = { state: 'off' };
+    status.stopReason = reason;
+    status.tunnel = mode === 'funnel' && tunnel ? tunnel.status() : { state: 'off' };
+    if (mode === 'funnel' && results[1].status === 'rejected')
+      status.tunnel = { mode: 'funnel', state: 'cleanup-warning', cleanup: { state: 'warning', code: 'FUNNEL_CLEANUP_UNVERIFIED' } };
+    if (results[0].status === 'rejected') status.state = 'stop-failed';
     await flush();
   })();
+  if (wantTunnel) tunnel.start(instance.port).catch(() => {});
   // A bounded exposure stops the entire service at its original deadline; named 0 has no expiry.
   if (deadline) { expiry = setTimeout(() => { void stop('expired').then(onExpire); }, Math.max(0, Date.parse(deadline) - Date.now())); }
   return { instance, tunnel, status, stop, statusPath };
@@ -112,13 +127,16 @@ if (require.main === module) {
     if (typeof configureProxy === 'function') configureProxy();
     else if (process.env.NODE_USE_ENV_PROXY !== '1') console.error('NOTE: this Node version needs NODE_USE_ENV_PROXY=1 at startup to use the existing proxy for public health checks.');
   }
-  const wantNamed = process.argv.includes('--named');
-  const wantTunnel = process.argv.includes('--tunnel') || wantNamed;
-  runBridge({ tunnel: wantTunnel, ...(wantNamed ? { tunnelOptions: { mode: 'named' } } : {}),
-    onExpire: () => { console.log('Public time limit reached; service stopped'); process.exit(0); } }).then(bridge => {
+  const wantNamed = process.argv.includes('--named'), wantFunnel = process.argv.includes('--funnel');
+  const conflict = wantFunnel && (wantNamed || process.argv.includes('--tunnel'));
+  const wantTunnel = process.argv.includes('--tunnel') || wantNamed || wantFunnel;
+  let exitCode = () => 0;
+  runBridge({ tunnel: wantTunnel, ...(wantNamed || wantFunnel ? { tunnelOptions: { mode: conflict ? 'invalid' : wantFunnel ? 'funnel' : 'named' } } : {}),
+    onExpire: () => { console.log('Public time limit reached; backend stopped; inspect status for cleanup.'); process.exit(exitCode()); } }).then(bridge => {
+    exitCode = () => bridge.status.state === 'stop-failed' || bridge.status.tunnel.cleanup?.state === 'warning' ? 78 : 0;
     console.log('LocalBridge Linux bridge listening on 127.0.0.1:' + bridge.instance.port +
       (wantTunnel ? ' with ' + bridge.status.tunnel.mode + ' Tunnel until ' + (bridge.status.publicUntil || 'manually stopped') : ' (local only)') + '; tokens not printed');
-    const exit = reason => bridge.stop(reason).finally(() => process.exit(0));
+    const exit = reason => bridge.stop(reason).finally(() => process.exit(exitCode()));
     process.once('SIGTERM', () => exit('stop'));
     process.once('SIGINT', () => exit('stop'));
     process.once('SIGUSR1', () => { console.log('EMERGENCY STOP requested'); exit('panic'); });

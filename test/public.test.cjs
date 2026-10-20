@@ -8,6 +8,9 @@ const { initPublic, modifyWorkspace, showUrl } = require('../src/setup.cjs');
 const { loadConfig, matchWorkspace } = require('../src/config.cjs');
 const { assertPublicReady } = require('../src/public.cjs');
 const { start } = require('../src/server.cjs');
+const { AuditLog } = require('../src/audit.cjs');
+const { Client } = require('@modelcontextprotocol/sdk/client/index.js');
+const { StreamableHTTPClientTransport } = require('@modelcontextprotocol/sdk/client/streamableHttp.js');
 
 async function fixture(t) {
   const base = await fs.mkdtemp(path.join(os.tmpdir(), 'lb-public-'));
@@ -126,4 +129,69 @@ test('live public MCP session loses access on expiry, extended TTL or downgraded
   delete raw.workspaces[0].expiresAt;
   await fs.writeFile(config, JSON.stringify(raw));
   assert.equal((await post('tools/list', {}, sid)).status, 404);
+});
+
+test('read-only public workflow preserves SDK errors, reconnects and revokes existing sessions', { timeout: 15000 }, async t => {
+  const { project, config, audit } = await fixture(t);
+  const content = 'LocalBridge synthetic fixture\n中文与 emoji 🛠️\n';
+  await fs.writeFile(path.join(project, 'hello.txt'), content, { mode: 0o600 });
+  const created = await initPublic(project, 1, 'read-only SDK check', config, audit);
+  const [w] = await loadConfig(config);
+  const { createApp } = require('../src/server.cjs');
+  const bridge = createApp({ configPath: config, audit: new AuditLog(audit),
+    publicGuard: { id: w.id, root: w.root, deadline: Date.parse(w.expiresAt) } });
+  const http = await new Promise(resolve => { const s = bridge.app.listen(0, '127.0.0.1', () => resolve(s)); });
+  const base = 'http://127.0.0.1:' + http.address().port;
+  const clients = [];
+  t.after(async () => {
+    for (const client of clients) await client.close().catch(() => {});
+    await bridge.close(); http.closeAllConnections(); await new Promise(resolve => http.close(resolve));
+  });
+  const connect = async () => {
+    const client = new Client({ name: 'read-only-public-check', version: '1' });
+    const transport = new StreamableHTTPClientTransport(new URL(base + '/mcp/' + w.token));
+    clients.push(client); await client.connect(transport, { timeout: 5000 });
+    const tools = (await client.listTools()).tools;
+    assert.equal(tools.length, 12);
+    assert.ok(!tools.some(tool => tool.name === 'run_command' || tool.name.startsWith('desktop_')));
+    return { client, transport };
+  };
+  const post = (token, method, params, sessionId) => fetch(base + '/mcp/' + token, {
+    method: 'POST', signal: AbortSignal.timeout(5000), headers: {
+      'Content-Type': 'application/json', Accept: 'application/json, text/event-stream',
+      ...(sessionId ? { 'Mcp-Session-Id': sessionId } : {}) },
+    body: JSON.stringify({ jsonrpc: '2.0', id: 123, method, params })
+  });
+  const first = await connect();
+  const info = (await first.client.callTool({ name: 'connection_info', arguments: {} })).structuredContent;
+  assert.equal(info.commandsEnabled, false);
+  const read = await first.client.callTool({ name: 'read_file', arguments: { path: 'hello.txt' } });
+  assert.equal(read.structuredContent.content, content);
+  for (const [name, args, code] of [
+    ['write_file', { path: 'hello.txt', content: 'forbidden', expectedVersion: read.structuredContent.version }, 'PERMISSION_DENIED'],
+    ['read_file', { path: '../outside.txt' }, 'PATH_DENIED'],
+    ['read_file', { path: 'missing.txt' }, 'ENOENT']
+  ]) {
+    const result = await first.client.callTool({ name, arguments: args });
+    assert.equal(result.isError, true); assert.equal(result.structuredContent.error.code, code);
+    assert.ok(result.structuredContent.error.requestId);
+  }
+  const command = await post(w.token, 'tools/call', { name: 'run_command', arguments: { command: 'echo forbidden' } }, first.transport.sessionId);
+  assert.equal(command.status, 200);
+  const rejected = (await command.json()).result;
+  assert.equal(rejected.isError, true); assert.equal(rejected.structuredContent.error.code, 'TOOL_NOT_FOUND');
+  const wrong = await post('0'.repeat(64), 'tools/list', {});
+  assert.equal(wrong.status, 404);
+  // A browser navigation is not an MCP handshake. Keep this distinct from bad credentials.
+  const browser = await fetch(base + '/mcp/' + w.token, { signal: AbortSignal.timeout(5000) });
+  assert.equal(browser.status, 400); assert.equal((await browser.json()).error, 'INITIALIZE_REQUIRED');
+  assert.equal((await fetch(base + '/mcp/' + '0'.repeat(64), { signal: AbortSignal.timeout(5000) })).status, 404);
+  await first.transport.terminateSession(); await first.client.close();
+  const second = await connect();
+  assert.equal((await second.client.callTool({ name: 'read_file', arguments: { path: 'hello.txt' } })).structuredContent.content, content);
+  await modifyWorkspace(created.id, 'disable', undefined, config, audit);
+  assert.equal((await post(w.token, 'tools/list', {}, second.transport.sessionId)).status, 404);
+  assert.equal((await post(w.token, 'initialize', { protocolVersion: '2025-03-26', capabilities: {}, clientInfo: { name: 'rejected', version: '1' } })).status, 404);
+  assert.equal(await fs.readFile(path.join(project, 'hello.txt'), 'utf8'), content);
+  assert.equal((await fs.readFile(audit, 'utf8')).includes(w.token), false);
 });

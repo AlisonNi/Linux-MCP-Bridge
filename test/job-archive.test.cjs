@@ -61,6 +61,7 @@ test('archive: invalid paths, multiple owners and abandoned/corrupt artifacts fa
   const link = path.join(base, 'linked'); fs.symlinkSync(archive.directory, link);
   assert.throws(() => new JobArchive(link).initialize([workspace.root]), /JOB_ARCHIVE_PATH_DENIED/);
   const unsafe = path.join(base, 'unsafe'); fs.mkdirSync(unsafe, { mode: 0o755 });
+  fs.chmodSync(unsafe, 0o755); // Deliberately unsafe even when the caller uses umask 077.
   assert.throws(() => new JobArchive(unsafe).initialize([]), /JOB_ARCHIVE_PERMISSIONS/);
   const session = archive.open(workspace, 'pending', 'old'); session.append('partial log');
   session.finish(null); archive.close();

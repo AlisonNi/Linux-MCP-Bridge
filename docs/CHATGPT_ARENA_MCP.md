@@ -1,6 +1,51 @@
 # ChatGPT 网页 Chat 远程开发：通用 MCP 与其他客户端兼容
 
+2026-10-20 Stage6-B：专用daemon/登录退出/公开期限/维护回退方案和两个未安装systemd示例已形成，隔离systemd语法验证通过；当前没有安装unit、启用linger、停止原daemon或新开公网。首轮受管方案建议手动启动、Restart=no，保持绝对公开期限，实际交接及退出登录验收须后续明确授权。详情见[Tailscale迁移方案](<LocalBridge MCP — Tailscale Funnel 安全接入与迁移实施方案.md>)顶部Stage6-B章节。
+
+2026-10-20 20:37更新：30分钟授权上限内已完成一次真实所属CLI中断（约1.9秒恢复），ChatGPT同一插件前后三项只读调用通过，runtime/source/文件版本内容与权限一致；入口提前关闭、12项本机收尾和阶段记录通过，owner独立外网已确认无法访问，本轮综合验收完成。原业务/QA/网络未改，未部署常驻/linger/生产；下一步评审Stage6-B运行与维护策略。完整证据及限制见[Tailscale迁移方案](<LocalBridge MCP — Tailscale Funnel 安全接入与迁移实施方案.md>)顶部章节；下方重连未测等为历史记录。
+
+2026-10-20晚间更新：20:00新15分钟窗口的ChatGPT基线通过，但人工反馈近截止，CLI未中断；20:15:01自然关闭及本机/外网收尾通过。为改进协调，owner仅授权本机增加30分钟选项，现已实现显式--external-readonly-30m，默认8/15及权限、绝对到期、20秒收尾保护保持；39/39针对性、最终CLI2/2和静态检查通过。没有30分钟实网/生产部署，重连仍待新授权窗口。完整结果、时限与后续方案见[Tailscale迁移方案](<LocalBridge MCP — Tailscale Funnel 安全接入与迁移实施方案.md>)最新20:00/30分钟准备章节。
+
+2026-10-20第二轮更新：ChatGPT重连前基线通过，但owner确认主动断电，受控CLI中断尚未执行；新阶段记录正确显示unfinished/previous-boot。过期配置、取址文件、旧锁及合成目录已按归属撤销清理，owner外网确认无法访问。当前daemon/入口关闭，owner明确“暂不开公网，稍后再测”，不自动重开；第一轮自然到期通过结论保留。源码未改，完整证据与后续窗口前提见[Tailscale迁移方案](<LocalBridge MCP — Tailscale Funnel 安全接入与迁移实施方案.md>)最新第二轮章节。
+
+2026-10-20最新实网：第一轮15分钟自然到期验收已通过，ChatGPT真实只读与审计对应、活跃外网health成功；15:17:02按原计划关闭，12项本机检查/五阶段记录/空规则/端口与控制组/凭据及目录清理通过，owner外网确认无法访问。期间没有手工停止/CLI中断/续期。初次ChatGPT连接失败后恢复、板端SDK高延迟/目录超时仍待定位；同域名受控重连未测，常驻/生产未实施。当前公网入口关闭，私有daemon保持运行；详细分层证据与下轮边界见[Tailscale迁移方案](<LocalBridge MCP — Tailscale Funnel 安全接入与迁移实施方案.md>)最新自然到期记录。
+
+2026-10-20后续本机开发：ISSUE-TF-06增加600权限、无token的同步阶段记录及`funnel-trial.cjs --inspect-journal`只读检查；可识别unfinished/旧boot，停止时写入延迟不阻塞撤销/关闭，不自动恢复入口或清理未知文件。新增真实子进程SIGKILL及生命周期边界测试，最终全量254/254（198.77秒）和静态检查通过；本轮未公开公网、启动daemon或改生产/业务/QA。真实按期撤销和同域名重连仍待单独窗口，完整结果与使用方法见[Tailscale迁移方案](<LocalBridge MCP — Tailscale Funnel 安全接入与迁移实施方案.md>)最新ISSUE-TF-06章节。
+
+2026-10-20最新：15分钟合成只读试验已获ChatGPT真实目录/中文读取/ENOENT/恢复通过证据，requestId与服务审计对应；默认8分钟保留，新增显式15分钟试验参数，本轮针对性20/20、SDK7/7及静态检查通过。反馈处理时设备已重启，缺少正常到期最终报告且发现私有残留，已按归属核验撤销/清理，owner外网确认无法访问。不能判定正常到期或受控重连通过；当前daemon/端口关闭，未部署生产/常驻。ISSUE-TF-06与后续优先级、完整证据统一见[Tailscale迁移方案](<LocalBridge MCP — Tailscale Funnel 安全接入与迁移实施方案.md>)最新15分钟记录；下方“未有网页结果”等仅是历史阶段。
+
+2026-10-20最新实网：外网只读模式已按owner两次明确请求执行两个独立窗口（472.8秒、462.4秒），均已按期关闭。真实临时unit/凭据撤销/旧新本机404/空规则/锁释放/端口与控制组/取址文件及fixture清理通过，原配置与网络保持。尚无本轮ChatGPT结果，审计没有发布后工具事件，独立外网关闭待反馈；不能算网页或公网MCP通过。板端Node仍ECONNRESET、curl退出35/28，未改网络/权限。没有部署生产或常驻；后续优先收取客户端结果，再安排明确的新窗口验证完整MCP和同域名重连。详细证据与优先级统一见[Tailscale迁移方案](<LocalBridge MCP — Tailscale Funnel 安全接入与迁移实施方案.md>)最新章节；下方“仅本机/未公开”是此前阶段记录。
+
+2026-10-20更新：owner批准的可选外网只读联调模式已本机实现/回归，默认自动模式不变。新模式不以板端health失败提前关闭，仍保留原期限、权限/归属检查与本机停止；600取址文件仅在新授权窗口内有效。本轮没有公开入口、部署生产或新网页测试；具体模式、结果字段及下一次实网步骤见[Tailscale迁移方案](<LocalBridge MCP — Tailscale Funnel 安全接入与迁移实施方案.md>)最新章节。
+
+2026-10-20客户端验证准备：新增独立只读SDK验证器及合成工作区ChatGPT测试提示词，见[Tailscale迁移方案](<LocalBridge MCP — Tailscale Funnel 安全接入与迁移实施方案.md>)最新章节。验证器不发布入口、不执行写入/Shell；板端运行不能冒充独立外网。当前入口关闭，原失败即关闭流程未改，外网联调模式仍待评审。
+
+2026-10-20第三次实网已关闭：owner独立外网关闭前看到health JSON、关闭后不可达；板端Node/curl初次失败，后续GET曾200，但公网MCP initialize仍ECONNRESET，未到工具调用/重连。120.5秒安全收尾，原服务/工作区/网络未改；不能把health当MCP成功。具体观察时间、启动器修正和后续外网客户端验收边界见[Tailscale迁移方案](<LocalBridge MCP — Tailscale Funnel 安全接入与迁移实施方案.md>)最新记录。
+
+2026-10-20后续开发：新增只读试验预检与三脚本版本溯源，私有短期启动器已适配验证后复用现有daemon。实际只读检查通过，不代表已新开公网或正式部署；原服务与工作区配置保持。完整ISSUE-TF-05开发/测试和新窗口条件见[Tailscale迁移方案](<LocalBridge MCP — Tailscale Funnel 安全接入与迁移实施方案.md>)。
+
+2026-10-20开发补充：活跃入口的Node/curl只读对照和试验实时阶段通知已实现，仅本机回归；无新公网窗口、无生产切换。下一次应在ingress-active后、closing前取得独立外网观察，规则存在/curl或浏览器成功都不替代SDK验证。TF-14重置来源仍未确认；具体命令与边界见[Tailscale迁移方案](<LocalBridge MCP — Tailscale Funnel 安全接入与迁移实施方案.md>)最新章节。
+
 更新：2026-10-18。ChatGPT网页Chat自定义MCP是主要验收对象，保持Codex、Arena及标准MCP兼容。工具schema/注解、结构化结果、文件版本校验和跨会话命令查询由同一服务提供，不按客户端分叉。
+
+## Tailscale入口进度（2026-10-19）
+
+2026-10-20补充：新适配器首次Stage6-A真实试验的HTTPS health成功，但官方SDK在公网发现结果前失败，已安全关闭；本次未进行网页联调，不能据此判定ChatGPT插件本身失败，也不能沿用Stage4网页成功为新适配器全流程通过。已补请求阶段/HTTP状态/安全错误码诊断和SSE超时修正，待新明确短期窗口复测。原服务仍未部署；重启后私有daemon也未恢复。
+
+后续第二个获准窗口使用诊断版实际运行，loopback SDK通过，但板端公网health连续ECONNRESET，未到公网MCP阶段，已关闭。daemon已恢复并留在线但无公开规则，原MCP仍inactive、临时凭据失效。本轮没有新的ChatGPT/Arena网页证据；下一步应在入口存活时做独立外网对照，不能仅凭板端自检判断网页客户端可达性。
+
+Stage2固定文本及关闭通过；Stage4独立只读MCP的真实HTTPS SDK、owner ChatGPT网页工具调用/中文读取/错误后恢复及关闭复查均通过，requestId已与服务审计匹配。网页外层INVALID_ARGUMENT仍有，但领域ENOENT及恢复可见。本次是合成文件的短期连接，不是业务工程或生产长期入口。具体证据和Stage5受管生命周期设计统一维护在[迁移方案](<LocalBridge MCP — Tailscale Funnel 安全接入与迁移实施方案.md>)。
+
+试验已经提前关闭：凭据撤销对本机/公网新旧会话四项404、规则为空、18794无监听，临时取址文件已移除，owner独立外网确认无法访问。原MCP仍inactive，私有Tailscale daemon在线但无公开规则。不要继续使用已失效的临时插件地址；生产Funnel适配、退出登录保活和长期稳定性尚未部署。
+
+Stage5当前源码新增受管Funnel和lb显式入口，认证与MCP工具/权限/体验9不变，尚未部署。设备随后重启，上一段daemon在线是Stage4收尾时的历史快照；Stage5未恢复daemon或原服务。未来正式连接仍复制lb url给出的完整地址；现有私有节点身份保持时域名可复用，轮换路径token则客户端仍需更新。当前不是可长期使用的生产连接，部署/linger/期限策略另经评审。
+
+### 浏览器打开MCP地址出现INITIALIZE_REQUIRED
+
+含路径令牌的完整MCP地址应粘贴到ChatGPT“添加自定义MCP服务器”的Server URL；它不是普通网页。浏览器直接GET有效地址时，现有服务返回HTTP400/`{"error":"INITIALIZE_REQUIRED"}`，因为没有进行MCP initialize。该结果本身不是身份认证失效或隧道断开；不要为此重启服务、改认证或删除令牌路径。
+
+区分操作位置：直接浏览器打开出现该错误属于预期；如果ChatGPT创建插件或真正的工具调用也出现该错误，则应记录脱敏HTTP错误、操作步骤及服务证据，不能仅凭相同错误文本就认定正常。现有官方SDK使用Streamable HTTP完成初始化、工具发现和调用已经真实公网通过；网页客户端仍需单独验证。无效令牌/过期/停用应是404，不是有效URL的GET400。匿名healthz200只证明健康路由可达，不代替MCP握手。
+
 
 ## 体验9：连续开发与错误恢复
 
@@ -145,3 +190,10 @@ Python helper 1.2 的call/batch增加--raw-result，wait JOB_ID仅轮询已启�
 read_file.rangeStatus区分content、empty-file、beyond-eof。空页继续保留endLine=startLine-1，表示空区间而非一段倒序文本；hasMore=false时停止分页。参数校验区分missing required field、unknown field、invalid type、value out of range，但code仍INVALID_ARGUMENT；按issues里的字段和约束修正，不自动猜测拼错参数。
 
 连接器可能额外添加通用error_code=INVALID_ARGUMENT；有structuredContent.error时，优先使用其中code/recovery/requestId作为领域错误。仅收到桥接异常或缺失响应时，不能推断动作未执行，先查原jobId/文件状态。本轮新版本未在真实公网启用，择维护窗口前先确认已有作业，不能为刷新元数据中断任务。
+
+
+## Tailscale Funnel候选入口（2026-10-19，尚未部署）
+
+用户正在评估免购买域名的ts.net接入。当前插件仍使用原Cloudflare入口，不能将迁移草案中的示例地址粘贴当作可用服务。阶段进度和官方限制见[迁移方案](<LocalBridge MCP — Tailscale Funnel 安全接入与迁移实施方案.md>)；先用户目录隔离验证，再无敏感HTTP探针和独立只读MCP，最后才讨论生产迁移。
+
+Funnel不会替MCP提供用户身份；完整/mcp/token地址仍是凭据。新的HTTPS健康检查成功不等于工具调用获授权或可以公开业务工程；需要真实SDK与网页调用、撤销及关闭验收。旧入口不因本次方案评审失效，当前无需改插件配置。不要自行把Funnel指向6793、用--bg长期公开或把停止LocalBridge等同于已撤销外部Funnel。
