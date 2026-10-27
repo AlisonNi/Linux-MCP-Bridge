@@ -1,0 +1,276 @@
+'use strict';
+// Fixed local controller/guard staging only. No MCP listener, admission, notify or manager actions.
+const fs = require('node:fs/promises');
+const { constants } = require('node:fs');
+const path = require('node:path');
+const http = require('node:http');
+const crypto = require('node:crypto');
+const { isDeepStrictEqual: same } = require('node:util');
+const { isInstanceRegistry } = require('./worker-instances.cjs');
+const { nativeLaunchScope, nativeLaunchBudget, openNativeWorkerState, UNPARSED_BINDING_LEASE } = require('./worker-submission.cjs');
+const { processIdentity } = require('./worker-prototype.cjs');
+const { sampleClock } = require('./worker-activation.cjs');
+const { stagedUnitProperties } = require('./worker-systemd-policy.cjs');
+const BINDING_POLICY = 'pinned-readonly-v1';
+const ENTRY = __filename, ROLES = ['controller', 'guard'], RESERVE = 1505;
+const hash = value => crypto.createHash('sha256').update(JSON.stringify(value)).digest('hex');
+const fail = suffix => { const code = 'WORKER_CONTROL_' + suffix; throw Object.assign(new Error(code), { code }); };
+const name = (role, kind) => 'native-' + role + '-' + kind + '.json';
+const cleanPath = p => typeof p === 'string' && path.isAbsolute(p) && path.normalize(p) === p && !/[\x00-\x1f\x7f%$]/.test(p);
+async function once(registry, file, value) {
+  await registry.check(); let h;
+  try { h = await fs.open(path.join(registry.directory, file), constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600);
+    await h.writeFile(JSON.stringify(value)); await h.sync(); } finally { await h?.close(); }
+  const dir = await fs.open(registry.directory, constants.O_RDONLY | constants.O_DIRECTORY);
+  try { await dir.sync(); } finally { await dir.close(); }
+}
+function createNativeControlSubmitter({ registry, role, command, clock = sampleClock, bindingPolicy = null } = {}) {
+  if (process.platform !== 'linux' || process.getuid() === 0 || !isInstanceRegistry(registry) || !ROLES.includes(role) || typeof command !== 'function' || typeof clock !== 'function' || ![null, BINDING_POLICY].includes(bindingPolicy)) fail('OPTIONS_INVALID');
+  if (![registry.directory, process.execPath, ENTRY].every(cleanPath)) fail('PATH_INVALID');
+  let used = false;
+  return Object.freeze({ deploymentReady: false,
+    async submit(plan, { signal } = {}) {
+      if (used) fail('ALREADY_USED'); used = true;
+      if (signal !== undefined && !(signal instanceof AbortSignal)) fail('SIGNAL_INVALID');
+      if (signal?.aborted) fail('ABORTED');
+      const original = await nativeLaunchScope(registry, { role, self: true }), now = clock();
+      const budget = nativeLaunchBudget(original.owner.clockAnchor, registry.context, now);
+      const expected = stagedUnitProperties({ role, remainingMs: budget.remainingMs });
+      if (!plan || Object.keys(plan).sort().join(',') !== 'admissionClosed,context,generationId,launchId,properties,role,unit' ||
+          plan.role !== role || plan.admissionClosed !== true || !same(plan.context, registry.context) || plan.unit !== original.entry.unit ||
+          plan.generationId !== original.entry.generationId || plan.launchId !== original.owner.launchId || !plan.properties ||
+          Object.keys(plan.properties).sort().join(',') !== Object.keys(expected).sort().join(',') ||
+          Object.entries(expected).some(([k, v]) => !['RuntimeMaxUSec', 'TimeoutStartUSec'].includes(k) && plan.properties[k] !== v) ||
+          !Number.isSafeInteger(plan.properties.RuntimeMaxUSec) || plan.properties.RuntimeMaxUSec <= 0 || plan.properties.RuntimeMaxUSec > 1800000000 ||
+          role === 'guard' && (plan.properties.RuntimeMaxUSec !== 60000000 || !Number.isSafeInteger(plan.properties.TimeoutStartUSec) ||
+            plan.properties.TimeoutStartUSec <= 0 || plan.properties.TimeoutStartUSec > 1805000000)) fail('PLAN_INVALID');
+      const startupUs = (Math.floor(budget.remainingMs) - RESERVE) * 1000;
+      if (startupUs <= 0) fail('START_BUDGET_EXHAUSTED');
+      const runtimeUs = role === 'guard' ? 60000000 : Math.min(startupUs, plan.properties.RuntimeMaxUSec);
+      const spec = { version: bindingPolicy ? 2 : 1, ...(bindingPolicy ? { bindingPolicy } : {}), role, launchId: original.owner.launchId, generationId: original.entry.generationId, unit: original.entry.unit,
+        context: registry.context, owner: original.owner, dispatch: now, runtimeUs,
+        startupUs: role === 'guard' ? Math.min(startupUs, plan.properties.TimeoutStartUSec) : 1500000 };
+      await once(registry, name(role, 'request'), spec);
+      const abort = new AbortController(), onAbort = () => abort.abort(); let timer;
+      signal?.addEventListener('abort', onAbort, { once: true });
+      try {
+        const current = await nativeLaunchScope(registry, { role, self: true }), fresh = clock();
+        const left = nativeLaunchBudget(original.owner.clockAnchor, registry.context, fresh);
+        if (!same(current, original) || !same(await registry.read(name(role, 'request')), spec) || await registry.read(name(role, 'entered')) ||
+            fresh.wallMs < now.wallMs || left.mono < budget.mono || left.mono >= budget.mono + 1500000n ||
+            budget.mono + 1500000n + BigInt(role === 'guard' ? spec.startupUs : runtimeUs) > left.cutoff || signal?.aborted) fail('DISPATCH_CHANGED');
+        const props = ['Type=' + (role === 'guard' ? 'notify' : 'exec'), 'NotifyAccess=' + (role === 'guard' ? 'main' : 'none'),
+          'KillMode=control-group', 'SendSIGKILL=yes', 'Restart=no', 'UMask=0077', 'NoNewPrivileges=yes',
+          'TimeoutStartSec=' + spec.startupUs + 'us', 'TimeoutStopSec=' + (role === 'guard' ? '5s' : '15s'),
+          'RuntimeMaxSec=' + runtimeUs + 'us', 'WorkingDirectory=' + registry.directory, 'Environment=PATH=/usr/bin:/bin',
+          'UnsetEnvironment=NODE_OPTIONS NODE_PATH LD_PRELOAD LD_LIBRARY_PATH BASH_ENV ENV'];
+        const args = ['--user', '--no-ask-password', '--no-block', '--unit=' + spec.unit, ...props.map(p => '--property=' + p),
+          '--', process.execPath, ENTRY, role, registry.directory];
+        const result = await Promise.race([Promise.resolve().then(() => {
+          if (abort.signal.aborted) fail('ABORTED');
+          return command('/usr/bin/systemd-run', args, { timeout: 1000, maxBuffer: 4096, encoding: 'utf8', signal: abort.signal,
+            env: { PATH: '/usr/bin:/bin', XDG_RUNTIME_DIR: '/run/user/' + process.getuid(), DBUS_SESSION_BUS_ADDRESS: 'unix:path=/run/user/' + process.getuid() + '/bus' } });
+        }), new Promise((_, reject) => { timer = setTimeout(() => { abort.abort(); reject(new Error('TIMEOUT')); }, 1000); })]);
+        if (!result || typeof result.stdout !== 'string' || typeof result.stderr !== 'string' || result.exitCode !== undefined && result.exitCode !== 0 ||
+            result.code !== undefined && result.code !== 0 || result.signal || Buffer.byteLength(result.stdout) + Buffer.byteLength(result.stderr) > 4096 || abort.signal.aborted)
+          fail('SUBMISSION_UNVERIFIED');
+        if (!same(await nativeLaunchScope(registry, { role, self: true }), original)) fail('DISPATCH_CHANGED');
+        nativeLaunchBudget(original.owner.clockAnchor, registry.context, clock());
+        const resultRecord = { version: 1, status: 'queued', requestHash: hash(spec), identityVerified: false, readinessVerified: false, deploymentReady: false };
+        await once(registry, name(role, 'outcome'), resultRecord); return Object.freeze(resultRecord);
+      } catch {
+        const result = { version: 1, status: 'unverified', actionMayHaveCompleted: true, requestHash: hash(spec), identityVerified: false, readinessVerified: false, deploymentReady: false };
+        await once(registry, name(role, 'outcome'), result).catch(() => {}); return Object.freeze(result);
+      } finally { clearTimeout(timer); signal?.removeEventListener('abort', onAbort); }
+    }
+  });
+}
+function validateControlRequest(spec, initial, registry, role) {
+  if (!spec || Object.keys(spec).sort().join(',') !== (spec.version === 2 ? 'bindingPolicy,' : '') + 'context,dispatch,generationId,launchId,owner,role,runtimeUs,startupUs,unit,version' ||
+      ![1, 2].includes(spec.version) || spec.version === 2 && spec.bindingPolicy !== BINDING_POLICY || spec.role !== role || !same(spec.owner, initial.owner) || !same(spec.context, registry.context) ||
+      spec.launchId !== initial.owner.launchId || spec.generationId !== initial.entry.generationId || spec.unit !== initial.entry.unit) fail('ENTRY_INVALID');
+  const grant = nativeLaunchBudget(initial.owner.clockAnchor, registry.context, spec.dispatch);
+  const limit = (Math.floor(grant.remainingMs) - RESERVE) * 1000;
+  if (!Number.isSafeInteger(spec.runtimeUs) || spec.runtimeUs <= 0 || !Number.isSafeInteger(spec.startupUs) || spec.startupUs <= 0 ||
+      (role === 'guard' ? spec.runtimeUs !== 60000000 || spec.startupUs > limit : spec.runtimeUs > limit || spec.startupUs !== 1500000)) fail('ENTRY_INVALID');
+  return grant;
+}
+async function startNativeControl(role, directory) {
+  if (process.platform !== 'linux' || process.getuid() === 0 || !ROLES.includes(role)) fail('ROLE_INVALID');
+  const registry = await openNativeWorkerState(directory), initial = await nativeLaunchScope(registry, { role });
+  const spec = await registry.read(name(role, 'request')), identity = await processIdentity();
+  const grant = validateControlRequest(spec, initial, registry, role);
+  if (identity.pid === initial.owner.owner.pid) fail('ENTRY_INVALID');
+  const own = { pid: identity.pid, bootId: identity.bootId, startTime: identity.startTime };
+  let pinned = null, barrier = null, barrierUsed = false;
+  async function check(starting = false) {
+    const enabled = spec.version === 2 && !starting;
+    const current = await nativeLaunchScope(registry, { role, allowBound: enabled }), now = sampleClock();
+    if (enabled) {
+      if (!same({ ...current, entry: initial.entry }, initial) ||
+          !same({ ...current.entry, state: initial.entry.state, observed: initial.entry.observed }, initial.entry)) fail('ENTRY_CHANGED');
+      if (current.entry.state === 'bound') {
+        const observed = current.entry.observed;
+        if (!same(observed.processIdentity, own) || pinned && !same(pinned, observed)) fail('BINDING_CHANGED');
+        if (!pinned) pinned = structuredClone(observed);
+      } else if (pinned) fail('BINDING_CHANGED');
+    }
+    const b = nativeLaunchBudget(initial.owner.clockAnchor, registry.context, now);
+    if ((!enabled && !same(current, initial)) || !same(await registry.read(name(role, 'request')), spec) || now.wallMs < spec.dispatch.wallMs || b.mono < grant.mono ||
+        starting && b.mono >= grant.mono + 1500000n ||
+        role === 'controller' && b.mono >= grant.mono + 1500000n + BigInt(spec.runtimeUs)) fail('ENTRY_CHANGED');
+    const outcome = await registry.read(name(role, 'outcome'));
+    if (outcome && (outcome.status !== 'queued' || outcome.requestHash !== hash(spec))) fail('SUBMISSION_UNVERIFIED');
+    return current.entry;
+  }
+  await check(true);
+  await once(registry, name(role, 'entered'), { version: 1, requestHash: hash(spec), processIdentity: own });
+  const socketPath = path.join(directory, role + '-control.sock');
+  if (Buffer.byteLength(socketPath) > 100) fail('SOCKET_PATH_LIMIT');
+  try { await fs.lstat(socketPath); fail('SOCKET_EXISTS'); } catch (e) { if (e.code !== 'ENOENT') throw e; }
+  let closing = false, timer, barrierTimer, stopped, socketIdentity, checking = false;
+  function barrierClock() {
+    const now = sampleClock(), current = nativeLaunchBudget(initial.owner.clockAnchor, registry.context, now);
+    if (!barrier || now.wallMs >= barrier.untilWall || current.mono >= barrier.untilMono) fail('BARRIER_EXPIRED');
+  }
+  async function pausedCheck() {
+    if (!barrier || barrier.phase !== 'paused') fail('BARRIER_INVALID');
+    barrierClock();
+    const view = await nativeLaunchScope(registry, { role, allowBound: true, denialOnlyMutationView: true });
+    const { deniedLeaseSnapshot: lease, ...current } = view;
+    if (!same({ ...current, entry: initial.entry }, initial) || !same(await registry.read(name(role, 'request')), spec) ||
+        !same({ ...current.entry, state: initial.entry.state, observed: initial.entry.observed }, initial.entry)) fail('BARRIER_CHANGED');
+    if (lease && lease !== UNPARSED_BINDING_LEASE && (lease.version !== 2 || lease.kind !== 'mutation' ||
+        !['pid', 'bootId', 'startTime'].every(k => lease.owner?.[k] === initial.owner.owner[k]))) fail('BARRIER_LEASE_INVALID');
+    if (current.entry.state === 'bound' && !same(current.entry.observed, barrier.expected) ||
+        current.entry.state !== 'bound' && current.entry.state !== 'reserved') fail('BARRIER_CHANGED');
+    const outcome = await registry.read(name(role, 'outcome'));
+    if (!outcome || outcome.status !== 'queued' || outcome.requestHash !== hash(spec)) fail('BARRIER_CHANGED');
+    barrierClock(); return { ...current, bindingLeasePresent: lease !== null };
+  }
+  async function body(req) {
+    const chunks = []; let size = 0, timer;
+    try {
+      return await Promise.race([(async () => {
+        for await (const chunk of req) { size += chunk.length; if (size > 2048) fail('BARRIER_INPUT_INVALID'); chunks.push(chunk); }
+        return JSON.parse(Buffer.concat(chunks).toString('utf8'));
+      })(), new Promise((_, reject) => { timer = setTimeout(() => { req.destroy(); reject(new Error('TIMEOUT')); }, 1000); })]);
+    } finally { clearTimeout(timer); }
+  }
+  function validExpected(e) {
+    const prefix = `/user.slice/user-${process.getuid()}.slice/user@${process.getuid()}.service/`;
+    return e && Object.keys(e).sort().join(',') === 'controlGroup,invocationId,killMode,managerHierarchy,processIdentity,unit' &&
+      e.unit === initial.entry.unit && same(e.processIdentity, own) && /^[a-f0-9]{32}$/.test(e.invocationId) &&
+      e.killMode === 'control-group' && ['systemd-v1', 'unified-v2'].includes(e.managerHierarchy) &&
+      typeof e.controlGroup === 'string' && e.controlGroup.startsWith(prefix) && path.posix.normalize(e.controlGroup) === e.controlGroup &&
+      e.controlGroup.endsWith('/' + e.unit) && !/[\x00-\x1f\x7f]/.test(e.controlGroup);
+  }
+  const server = http.createServer(async (req, res) => {
+    let isBarrier = false;
+    try {
+      if (closing || req.headers.origin || req.headers['transfer-encoding']) return res.writeHead(404).end();
+      const token = req.headers.authorization?.match(/^Bearer ([a-f0-9]{64})$/)?.[1];
+      if (!token || !crypto.timingSafeEqual(Buffer.from(token), Buffer.from(initial.workspace.token))) return res.writeHead(404).end();
+      isBarrier = spec.version === 2 && req.method === 'POST' && ['/prepare-binding', '/finish-binding'].includes(req.url);
+      if (isBarrier) {
+        const input = await body(req);
+        if (req.url === '/prepare-binding') {
+          if (barrierUsed) fail('BARRIER_ALREADY_USED'); barrierUsed = true;
+          if (!input || Object.keys(input).sort().join(',') !== 'expected,generationId,requestHash' ||
+              input.requestHash !== hash(spec) || input.generationId !== initial.entry.generationId || !validExpected(input.expected)) fail('BARRIER_INPUT_INVALID');
+          const entry = await check();
+          if (entry.state !== 'reserved' || pinned) fail('BARRIER_INVALID');
+          const now = sampleClock(), left = nativeLaunchBudget(initial.owner.clockAnchor, registry.context, now);
+          barrier = { phase: 'paused', nonce: crypto.randomUUID(), expected: structuredClone(input.expected),
+            untilWall: Math.min(now.wallMs + 1500, Date.parse(registry.context.deadline)),
+            untilMono: left.mono + 1500000n < left.cutoff ? left.mono + 1500000n : left.cutoff };
+          if (role === 'controller') {
+            const shortMono = grant.mono + 1500000n + BigInt(spec.runtimeUs);
+            if (shortMono < barrier.untilMono) barrier.untilMono = shortMono;
+            barrier.untilWall = Math.min(barrier.untilWall, spec.dispatch.wallMs + 1500 + spec.runtimeUs / 1000);
+          }
+          const remaining = Math.min(barrier.untilWall - Date.now(), Number(barrier.untilMono - process.hrtime.bigint() / 1000n) / 1000);
+          barrierTimer = setTimeout(() => { void stop().catch(() => {}); }, Math.max(1, remaining));
+          await pausedCheck();
+          return res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({ paused: true, nonce: barrier.nonce, until: new Date(barrier.untilWall).toISOString() }));
+        }
+        if (!input || Object.keys(input).join(',') !== 'nonce' || input.nonce !== barrier?.nonce) fail('BARRIER_INPUT_INVALID');
+        if ((await pausedCheck()).bindingLeasePresent) fail('BARRIER_LEASE_HELD');
+        const entry = await check();
+        if (entry.state !== 'bound' || !same(entry.observed, barrier.expected)) fail('BARRIER_CHANGED');
+        if ((await pausedCheck()).bindingLeasePresent) fail('BARRIER_LEASE_HELD');
+        barrierClock(); clearTimeout(barrierTimer); barrier.phase = 'finished';
+        return res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({ resumed: true, bindingIdentityHash: controlBindingHash(entry.observed) }));
+      }
+      if (req.method !== 'GET' || req.url !== '/info' || Number(req.headers['content-length'] || 0)) return res.writeHead(404).end();
+      if (barrier?.phase === 'paused') { await pausedCheck(); return res.writeHead(404).end(); }
+      const currentEntry = await check();
+      if (closing || barrier?.phase === 'paused') return res.writeHead(404).end();
+      res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({ version: 1, role, generationId: spec.generationId,
+        launchId: spec.launchId, requestHash: hash(spec), processIdentity: own, workerRuntimeInstanceId: registry.context.workerRuntimeInstanceId,
+        deadline: registry.context.deadline, admissionClosed: true, readyNotificationSent: false, deploymentReady: false,
+        ...(spec.version === 2 ? { bindingPolicy: BINDING_POLICY, bindingState: currentEntry.state,
+          bindingIdentityHash: currentEntry.state === 'bound' ? controlBindingHash(currentEntry.observed) : null } : {}) }));
+    } catch {
+      if (!res.destroyed && !res.headersSent) res.writeHead(404).end();
+      if (isBarrier || barrier?.phase === 'paused') void stop().catch(() => {});
+    }
+  });
+  server.requestTimeout = 1000; server.headersTimeout = 1000; server.timeout = 1000; server.maxConnections = 4;
+  const stop = () => {
+    if (stopped) return stopped; closing = true; clearInterval(timer); clearTimeout(barrierTimer);
+    stopped = (async () => {
+      await new Promise(resolve => { server.close(resolve); server.closeAllConnections(); });
+      try { const st = await fs.lstat(socketPath); if (socketIdentity && st.dev === socketIdentity.dev && st.ino === socketIdentity.ino) await fs.unlink(socketPath); }
+      catch (e) { if (e.code !== 'ENOENT') throw e; }
+    })(); return stopped;
+  };
+  try {
+    await new Promise((resolve, reject) => { server.once('error', reject); server.listen(socketPath, resolve); });
+    await fs.chmod(socketPath, 0o600); socketIdentity = await fs.lstat(socketPath); await check(true);
+  } catch (e) { await stop(); throw e; }
+  timer = setInterval(async () => {
+    if (checking || closing) return; checking = true;
+    try { if (barrier?.phase === 'paused') await pausedCheck(); else await check(); }
+    catch {
+      try { if (barrier?.phase !== 'paused') throw new Error('DENIED'); await pausedCheck(); }
+      catch { await stop().catch(() => {}); }
+    } finally { checking = false; }
+  }, 100);
+  timer.unref();
+  return { stop, socketPath };
+}
+if (require.main === module) {
+  if (process.argv.length !== 4) { console.error('WORKER_CONTROL_ENTRY_REFUSED'); process.exitCode = 2; }
+  else startNativeControl(process.argv[2], process.argv[3]).then(instance => {
+    for (const signal of ['SIGTERM', 'SIGINT']) process.once(signal, () => { void instance.stop().then(() => process.exit(0), () => process.exit(1)); });
+    console.log(JSON.stringify({ staged: true, admissionClosed: true, deploymentReady: false }));
+  }).catch(() => { console.error('WORKER_CONTROL_ENTRY_REFUSED'); process.exitCode = 1; });
+}
+function controlBindingHash(observed) {
+  return hash([observed.unit, observed.invocationId, observed.processIdentity.pid, observed.processIdentity.bootId,
+    observed.processIdentity.startTime, observed.controlGroup, observed.managerHierarchy, observed.killMode]);
+}
+async function inspectNativeControlStart(registry, role, { allowBound = false } = {}) {
+  if (!ROLES.includes(role)) fail('ROLE_INVALID');
+  const initial = await nativeLaunchScope(registry, { role, self: true, allowBound });
+  const spec = await registry.read(name(role, 'request'));
+  validateControlRequest(spec, initial, registry, role);
+  if (allowBound && spec.version !== 2) fail('BOUND_POLICY_REQUIRED');
+  const now = sampleClock(), current = nativeLaunchBudget(initial.owner.clockAnchor, registry.context, now);
+  if (now.wallMs < spec.dispatch.wallMs || current.mono < BigInt(spec.dispatch.monotonicUs)) fail('DISCOVERY_CLOCK_INVALID');
+  const outcome = await registry.read(name(role, 'outcome')), entered = await registry.read(name(role, 'entered'));
+  if (outcome?.version !== 1 || outcome.status !== 'queued' || outcome.requestHash !== hash(spec) ||
+      outcome.identityVerified !== false || outcome.readinessVerified !== false || outcome.deploymentReady !== false ||
+      entered?.version !== 1 || entered.requestHash !== hash(spec) || !entered.processIdentity ||
+      Object.keys(entered.processIdentity).sort().join(',') !== 'bootId,pid,startTime' ||
+      !Number.isSafeInteger(entered.processIdentity.pid) || entered.processIdentity.pid <= 0 ||
+      entered.processIdentity.pid === initial.owner.owner.pid || entered.processIdentity.bootId !== registry.context.bootId ||
+      !/^\d+$/.test(entered.processIdentity.startTime)) fail('DISCOVERY_EVIDENCE_INVALID');
+  const live = await processIdentity(entered.processIdentity.pid);
+  if (!['pid', 'bootId', 'startTime'].every(k => live[k] === entered.processIdentity[k]) || ['Z', 'X'].includes(live.state) ||
+      initial.entry.state === 'bound' && !same(initial.entry.observed.processIdentity, entered.processIdentity))
+    fail('DISCOVERY_PROCESS_CHANGED');
+  return { ...initial, spec, outcome, entered, requestHash: hash(spec) };
+}
+module.exports = { createNativeControlSubmitter, startNativeControl, inspectNativeControlStart, controlBindingHash, BINDING_POLICY };

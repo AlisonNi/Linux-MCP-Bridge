@@ -1,8 +1,14 @@
 'use strict';
 // Contracts for the 16 coding tools shared by every MCP client.
 const { z } = require('zod');
+const { ACCESS_WINDOW_TOOLS } = require('./access-window.cjs');
 const text = z.string(), bool = z.boolean(), integer = z.number().int();
 const object = shape => z.object(shape).passthrough();
+const accessWindowSchema = object({ observedAt: text, deadlineKnown: bool,
+  expiresAt: text.nullable(), remainingSeconds: integer.nonnegative().nullable(),
+  state: z.enum(['unknown', 'active', 'ending-soon', 'expired']), endingSoon: bool,
+  warningThresholdSeconds: integer, advisoryOnly: z.literal(true), mayCloseEarlier: z.literal(true), guidance: text })
+  .describe('Live advisory snapshot of the earliest known close time, including controller cleanup reserve. Unknown/null never means unlimited access. Does not renew access, alter timeouts or verify public connectivity.');
 const errorSchema = object({ error: object({ code: text, category: z.enum(['permission', 'conflict', 'validation', 'git', 'storage', 'job', 'filesystem', 'internal']),
   message: text, recovery: text, retryable: bool, actionMayHaveCompleted: bool, requestId: text.optional(), details: z.record(z.unknown()).optional() }) });
 const mode = z.enum(['disabled', 'sandbox', 'host']);
@@ -14,7 +20,7 @@ const scan = { visited: integer, truncated: bool, reason: text.nullable(), skipp
 const job = { jobId: text, status: z.enum(['running', 'stopping', 'exited', 'killed']), exitCode: integer.nullable(),
   archiveState: z.enum(['disabled', 'writing', 'complete', 'truncated', 'failed']).optional(),
   historyRecovered: bool.optional().describe('Result recovered from disk; does not imply a restored process.'),
-  sourceRuntimeInstanceId: text.nullable().optional().describe('Runtime that originally executed this job. Compare with connection_info.runtimeInstanceId; a different value identifies an earlier runtime, not a running process restored here.'),
+  sourceRuntimeInstanceId: text.nullable().optional().describe('Runtime that originally executed this job. Default backend: compare connection_info.runtimeInstanceId. Experimental worker: compare commandBackend.workerRuntimeInstanceId instead. A different MCP identity or historyRecovered alone never proves a process survived.'),
   signal: text.nullable(), reason: text.nullable(), elapsedMs: integer, cwd: text, executionMode: mode,
   startedAt: text, endedAt: text.nullable(),
   completed: bool.describe('False means the job is still running or stopping; poll this same jobId. True means execution ended, not necessarily successfully.'),
@@ -37,9 +43,11 @@ const schemas = {
       artifacts: object({ pythonClient: object({ path: text, sourceId: text.nullable(), version: text.nullable() }),
         controller: object({ path: text, sourceId: text.nullable(), version: text.nullable() }) })
         .describe('Separate optional script snapshots captured at server startup; not included in sourceId. pythonClient describes the device reference script, not the client uploaded to an Agent.') }),
-    commandPersistence: z.literal('memory'), jobOwnership: z.literal('workspace'), interactiveShell: bool,
+    commandPersistence: z.enum(['memory', 'worker-prototype']), jobOwnership: z.literal('workspace'), interactiveShell: bool,
+    commandBackend: object({ kind: z.literal('isolated-worker-mcp-v1'), experimental: z.literal(true), workerRuntimeInstanceId: text,
+      authorizationExpiresAt: text, explicitMaintenanceHandoff: z.literal(true), processSurvivesDeviceRestart: z.literal(false), automaticReplay: z.literal(false) }).optional(),
     errorContract: object({ toolFailure: text, domainCode: text, category: text, recovery: text, commandFailure: text, transportFailure: text }),
-    resultArchive: object({ enabled: bool, available: bool, processSurvivesRestart: z.literal(false), automaticReplay: z.literal(false) }),
+    resultArchive: object({ enabled: bool, available: bool, processSurvivesRestart: z.literal(false).describe('Restart of the command owner still loses running processes: MCP for the default backend, worker for the experimental backend. Explicit controller handoff is reported separately.'), automaticReplay: z.literal(false) }),
     commandsAvailable: bool, commandsEnabled: bool, hostShellAllowed, commandMode: mode, commandLimits: object({ maxRunning: integer, maxTimeoutSeconds: integer,
       maxWaitMs: integer, outputTailChars: integer, outputHeadChars: integer }), recovery: text }),
   workspace_info: object({ id: text, name: text, root: text, pathConvention: text, read: bool, write: bool,
@@ -82,6 +90,7 @@ const schemas = {
     truncationScope: z.literal('retained-buffer'), outputTruncated: bool, outputHeadTruncated: bool,
     stdoutTailTruncated: bool, stderrTailTruncated: bool, totalOutputChars: integer, totalStdoutChars: integer, totalStderrChars: integer })) })
 };
+for (const name of ACCESS_WINDOW_TOOLS) schemas[name] = schemas[name].extend({ accessWindow: accessWindowSchema.optional() });
 const pathDescription = 'Workspace-relative path using /; no absolute paths, .., symbolic links or protected components. Use . for the workspace root.';
 const descriptions = {
   list_directory: { path: pathDescription, offset: 'Zero-based offset in the sorted, filtered directory entries.', limit: 'Maximum entries in this page (1..500).' },

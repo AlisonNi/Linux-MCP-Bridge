@@ -1,6 +1,38 @@
-# 远程命令执行（2026-10-16 更新）
+# 远程命令执行（2026-10-26 更新）
+
+普通start/bridge/lb使用进程内Jobs，支持异步查询及跨会话接续；运行中的命令尚不能跨该服务进程重启保活。C3-A6已补受限原生systemd适配代码与替身回归，默认禁止stop，不提供执行CLI或远程切换；长窗口运行时、实际unit验收和正式后端接入仍待完成。Cloudflare `--public` 与 Tailscale `--funnel`使用同一套命令工具。进度见[PROJECT_PLAN](../PROJECT_PLAN.md) C3-A6。
+
+A7已新增仅代码注入的短窗口启动编排与本机MCP测试：未全部就绪前不接任务，失败不按名字盲停；不新增用户CLI或远程工具。实验API限3～60秒，普通MCP/命令时限保持原规则；长窗口运行时仍未交付。
+
+开发原型可查看`node scripts/worker-guard-run.cjs --help`；默认缺manager时返回WORKER_GUARD_MANAGER_REQUIRED、exit2，不读取私有状态，不应单独配置为ExecStopPost。
 
 当前规则以 [ChatGPT / Arena 共用 MCP 与命令权限](CHATGPT_ARENA_MCP.md) 为准。
+
+本机worker接入准备可用`scripts/lb worker-plan`和`scripts/lb worker-guard-plan --help`。后者只读私有绑定、旧停止回执和固定lab unit快照，不读token/连接RPC/消费许可/执行停止；默认状态缺席时exit2属于预期，exit0也不是部署授权。完整接入边界见[BRIDGE_SERVICE](BRIDGE_SERVICE.md)，不属于新增MCP命令工具。
+
+`worker-plan`的stopPolicy是C3-A3评审说明：automaticUnitStopAllowed=false、atomicCompareAndStopAvailable=false，不因快照完整或unit组分离而放开停止。该命令仍只有show/proc只读检查，不调用D-Bus状态变更方法，也不自动创建临时unit。
+
+2026-10-27 C3-A17：新增同scope的controller/guard组合绑定，先让两个入口都暂停，再绑定、最后恢复，避免后续角色变更锁关闭前者；共用原1500ms边界，不新增阶段或权限。单角色/v1保持，普通Jobs未切换；registering、READY和admission仍未接入。结果与下一步契约见PROJECT_PLAN C3-A17。
+
+2026-10-27 C3-A16：BR1/BR1-B经本机授权后实现显式“绑定自身后只读”与一次性私有屏障，修复自身变更锁误关闭；暂停最多1500ms且不超过原截止，暂停时拒绝查询，锁释放且身份一致才恢复。默认旧模式和普通MCP/Jobs保持，未增加READY/清理/放行或新公网能力。最终测试和限制见PROJECT_PLAN C3-A16。
+
+2026-10-27 C3-A15：新增controller/guard只读身份发现与私有状态关联；controller须运行，guard须仍等待READY，核对原生身份/原代/授权和原截止。成功仅为当次reserved快照，不绑定、放行、通知或停止，完整后台保活尚未接入普通Jobs。真实子进程/Unix HTTP配合原生替身验证，无真实unit、公网或自启变更。结果与下一项见PROJECT_PLAN C3-A15。
+
+2026-10-26 C3-A14：controller/guard新增固定受限提交与私有暂存入口，只以原凭据查询未放行的身份状态；不提供MCP、执行任意命令、发送READY或执行guard清理。queued不等于身份/就绪通过，撤权/原截止/owner或原状态变化关闭自己的入口。systemd仍为注入替身，普通Jobs/用户命令与公网、自启保持；实现、验证及下一项见PROJECT_PLAN C3-A14。
+
+2026-10-26 C3-A13：worker身份发现、私有RPC关联、绑定后原截止核验已完成本机原型；成功仅形成当次worker只读就绪证据，控制器仍不放行。失败不自动重试/停止，绑定后失败保留未验证记录。真实worker/RPC配合systemd/cgroup替身验证，不代表真实单元或公网验收；普通Jobs未切换，无自启或新用户命令。测试、证据与下一项见PROJECT_PLAN C3-A13。
+
+2026-10-26 C3-A12：新增仅本机worker固定提交与一次性独立入口，真实测试子进程/RPC通过；systemd提交为替身，不代表真实单元验收。无真实command默认实现，queued不等于身份/就绪通过；guard/controller原生入口与完整driver仍待完成。默认普通MCP/Jobs不变，无自启、公网或新lb命令。进度、命令与证据见PROJECT_PLAN C3-A12。
+
+2026-10-26 C3-A11：新增S原始单调时钟锚点及本机verifyActivation只读核验，检查manager观测的激活时间与配置期限是否越过原截止；缺锚点不自动重建，到期不阻断普通inspect/stop。返回readinessVerified=false，不是RPC/READY或硬退出证明。没有新增用户命令、自启、公网或普通Jobs切换；完整结果和下一项见PROJECT_PLAN C3-A11。
+
+2026-10-26 C3-A10：新增共享启动策略生成器和显式stagedGuardPolicy本机核验，要求v2守卫为notify/main且启动等待有限；默认命令与查询保持。只完成代码和替身回归，没有真实unit、自启或公网变更；native start、实际READY及原截止/激活时间核验仍待完成。测试结果统一见PROJECT_PLAN C3-A10。
+
+2026-10-26 C3-A9：owner已批准方案S的本机原型与回归，现新增显式`staged-guard`代码路径：一次性只读启动登记、独立owner私有IPC、守卫待命/事件预算分离及外部退出核验。默认A6/A7与普通Jobs不切换；`worker-plan.runtimePolicy`只读标记`proposalApproved=true`、`approvalScope=LOCAL_PROTOTYPE_AND_REGRESSION_ONLY`，`runtimeMutationEnabled=false`、`deploymentReady=false`仍保持。实际sd_notify、原生start、真实控制组/外层owner期限和完整下一代守卫启动尚待开发/验收；不是自启服务或公网部署。详见PROJECT_PLAN C3-A9。
+
+**以下A8内容为批准前历史记录，最新状态以上述A9为准。**
+
+A8的`worker-plan.runtimePolicy`仅记录当前源码/方案评审，列出admission前登记、guard两阶段预算、owner通道等阻断；`proposalApproved=false`和`runtimeMutationEnabled=false`不是可修改的执行授权开关。普通manager提前租约继续拒绝。新负例通过不表示这些问题已修复；完整方案与47项相关回归见PROJECT_PLAN C3-A8。
 
 ## 1. 总开关与执行环境
 
@@ -27,6 +59,7 @@
 
 ## 3. 执行与资源边界
 
+- `connection_info`、`workspace_info`和四个命令工具的成功响应新增`accessWindow`实时提示：已知最早截止/remainingSeconds/observedAt、五分钟内endingSoon、保存计划与jobId指引。Coding含预留收尾时间；未知截止返回null，不能当作无限运行。只读提示，不修改请求的timeoutSeconds、撤权、stop/panic或到期行为，也不阻止权限范围内的新命令。服务仍可能提前关闭。历史归档不保存此倒计时，查询时按当前入口生成。
 - 两种模式都调用 bash -c（没有 Bash 时回退 /bin/sh），stdin 关闭，不是交互终端，不自动获得 root。
 - 默认超时 60 秒、最大 600 秒；服务全局最多同时 4 个作业。输出合流尾部 65536、开头 4096、stdout/stderr 各 32768，全部缓存最多 135168 个 UTF-16 字符/作业；中段仍可能丢失。完成作业在内存保留约一小时/最多 200 个。
 - waitMs 仅是本次请求的等待上限，不取消命令；未完成时继续查询原 jobId。nextPollAfterMs 从 200ms 递增到 1000ms。allowUnsandboxed=true 返回 ignoredFields，权限保持本机策略。
@@ -52,6 +85,20 @@
 重连先list_commands再get原jobId。服务重启后，确认完成的记录带historyRecovered=true和原sourceRuntimeInstanceId；当前runtime由connection_info提供。无终态记录列于incompleteArchivedJobIds，get返回JOB_INTERRUPTED（没有虚构exitCode），显式logOffset仍可在error.details.archivedLog读取已存内容。此错误表示**最终结果未知**；actionMayHaveCompleted=false只表示本次查询未执行动作，不能推断之前命令未运行。先检查工程状态，不自动重放。
 
 归档按workspaceId和root摘要绑定，仍需当前token/启用/命令权限；同ID换root不能读取旧历史。已过期、回收或损坏的记录可能不可取回。设备/服务重启不保活、不自动续跑；stop/panic/到期语义保持原样。
+
+2026-10-22 P2-A补充：独立worker仍只用于本机原型，正式MCP没有接入。原型RPC客户端现保留实际领域错误的category/recovery/retryable/requestId/details；请求采用最多15秒总预算，持续分块响应也不能无限延长。RPC超时/损坏响应不表示命令未运行：run/cancel/stop标actionMayHaveCompleted=true，应查原作业，不重放；只读查询的false仅表示该次查询不产生副作用。该请求预算不取消远端原型作业、不延长600秒命令超时，也不创建生产保活能力。原型stop的接收响应不等于worker已退出，验收还须核对进程退出/归档终态。正式接入方案见双Agent核查记录的P2-B执行范围节。
+
+2026-10-23 P2-B本机可选适配已开发，普通start/bridge/lb仍用进程内Jobs。仅独立原型的connection_info会返回commandPersistence=worker-prototype、commandBackend.workerRuntimeInstanceId及authorizationExpiresAt；该实例job.sourceRuntimeInstanceId标执行worker，而MCP runtime标当前控制器。resultArchive.processSurvivesRestart=false指worker自身重启仍不保活；不是把历史归档当作进程恢复。显式本机维护交接保留原作业，普通stop/panic/SIGTERM、到期和撤权仍终止；没有远程切换后端/交接工具。
+
+隔离自验（只使用自身小型临时工程、Unix socket与loopback，不启动业务或公网）：
+
+```bash
+nice -n 10 node scripts/worker-mcp-check.cjs
+nice -n 10 node --test --test-concurrency=1 test/worker-mcp.test.cjs test/worker-prototype.test.cjs test/worker-contract.test.cjs
+```
+
+原型外层until最多30分钟，worker独立截止必须已不晚于until减收尾预留，不满足直接拒绝、不编辑授权。停机回执保存已确认作业终态，适配器另查原PID/bootId/启动tick已退出；ACK不充分时返回WORKER_STOP_UNVERIFIED。RPC失败不自动重试；MCP错误requestId与details.workerRpcRequestId各自关联对应审计。控制器SIGKILL、真实systemd控制组、最后登录退出与正式公网接入未验收；不能以此自验承诺生产命令保活。
+
 - 临时服务可单独使用 run_command 前台运行，同时另一个作业查询/验证，最后 cancel_command；它仍受超时和停服约束，不是服务托管。
 - 环境只传白名单及必要运行变量，不自动继承桌面/DBus/SSH agent/SDK 环境；需要的环境在命令中显式设置。cd/export 不跨作业保存。
 - 审计记录工具/工作区/结果/耗时，不记录命令文本、输出、文件正文或令牌。

@@ -1,5 +1,11 @@
 # ChatGPT 网页 Chat 远程开发：通用 MCP 与其他客户端兼容
 
+2026-10-22 P1本机入口：owner可用`lb coding-check`只读生成范围、原截止、启动执行单与通用agentPrompt，`coding-start`经PUBLIC及复验后复用已有单工程限时控制器，`coding-status/url/stop`负责当前窗口。提示词不指定业务开发目标，用户须补充明确任务/范围；同一工作区用最新文件version和原jobId接续，窗口关闭后先核对新地址，不盲重跑。此轮仅本机回归，公网使用及新网页表现尚未验证；操作说明统一见BEGINNER_GUIDE第5节。
+
+2026-10-22 当前主线：继续完善LocalBridge本身，外部工程只作为已有Coding验收证据。固定Funnel已完成受控同域名恢复、限时真实工程读写/构建与关闭验收；日常常驻、最后登录保活、正式worker仍未交付。下方更早“重连待测/没有30分钟实网”等按历史阶段阅读，当前总表见PROJECT_PLAN顶部。
+
+本轮新增跨客户端通用`accessWindow`：先查询connection_info/workspace_info，命令响应也携带实时快照。deadlineKnown=true时按expiresAt/remainingSeconds安排任务；endingSoon=true表示进入最后五分钟，应保存代码、最新版本的PROJECT_PLAN、jobId、已确认结果及下一步，避免再启动预计超时的任务。Coding的截止含控制器预留收尾。unknown/null不意味着无限运行；提示不续期、不改变权限/命令超时或停止规则。归档不保存过期倒计时，查询时使用当前入口时间；错误仍保持原isError/error.code/requestId，不伪装成功。本轮仅本机SDK/回归，新网页表现须运行新版实例后另行验证，不自动打开公网。
+
 2026-10-20 Stage6-B：专用daemon/登录退出/公开期限/维护回退方案和两个未安装systemd示例已形成，隔离systemd语法验证通过；当前没有安装unit、启用linger、停止原daemon或新开公网。首轮受管方案建议手动启动、Restart=no，保持绝对公开期限，实际交接及退出登录验收须后续明确授权。详情见[Tailscale迁移方案](<LocalBridge MCP — Tailscale Funnel 安全接入与迁移实施方案.md>)顶部Stage6-B章节。
 
 2026-10-20 20:37更新：30分钟授权上限内已完成一次真实所属CLI中断（约1.9秒恢复），ChatGPT同一插件前后三项只读调用通过，runtime/source/文件版本内容与权限一致；入口提前关闭、12项本机收尾和阶段记录通过，owner独立外网已确认无法访问，本轮综合验收完成。原业务/QA/网络未改，未部署常驻/linger/生产；下一步评审Stage6-B运行与维护策略。完整证据及限制见[Tailscale迁移方案](<LocalBridge MCP — Tailscale Funnel 安全接入与迁移实施方案.md>)顶部章节；下方重连未测等为历史记录。

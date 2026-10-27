@@ -1,0 +1,416 @@
+'use strict';
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs/promises');
+const path = require('node:path');
+const os = require('node:os');
+const crypto = require('node:crypto');
+const { openInstanceRegistry, createInstanceManager, ROLES } = require('../src/worker-instances.cjs');
+const { createSystemdInstanceDriver } = require('../src/worker-systemd.cjs');
+const { processIdentity } = require('../src/worker-prototype.cjs');
+const missing = () => { throw Object.assign(new Error('fixture missing'), { code: 'ENOENT' }); };
+async function fixture(t, hierarchy = 'systemd-v1', selfRole = null) {
+  const base = await fs.mkdtemp(path.join(os.tmpdir(), '.lb-systemd-check-'));
+  t.after(() => fs.rm(base, { recursive: true, force: true }));
+  const directory = path.join(base, 'state'), root = path.join(base, 'project');
+  await fs.mkdir(directory, { mode: 0o700 }); await fs.mkdir(root, { mode: 0o700 });
+  const st = await fs.stat(root), uid = process.getuid(), bootId = (await fs.readFile('/proc/sys/kernel/random/boot_id', 'utf8')).trim();
+  const context = { bootId, workerRuntimeInstanceId: crypto.randomUUID(),
+    workspace: { id: 'native-driver-local-fixture', root, dev: String(st.dev), ino: String(st.ino) },
+    deadline: new Date(Date.now() + 60000).toISOString(), authorizationHash: 'a'.repeat(64) };
+  const registry = await openInstanceRegistry({ directory, context }), entries = {}, state = new Map(), calls = [];
+  const prefix = `/user.slice/user-${uid}.slice/user@${uid}.service/app.slice/`;
+  const mount = hierarchy === 'systemd-v1' ? '/sys/fs/cgroup/systemd' : '/sys/fs/cgroup';
+  const ownGroup = `/user.slice/user-${uid}.slice/session-fixture.scope`;
+  const groupText = group => hierarchy === 'systemd-v1' ? `1:name=systemd:${group}\n0::/ignored-v2\n` : `0::${group}\n`;
+  const stat = (pid, ticks, cpu = '1') => `${pid} (command with ) name) ${['S', ...Array(18).fill(cpu), ticks, '0'].join(' ')}\n`;
+  for (const [i, role] of ROLES.entries()) {
+    const allocated = await registry.allocate(role), observed = { unit: allocated.unit, invocationId: String(i + 1).repeat(32),
+      processIdentity: { pid: selfRole === role ? process.pid : 710000 + i, bootId,
+        startTime: selfRole === role ? (await processIdentity()).startTime : String(200 + i) },
+      controlGroup: prefix + allocated.unit, managerHierarchy: hierarchy, killMode: 'control-group' };
+    entries[role] = await registry.bind(allocated.generationId, observed);
+    state.set(observed.unit, { alive: true, residual: false, exists: true, props: {
+      Id: observed.unit, LoadState: 'loaded', ActiveState: 'active', MainPID: String(observed.processIdentity.pid),
+      InvocationID: observed.invocationId, ControlGroup: observed.controlGroup, KillMode: 'control-group', Restart: 'no',
+      UnitFileState: 'transient', BindsTo: '', PartOf: '', Requires: 'basic.target', NoNewPrivileges: 'yes',
+      TimeoutStopUSec: role === 'guard' ? '5s' : '15s', RuntimeMaxUSec: role === 'guard' ? '1min' : '30min',
+      Transient: 'yes', SendSIGKILL: 'yes', UMask: '0077' } });
+  }
+  const f = { registry, directory, context, entries, state, calls, uid, hierarchy, mount, ownGroup, groupText, stat,
+    cpu: 0, afterShow: null, afterStop: null, readHook: null, listHook: null };
+  f.command = async (exe, args, options) => {
+    calls.push({ exe, args: [...args], options }); assert.equal(exe, '/usr/bin/systemctl');
+    assert.equal(options.maxBuffer, 65536); assert.ok(options.timeout > 0 && options.timeout <= 1000);
+    if (args[1] === '--no-block') {
+      assert.deepEqual(args.slice(0, 3), ['--user', '--no-block', 'stop']);
+      const s = state.get(args[3]); assert.ok(s);
+      if (f.afterStop) await f.afterStop(s);
+      else { s.alive = false; s.residual = false; s.exists = false; s.props = { ...s.props, LoadState: 'not-found', ActiveState: 'inactive', MainPID: '0', InvocationID: '', ControlGroup: '' }; }
+      return { stdout: '', stderr: '' };
+    }
+    assert.deepEqual(args.slice(0, 2), ['--user', 'show']);
+    const s = state.get(args[2]); assert.ok(s);
+    const stdout = Object.entries(s.props).map(([k, v]) => k + '=' + v).join('\n') + '\n';
+    if (f.afterShow) await f.afterShow(s);
+    if (!s.exists) throw Object.assign(new Error('unit missing'), { code: 1, stdout });
+    return { stdout, stderr: '' };
+  };
+  f.readText = async file => {
+    const hook = await f.readHook?.(file); if (hook !== undefined) return hook;
+    if (file === '/proc/sys/kernel/random/boot_id') return bootId + '\n';
+    if (file === '/proc/self/cgroup') return groupText(selfRole ? entries[selfRole].observed.controlGroup : ownGroup);
+    if (file === '/proc/self/mountinfo') return hierarchy === 'systemd-v1' ?
+      `32 20 0:24 / ${mount} rw - cgroup cgroup rw,name=systemd\n33 20 0:25 / /sys/fs/cgroup/unified rw - cgroup2 cgroup rw\n` :
+      `32 20 0:24 / ${mount} rw - cgroup2 cgroup rw\n`;
+    if (file === mount + '/cgroup.procs') return '1\n';
+    for (const e of Object.values(entries)) {
+      const o = e.observed, s = state.get(o.unit), proc = '/proc/' + o.processIdentity.pid;
+      if (file.startsWith(proc + '/')) {
+        if (!s.alive) return missing();
+        if (file === proc + '/stat') return stat(o.processIdentity.pid, o.processIdentity.startTime, String(++f.cpu));
+        if (file === proc + '/status') return `Uid:\t${uid}\t${uid}\t${uid}\t${uid}\n`;
+        if (file === proc + '/cgroup') return groupText(o.controlGroup);
+      }
+      if (file === mount + o.controlGroup + '/cgroup.procs') return s.alive || s.residual ? '710999\n' : '';
+    }
+    return missing();
+  };
+  f.readdir = async dir => {
+    const hook = await f.listHook?.(dir); if (hook !== undefined) return hook;
+    if (Object.values(entries).some(e => dir === mount + e.observed.controlGroup)) return [];
+    return missing();
+  };
+  f.driver = options => createSystemdInstanceDriver({ registry, command: f.command, readText: f.readText, readdir: f.readdir, ...options });
+  f.generations = () => Object.fromEntries(ROLES.map(role => [role, entries[role].generationId]));
+  f.native = options => createInstanceManager({ registry, driver: f.driver({ allowStop: true, ...options }) });
+  return f;
+}
+
+test('native driver: rejects forged registries and disables stop before any native access by default', async t => {
+  assert.throws(() => createSystemdInstanceDriver({ registry: { inspect() {} } }), /OPTIONS_INVALID/);
+  const f = await fixture(t), d = f.driver();
+  await assert.rejects(d.stop(f.entries.worker.observed), /STOP_DISABLED/); assert.equal(f.calls.length, 0);
+});
+
+test('native driver: staged self observation permits only exact registered guard reads; self stop always refuses before native access', async t => {
+  for (const hierarchy of ['systemd-v1', 'unified-v2']) {
+    const f = await fixture(t, hierarchy, 'guard'), expected = f.entries.guard.observed;
+    await assert.rejects(f.driver().inspect(expected), /SCOPE_REFUSED/);
+    const d = f.driver({ guardSelfObservation: true, allowStop: true });
+    assert.equal((await d.inspect(expected)).processAlive, true);
+    const before = f.calls.length; await assert.rejects(d.stop(expected), /SELF_STOP_REFUSED/);
+    assert.equal(f.calls.length, before);
+    f.readHook = file => file === '/proc/self/cgroup' ? f.groupText(expected.controlGroup + '/child') : undefined;
+    await assert.rejects(d.inspect(expected), /GROUP_OVERLAP/);
+  }
+  const f = await fixture(t, 'systemd-v1', 'worker');
+  await assert.rejects(f.driver({ guardSelfObservation: true }).inspect(f.entries.worker.observed), /SCOPE_REFUSED/);
+});
+
+for (const hierarchy of ['systemd-v1', 'unified-v2']) test(`native driver: ${hierarchy} live identity snapshots tolerate changing CPU ticks`, async t => {
+  const f = await fixture(t, hierarchy), result = await f.driver().inspect(f.entries.worker.observed);
+  assert.deepEqual(result.unit, f.entries.worker.observed); assert.equal(result.processAlive, true);
+  assert.equal(result.groupEmpty, false); assert.equal(f.calls.length, 2);
+  assert.ok(f.calls.every(c => c.args[1] === 'show'));
+});
+
+test('native driver: native-shaped responses integrate with the registry manager and retire one exact generation', async t => {
+  const f = await fixture(t), manager = f.native(), lease = await manager.acquire(f.generations());
+  assert.equal((await manager.stop('worker', lease)).verified, true);
+  assert.equal((await manager.finish(lease, { verified: true })).released, true);
+  assert.equal((await f.registry.inspect()).entries.find(e => e.role === 'worker').state, 'retired');
+  assert.deepEqual(f.calls.filter(c => c.args[1] === '--no-block').map(c => c.args),
+    [['--user', '--no-block', 'stop', f.entries.worker.unit]]);
+});
+
+test('native driver: arbitrary, changed and foreign scope targets are rejected before querying systemd', async t => {
+  const f = await fixture(t), expected = f.entries.worker.observed;
+  for (const value of [{ ...expected, unit: 'localbridge.service' }, { ...expected, invocationId: 'f'.repeat(32) },
+    { ...expected, controlGroup: '/foreign/' + expected.unit }]) {
+    await assert.rejects(f.driver().inspect(value), /SCOPE_REFUSED/);
+  }
+  assert.equal(f.calls.length, 0);
+});
+
+test('native driver: changed workspace inode and excessive guard budgets refuse native access', async t => {
+  const f = await fixture(t), root = f.context.workspace.root;
+  await fs.rename(root, root + '-old'); await fs.mkdir(root, { mode: 0o700 });
+  await assert.rejects(f.driver().inspect(f.entries.worker.observed), /ROOT_CHANGED/);
+  assert.equal(f.calls.length, 0);
+  const g = await fixture(t); g.state.get(g.entries.guard.unit).props.RuntimeMaxUSec = '30min';
+  await assert.rejects(g.driver().inspect(g.entries.guard.observed), /POLICY_UNVERIFIED/);
+});
+
+for (const key of ['InvocationID', 'MainPID', 'ControlGroup']) test(`native driver: refuses replacement ${key}`, async t => {
+  const f = await fixture(t), p = f.state.get(f.entries.worker.unit).props;
+  p[key] = key === 'InvocationID' ? 'f'.repeat(32) : key === 'MainPID' ? '720000' : '/other/' + p.Id;
+  await assert.rejects(f.driver().inspect(f.entries.worker.observed), /GENERATION_CHANGED/);
+  assert.ok(f.calls.every(c => c.args[1] === 'show'));
+});
+
+test('native driver: insecure service policy, infinite runtime and dependency coupling refuse actions', async t => {
+  for (const [key, value] of [['KillMode', 'process'], ['SendSIGKILL', 'no'], ['Restart', 'always'], ['NoNewPrivileges', 'no'],
+    ['RuntimeMaxUSec', 'infinity'], ['TimeoutStopUSec', '1min'], ['UMask', '0002'], ['Transient', 'no'],
+    ['BindsTo', 'localbridge.service'], ['Requires', 'localbridge.service']]) {
+    const f = await fixture(t); f.state.get(f.entries.worker.unit).props[key] = value;
+    await assert.rejects(f.driver().inspect(f.entries.worker.observed), /POLICY_UNVERIFIED/);
+    assert.ok(f.calls.every(c => c.args[1] === 'show'));
+  }
+});
+
+test('native driver: boot changes, PID reuse, foreign UID, hierarchy and overlapping own group fail closed', async t => {
+  for (const mode of ['boot', 'ticks', 'uid', 'hierarchy', 'overlap']) {
+    const f = await fixture(t), e = f.entries.worker.observed;
+    f.readHook = file => {
+      if (mode === 'boot' && file.endsWith('boot_id')) return crypto.randomUUID();
+      if (mode === 'ticks' && file === `/proc/${e.processIdentity.pid}/stat`) return f.stat(e.processIdentity.pid, '999');
+      if (mode === 'uid' && file.endsWith('/status')) return 'Uid:\t0\t0\t0\t0\n';
+      if (mode === 'hierarchy' && file === `/proc/${e.processIdentity.pid}/cgroup`) return `0::${e.controlGroup}\n`;
+      if (mode === 'overlap' && file === '/proc/self/cgroup') return f.groupText(e.controlGroup + '/child');
+    };
+    await assert.rejects(f.driver().inspect(e), /BOOT_CHANGED|PROCESS_CHANGED|GROUP_OVERLAP/);
+  }
+});
+
+test('native driver: stop needs an active lease owned by this process and selected generation', async t => {
+  const f = await fixture(t), driver = f.driver({ allowStop: true });
+  await assert.rejects(driver.stop(f.entries.worker.observed), /LEASE_REQUIRED/);
+  const manager = f.native(), lease = await manager.acquire(f.generations());
+  await assert.rejects(driver.stop(f.entries.worker.observed, { leaseId: lease.leaseId,
+    generations: { ...f.generations(), worker: crypto.randomUUID() } }), /LEASE_REQUIRED/);
+  assert.equal(f.calls.filter(c => c.args[1] === '--no-block').length, 0);
+  await manager.finish(lease, { verified: true });
+});
+
+test('native driver: accepted stop with remaining descendants quarantines the manager lease', async t => {
+  const f = await fixture(t); f.afterStop = s => { s.alive = false; s.residual = true; s.props.MainPID = '0'; s.props.ActiveState = 'deactivating'; };
+  const manager = f.native(), lease = await manager.acquire(f.generations());
+  await assert.rejects(manager.stop('worker', lease), /ACTION_UNCERTAIN/);
+  assert.deepEqual(await manager.finish(lease, { verified: true }), { quarantined: true, released: false });
+  assert.equal(f.calls.filter(c => c.args[1] === '--no-block').length, 1);
+});
+
+test('native driver: original matched unit with dead main PID and residual children can be cleaned, never reported empty', async t => {
+  const f = await fixture(t), s = f.state.get(f.entries.worker.unit); s.alive = false; s.residual = true; s.props.MainPID = '0';
+  const result = await f.driver().inspect(f.entries.worker.observed);
+  assert.equal(result.residual, true); assert.equal(result.processAlive, false); assert.equal(result.groupEmpty, false);
+  const manager = f.native(), lease = await manager.acquire(f.generations());
+  await manager.stop('worker', lease); await manager.finish(lease, { verified: true });
+});
+
+test('native driver: unknown or unreadable group membership and missing process files are not proof of empty groups', async t => {
+  for (const mode of ['mount', 'denied', 'missing-procs']) {
+    const f = await fixture(t), e = f.entries.worker.observed, groupDir = f.mount + e.controlGroup;
+    const s = f.state.get(e.unit); s.alive = false; s.props.MainPID = '0';
+    f.readHook = file => {
+      if (mode === 'mount' && file.endsWith('mountinfo')) return '';
+      if (file === groupDir + '/cgroup.procs') {
+        if (mode === 'denied') throw Object.assign(new Error('private-sensitive-output'), { code: 'EACCES' });
+        if (mode === 'missing-procs') return missing();
+      }
+    };
+    await assert.rejects(f.driver().inspect(e), e => /^WORKER_SYSTEMD_/.test(e.message) && !e.message.includes('private-sensitive'));
+  }
+});
+
+test('native driver: checks descendant groups instead of trusting an empty parent cgroup.procs', async t => {
+  const f = await fixture(t), e = f.entries.worker.observed, s = f.state.get(e.unit), dir = f.mount + e.controlGroup;
+  s.alive = false; s.props.MainPID = '0';
+  f.listHook = current => current === dir ? [{ name: 'nested', isDirectory: () => true, isSymbolicLink: () => false }] : undefined;
+  f.readHook = file => file === dir + '/nested/cgroup.procs' ? '710999\n' : undefined;
+  const result = await f.driver().inspect(e); assert.equal(result.residual, true); assert.equal(result.groupEmpty, false);
+});
+
+test('native driver: a removed group only verifies absence inside a readable identified hierarchy', async t => {
+  const f = await fixture(t), e = f.entries.worker.observed, s = f.state.get(e.unit), dir = f.mount + e.controlGroup;
+  s.alive = false; s.exists = false; Object.assign(s.props, { LoadState: 'not-found', ActiveState: 'inactive', InvocationID: '', MainPID: '0', ControlGroup: '' });
+  f.readHook = file => { if (file === dir + '/cgroup.procs') return missing(); };
+  f.listHook = current => { if (current === dir) return missing(); };
+  const result = await f.driver().inspect(e); assert.equal(result.unit, null); assert.equal(result.groupEmpty, true);
+  assert.equal(result.evidence, 'registered-identity-and-native-absence');
+});
+
+test('native driver: inactive cleared InvocationID requires old process gone and old group empty', async t => {
+  const f = await fixture(t), e = f.entries.worker.observed, s = f.state.get(e.unit);
+  s.alive = false; Object.assign(s.props, { ActiveState: 'inactive', InvocationID: '', MainPID: '0', ControlGroup: '' });
+  assert.equal((await f.driver().inspect(e)).unit, null);
+  s.residual = true;
+  await assert.rejects(f.driver().inspect(e), /GENERATION_CHANGED/);
+  assert.ok(f.calls.every(c => c.args[1] === 'show'));
+});
+
+test('native driver: changed snapshot and duplicate native properties do not permit a stop', async t => {
+  for (const mode of ['changed', 'duplicate', 'failed']) {
+    const f = await fixture(t), e = f.entries.worker.observed;
+    if (mode === 'changed') f.afterShow = s => { s.props.InvocationID = 'e'.repeat(32); };
+    if (mode === 'duplicate') { const command = f.command; f.command = async (...args) => { const r = await command(...args); return { ...r, stdout: r.stdout + 'Transient=yes\n' }; }; }
+    if (mode === 'failed') f.command = async () => { throw new Error('secret stderr'); };
+    await assert.rejects(f.driver().inspect(e), e => /^WORKER_SYSTEMD_/.test(e.message) && !e.message.includes('secret'));
+  }
+});
+
+test('native driver: a delayed inspection cannot enqueue stop after its own total deadline', async t => {
+  const f = await fixture(t), manager = f.native(), lease = await manager.acquire(f.generations());
+  const original = f.readText; let delayed = false;
+  const driver = f.driver({ allowStop: true, readText: async file => {
+    if (!delayed && file === '/proc/self/cgroup') { delayed = true; await new Promise(resolve => setTimeout(resolve, 1050)); }
+    return original(file);
+  } });
+  await assert.rejects(driver.stop(f.entries.worker.observed, { leaseId: lease.leaseId, generations: f.generations() }), /TIMEOUT/);
+  assert.equal(f.calls.filter(c => c.args[1] === '--no-block').length, 0);
+  await manager.finish(lease, { verified: true });
+});
+
+test('native driver: stop transport failure is uncertain, sanitized, and cannot release or repeat the manager lease', async t => {
+  const f = await fixture(t), command = f.command;
+  const driver = f.driver({ allowStop: true, command: async (...args) => {
+    if (args[1][1] === '--no-block') { f.calls.push({ args: args[1] }); throw new Error('secret-native-error'); }
+    return command(...args);
+  } });
+  const manager = createInstanceManager({ registry: f.registry, driver }), lease = await manager.acquire(f.generations());
+  assert.equal(manager.evidence, 'native-adapter-unaccepted');
+  await assert.rejects(manager.stop('worker', lease), /ACTION_UNCERTAIN/);
+  await assert.rejects(manager.stop('controller', lease), /ACTION_UNCERTAIN/);
+  assert.deepEqual(await manager.finish(lease, { verified: true }), { quarantined: true, released: false });
+  assert.equal(f.calls.filter(c => c.args[1] === '--no-block').length, 1);
+});
+
+test('native driver: staged guard policy verifies notify-only identity and bounded startup without changing default queries', async t => {
+  for (const hierarchy of ['systemd-v1', 'unified-v2']) {
+    const f = await fixture(t, hierarchy), expected = f.entries.guard.observed;
+    const props = f.state.get(expected.unit).props;
+    Object.assign(props, { Type: 'notify', NotifyAccess: 'main', TimeoutStartUSec: '30min 5s' });
+    assert.equal((await f.driver({ stagedGuardPolicy: true }).inspect(expected)).processAlive, true);
+    assert.ok(f.calls.every(c => ['Type', 'NotifyAccess', 'TimeoutStartUSec'].every(k => c.args.includes(k))));
+    f.calls.length = 0; await f.driver().inspect(expected);
+    assert.ok(f.calls.every(c => !c.args.includes('NotifyAccess')));
+    f.calls.length = 0; await f.driver({ stagedGuardPolicy: true }).inspect(f.entries.worker.observed);
+    assert.ok(f.calls.every(c => !c.args.includes('NotifyAccess')));
+  }
+});
+test('native driver: invalid staged guard type, notify access, startup bounds and missing properties fail before stop', async t => {
+  const f = await fixture(t), expected = f.entries.guard.observed, props = f.state.get(expected.unit).props;
+  const original = { ...props, Type: 'notify', NotifyAccess: 'main', TimeoutStartUSec: '1min 5s' };
+  for (const [key, value] of [['Type', 'simple'], ['NotifyAccess', 'all'], ['NotifyAccess', 'none'],
+    ['TimeoutStartUSec', 'infinity'], ['TimeoutStartUSec', '0'], ['TimeoutStartUSec', '30min 6s'],
+    ['TimeoutStartUSec', '18446744073709551615'], ['Type', undefined]]) {
+    Object.assign(props, original); if (value === undefined) delete props[key]; else props[key] = value;
+    await assert.rejects(f.driver({ stagedGuardPolicy: true, allowStop: true }).stop(expected), /(?:POLICY|UNIT)_UNVERIFIED/);
+  }
+  assert.equal(f.calls.some(c => c.args.includes('stop')), false);
+  assert.throws(() => f.driver({ stagedGuardPolicy: 'true' }), /OPTIONS_INVALID/);
+});
+test('native driver: staged notify fields changing between reads invalidate an otherwise matched generation', async t => {
+  const f = await fixture(t), expected = f.entries.guard.observed;
+  Object.assign(f.state.get(expected.unit).props, { Type: 'notify', NotifyAccess: 'main', TimeoutStartUSec: '1min 5s' });
+  f.afterShow = s => { s.props.NotifyAccess = s.props.NotifyAccess === 'main' ? 'all' : 'main'; };
+  await assert.rejects(f.driver({ stagedGuardPolicy: true }).inspect(expected), /SNAPSHOT_CHANGED/);
+  assert.equal(f.calls.some(c => c.args.includes('stop')), false);
+});
+
+async function activationFixture(t) {
+  const f = await fixture(t), sample = { wallMs: Date.now(), monotonicUs: '1000000000' };
+  const { createActivationAnchor } = require('../src/worker-activation.cjs');
+  const anchor = createActivationAnchor(f.context, sample), launchId = crypto.randomUUID();
+  const self = await processIdentity();
+  const owner = { version: 2, mode: 'staged-guard', launchId, context: f.registry.context, clockAnchor: anchor,
+    owner: { pid: self.pid, bootId: self.bootId, startTime: self.startTime } };
+  await fs.writeFile(path.join(f.directory, 'launch-owner.json'), JSON.stringify(owner), { mode: 0o600 });
+  await fs.writeFile(path.join(f.directory, 'launch-status.json'), JSON.stringify({ version: 2, mode: 'staged-guard',
+    launchId, phase: 'starting', generations: f.generations() }), { mode: 0o600 });
+  const left = Date.parse(f.context.deadline) - sample.wallMs;
+  for (const role of ROLES) Object.assign(f.state.get(f.entries[role].unit).props, {
+    Type: role === 'guard' ? 'notify' : 'exec', NotifyAccess: role === 'guard' ? 'main' : 'none', SubState: 'running',
+    InactiveExitTimestampMonotonic: sample.monotonicUs, ActiveEnterTimestampMonotonic: sample.monotonicUs,
+    RuntimeMaxUSec: role === 'guard' ? '1min' : left + 'ms', TimeoutStartUSec: (left + 5000) + 'ms' });
+  return { ...f, sample, owner, driver: f.driver({ stagedGuardPolicy: true, activationClock: () => sample }) };
+}
+test('native activation: bound manager timing verifies running roles and guard standby without unit actions', async t => {
+  const f = await activationFixture(t);
+  for (const role of ROLES) assert.equal((await f.driver.verifyActivation(f.entries[role].observed)).phaseVerified, true);
+  Object.assign(f.state.get(f.entries.guard.unit).props, { ActiveState: 'activating', SubState: 'start', ActiveEnterTimestampMonotonic: '0' });
+  assert.equal((await f.driver.verifyActivation(f.entries.guard.observed, { phase: 'standby' })).phase, 'standby');
+  assert.equal(f.calls.some(c => c.args.includes('stop')), false);
+});
+test('native activation: default path is inert; missing original anchor and changed owner never reanchor', async t => {
+  const f = await activationFixture(t);
+  await assert.rejects(f.native().acquire(f.generations()), /STARTUP_INCOMPLETE/);
+  const before = f.calls.length;
+  await assert.rejects(createSystemdInstanceDriver({ registry: f.registry }).verifyActivation(f.entries.worker.observed), /DISABLED/);
+  assert.equal(f.calls.length, before);
+  await f.driver.verifyActivation(f.entries.worker.observed);
+  await fs.writeFile(path.join(f.directory, 'launch-owner.json'), JSON.stringify({ ...f.owner, clockAnchor: undefined }));
+  await assert.rejects(f.driver.verifyActivation(f.entries.worker.observed), /SCOPE_CHANGED/);
+  const other = createSystemdInstanceDriver({ registry: f.registry, stagedGuardPolicy: true,
+    command: f.command, readText: f.readText, readdir: f.readdir, activationClock: () => f.sample });
+  await assert.rejects(other.verifyActivation(f.entries.worker.observed), /ANCHOR_INVALID/);
+});
+test('native activation: a late actual activation exceeds the original grant even with a finite runtime', async t => {
+  const f = await activationFixture(t); f.sample.wallMs += 20000; f.sample.monotonicUs = '1020000000';
+  f.state.get(f.entries.worker.unit).props.ActiveEnterTimestampMonotonic = f.sample.monotonicUs;
+  await assert.rejects(f.driver.verifyActivation(f.entries.worker.observed), /DEADLINE_MISMATCH/);
+  assert.equal(f.calls.some(c => c.args.includes('stop')), false);
+});
+test('native activation: changed activation timestamps and scope refuse rather than returning an earlier successful snapshot', async t => {
+  const f = await activationFixture(t); let activationQueries = 0;
+  const original = f.command;
+  const d = createSystemdInstanceDriver({ registry: f.registry, stagedGuardPolicy: true, readText: f.readText, readdir: f.readdir,
+    activationClock: () => f.sample, command: async (...args) => {
+      const result = await original(...args);
+      if (args[1].includes('ActiveEnterTimestampMonotonic') && ++activationQueries === 1)
+        f.state.get(f.entries.worker.unit).props.ActiveEnterTimestampMonotonic = '999999999';
+      return result;
+    } });
+  await assert.rejects(d.verifyActivation(f.entries.worker.observed), /SNAPSHOT_CHANGED/);
+});
+test('native activation: expired readiness checks do not disable ordinary native cleanup inspection', async t => {
+  const f = await activationFixture(t); f.sample.wallMs = Date.parse(f.context.deadline); f.sample.monotonicUs = '1060000000';
+  await assert.rejects(f.driver.verifyActivation(f.entries.worker.observed), /EXPIRED/);
+  assert.equal((await f.driver.inspect(f.entries.worker.observed)).processAlive, true);
+  assert.equal(f.calls.some(c => c.args.includes('stop')), false);
+});
+
+test('native activation: a replaced or absent original owner cannot authorize a new activation check', async t => {
+  const f = await activationFixture(t);
+  await fs.writeFile(path.join(f.directory, 'launch-owner.json'), JSON.stringify({ ...f.owner,
+    owner: { ...f.owner.owner, startTime: '0' } }));
+  await assert.rejects(f.driver.verifyActivation(f.entries.worker.observed), /SCOPE_CHANGED/);
+  assert.equal(f.calls.length, 0);
+});
+
+test('native activation: wrong clock boot and mismatched launch generation refuse before manager queries', async t => {
+  const f = await activationFixture(t);
+  await fs.writeFile(path.join(f.directory, 'launch-owner.json'), JSON.stringify({ ...f.owner,
+    clockAnchor: { ...f.owner.clockAnchor, bootId: crypto.randomUUID() } }));
+  await assert.rejects(f.driver.verifyActivation(f.entries.worker.observed), /ANCHOR_INVALID/);
+  assert.equal(f.calls.length, 0);
+  await fs.writeFile(path.join(f.directory, 'launch-owner.json'), JSON.stringify(f.owner));
+  await fs.writeFile(path.join(f.directory, 'launch-status.json'), JSON.stringify({ version: 2, mode: 'staged-guard',
+    launchId: f.owner.launchId, phase: 'starting', generations: { ...f.generations(), worker: crypto.randomUUID() } }));
+  await assert.rejects(f.driver.verifyActivation(f.entries.worker.observed), /SCOPE_CHANGED/);
+  assert.equal(f.calls.length, 0);
+});
+test('native activation: actual owner exit during timing queries invalidates the response without stopping units', async t => {
+  const { fork } = require('node:child_process');
+  const f = await activationFixture(t), child = fork(path.join(__dirname, 'fixtures/worker-launch-role.cjs'), [],
+    { stdio: ['ignore', 'ignore', 'ignore', 'ipc'] });
+  const exited = new Promise(resolve => child.once('exit', resolve));
+  t.after(async () => { if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL'); await exited; });
+  await new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error('OWNER_FIXTURE_TIMEOUT')), 3000);
+    child.once('message', () => { clearTimeout(timer); resolve(); });
+  });
+  const identity = await processIdentity(child.pid);
+  await fs.writeFile(path.join(f.directory, 'launch-owner.json'), JSON.stringify({ ...f.owner,
+    owner: { pid: identity.pid, bootId: identity.bootId, startTime: identity.startTime } }));
+  let killed = false;
+  const d = createSystemdInstanceDriver({ registry: f.registry, stagedGuardPolicy: true, readText: f.readText,
+    readdir: f.readdir, activationClock: () => f.sample, command: async (...args) => {
+      const result = await f.command(...args);
+      if (!killed && args[1].includes('ActiveEnterTimestampMonotonic')) { killed = true; child.kill('SIGKILL'); await exited; }
+      return result;
+    } });
+  await assert.rejects(d.verifyActivation(f.entries.worker.observed), /(?:SCOPE_CHANGED|UNVERIFIED)/);
+  assert.equal(killed, true); assert.equal(f.calls.some(c => c.args.includes('stop')), false);
+});

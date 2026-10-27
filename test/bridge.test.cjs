@@ -99,6 +99,11 @@ test('bridge with tunnel: status shows host only; emergency stop kills commands 
   // Start a long command through MCP, then emergency stop.
   const url = (await setup.showUrl(b.instance.port, e.configPath))[0].url;
   const r = await init(url); const sid = r.headers.get('mcp-session-id');
+  const connection = await fetch(url, { method: 'POST', headers: { ...H, 'Mcp-Session-Id': sid }, body: JSON.stringify({
+    jsonrpc: '2.0', id: 50, method: 'tools/call', params: { name: 'connection_info', arguments: {} } }) });
+  const window = (await connection.json()).result.structuredContent.accessWindow;
+  assert.equal(window.expiresAt, b.status.publicUntil);
+  assert.equal(window.deadlineKnown, true); assert.equal(window.endingSoon, false);
   const call = await fetch(url, { method: 'POST', headers: { ...H, 'Mcp-Session-Id': sid }, body: JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'run_command', arguments: { command: 'sleep 60', timeoutSeconds: 120 } } }) });
   const jobId = JSON.parse((await call.json()).result.content[0].text).jobId;
   const job = b.instance.jobs.jobs.get(jobId);

@@ -53,9 +53,25 @@ async function checkQa(id, configPath) {
       let job = await call('run_command', { command, timeoutSeconds: 10, waitMs: 2000 });
       const deadline = Date.now() + 15000;
       while (!job.completed && Date.now() < deadline) job = await call('get_command_output', { jobId: job.jobId, waitMs: 1000 });
-      assert.equal(job.completed, true); return job;
+      assert.equal(job.completed, true);
+      assert.equal(job.sandboxed, true); assert.equal(job.executionMode, 'sandbox');
+      return job;
     };
     const info = await call('connection_info');
+    const checkContext = async () => {
+      const connection = await call('connection_info'), current = await call('workspace_info');
+      assert.equal(connection.runtimeInstanceId, info.runtimeInstanceId);
+      assert.equal(connection.buildInfo.sourceId, info.buildInfo.sourceId);
+      for (const context of [connection, current]) {
+        assert.equal(context.commandsEnabled, true); assert.equal(context.hostShellAllowed, false);
+        assert.equal(context.commandMode, 'sandbox');
+      }
+      assert.equal(current.id, 'qa-check'); assert.equal(current.root, root);
+      assert.equal(current.write, true); assert.equal(current.shell, false); assert.equal(current.desktop, false);
+      assert.equal(current.commandSandbox.available, true); assert.equal(current.commandSandbox.active, true);
+      return current;
+    };
+    await checkContext(); // Refuse an unexpected identity or execution mode before the first write.
     const original = '\ufefffirst\r\ninside\ufeffmarker\r\n';
     const file = await call('write_file', { path: 'bom.txt', content: original, expectedVersion: 'new' });
     assert.equal((await call('read_file', { path: 'bom.txt' })).content, original);
@@ -77,6 +93,7 @@ async function checkQa(id, configPath) {
     const failed = await run(check); assert.equal(failed.exitCode, 1);
     assert.match(failed.stderrTail, /FAILED \(failures=1\)/);
     await disconnect(); await connect('ChatGPT-workflow-resume');
+    await checkContext();
     assert.ok((await call('list_commands')).jobs.some(j => j.jobId === failed.jobId));
     const archived = await call('get_command_output', { jobId: failed.jobId, tailChars: 0, logOffset: 0 });
     assert.equal(archived.archiveState, 'complete'); assert.match(archived.archivedLog.content, /AssertionError/);
@@ -109,6 +126,7 @@ async function checkQa(id, configPath) {
     assert.equal(pending.sourceRuntimeInstanceId, info.runtimeInstanceId);
     const pendingId = pending.jobId;
     await disconnect(); await connect('ChatGPT-running-job-resume');
+    await checkContext();
     assert.ok((await call('list_commands')).jobs.some(job => job.jobId === pendingId));
     const pollDeadline = Date.now() + 15000;
     while (!pending.completed && Date.now() < pollDeadline) {
@@ -116,6 +134,7 @@ async function checkQa(id, configPath) {
       assert.equal(pending.jobId, pendingId);
     }
     assert.equal(pending.completed, true); assert.equal(pending.exitCode, 0);
+    assert.equal(pending.sandboxed, true); assert.equal(pending.executionMode, 'sandbox');
     assert.equal(pending.success, true); assert.equal(pending.historyRecovered, false);
     assert.equal(pending.sourceRuntimeInstanceId, info.runtimeInstanceId);
     let logOffset = 0, joined = '', pageCount = 0, page;
@@ -135,8 +154,10 @@ async function checkQa(id, configPath) {
     assert.equal((await call('read_file', { path: 'probe-count.txt' })).content, 'x');
     assert.ok(!(await fs.readdir(root)).includes('__pycache__'));
     return { passed: true, transport: 'isolated-loopback', client: 'official-mcp-sdk', workspaceId: id, agentExperienceVersion: info.agentExperienceVersion,
+      runtimeInstanceId: info.runtimeInstanceId, sourceId: info.buildInfo.sourceId,
+      executionMode: 'sandbox', processRestartTested: false, publicMcpTested: false,
       toolCallCount: toolCalls.length, toolSequence: toolCalls,
-      verified: ['file-bom-search-patch', 'stale-version-rejection', 'code-fail-fix-pass', 'literal-git', 'private-tmp', 'private-result-archive', 'session-resume', 'code-git-diff', 'project-plan', 'running-job-session-resume', 'utf8-multipage-archive', 'no-command-replay', 'no-python-cache'], publicWorkspaceEnabled: false };
+      verified: ['identity-permission-baseline', 'sandbox-execution', 'file-bom-search-patch', 'stale-version-rejection', 'code-fail-fix-pass', 'literal-git', 'private-tmp', 'private-result-archive', 'session-resume', 'code-git-diff', 'project-plan', 'running-job-session-resume', 'utf8-multipage-archive', 'no-command-replay', 'no-python-cache'], publicWorkspaceEnabled: false };
   } finally {
     if (transport) await transport.terminateSession().catch(() => {});
     if (client) await client.close().catch(() => {});

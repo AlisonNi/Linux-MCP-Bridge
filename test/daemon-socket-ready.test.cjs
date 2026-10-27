@@ -1,0 +1,100 @@
+'use strict';
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs/promises');
+const path = require('node:path');
+const os = require('node:os');
+const crypto = require('node:crypto');
+const net = require('node:net');
+const { execFile } = require('node:child_process');
+const { promisify } = require('node:util');
+const { prepareSocket } = require('../scripts/daemon-socket-ready.cjs');
+const { UNIT } = require('../scripts/daemon-owner-check.cjs');
+async function fixture(t, listen = true) {
+  const dir = await fs.mkdtemp(path.join(os.homedir(), '.local/state/localbridge-linux/socket-ready-'));
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'lb-socket-work-'));
+  await fs.chmod(dir, 0o700);
+  const daemon = path.join(dir, 'tailscaled'), socketPath = path.join(dir, 'tailscaled.sock'), workspaceConfig = path.join(dir, 'workspaces.json');
+  await fs.writeFile(daemon, '#!/bin/sh\nexit 1\n', { mode: 0o700 });
+  const current = { pid: 6666, uid: process.getuid(), bootId: crypto.randomUUID(), startTicks: '1234', executable: daemon,
+    argv: [daemon, '--tun=userspace-networking', '--statedir=' + dir, '--state=' + path.join(dir, 'tailscaled.state'),
+      '--socket=' + socketPath, '--port=0', '--no-logs-no-support', '--syspolicy-file='] };
+  await fs.writeFile(path.join(dir, 'daemon-owner.json'), JSON.stringify({ pid: 5555, bootId: current.bootId, startTicks: '111', executable: daemon }), { mode: 0o600 });
+  await fs.writeFile(workspaceConfig, JSON.stringify({ version: 2, workspaces: [{ id: crypto.randomUUID(), name: 'PRIVATE_FIXTURE', root,
+    token: 'e'.repeat(64), enabled: false, write: false, commands: false, shell: false, desktop: false }] }), { mode: 0o600 });
+  const server = net.createServer();
+  if (listen) { await new Promise(resolve => server.listen(socketPath, resolve)); await fs.chmod(socketPath, 0o666); }
+  t.after(async () => { if (server.listening) await new Promise(resolve => server.close(resolve)); await fs.rm(dir, { recursive: true, force: true }); await fs.rm(root, { recursive: true }); });
+  const f = { dir, root, daemon, socketPath, server, current,
+    unit: { ActiveState: 'activating', SubState: 'start-post', MainPID: '6666', InvocationID: 'a'.repeat(32), ControlGroup: '/fixture/' + UNIT } };
+  f.options = { pid: 6666, socketPath, daemon, workspaceConfig, timeoutMs: 100, pollMs: 5,
+    inspectProcess: async () => f.current, unitQuery: async () => ({ ...f.unit }), inGroup: async () => true, socketOwner: async () => true };
+  return f;
+}
+
+test('startup helper only restricts the verified managed socket, preserves owner/config and is idempotent', async t => {
+  const f = await fixture(t), before = await fs.readFile(path.join(f.dir, 'daemon-owner.json'));
+  const report = await prepareSocket(f.options);
+  assert.equal(report.code, 'SOCKET_PRIVATE_READY'); assert.equal(report.ready, true); assert.equal(report.changesApplied, true);
+  assert.equal((await fs.stat(f.socketPath)).mode & 0o777, 0o600);
+  assert.deepEqual(await fs.readFile(path.join(f.dir, 'daemon-owner.json')), before);
+  assert.equal((await prepareSocket(f.options)).changesApplied, false);
+  assert.doesNotMatch(JSON.stringify(report), /PRIVATE_FIXTURE|tailscaled|eeeeeeee/);
+});
+
+test('startup helper waits for a late Unix socket and refuses a missing socket within its budget', async t => {
+  const f = await fixture(t, false);
+  assert.equal((await prepareSocket({ ...f.options, timeoutMs: 20 })).code, 'SOCKET_NOT_READY');
+  const pending = prepareSocket({ ...f.options, timeoutMs: 500 });
+  await new Promise(resolve => setTimeout(resolve, 15));
+  await new Promise(resolve => f.server.listen(f.socketPath, resolve));
+  assert.equal((await pending).ready, true);
+});
+
+test('startup helper refuses unmanaged, wrong instance, process arguments, cgroup and foreign socket without chmod', async t => {
+  const f = await fixture(t), unit = { ...f.unit }, current = { ...f.current };
+  for (const change of [{ ActiveState: 'inactive' }, { SubState: 'dead' }, { MainPID: '1' }, { InvocationID: '' }, { ControlGroup: '/other.service' }]) {
+    f.unit = { ...unit, ...change };
+    assert.equal((await prepareSocket(f.options)).code, 'SOCKET_MANAGED_PROCESS_UNVERIFIED');
+  }
+  f.unit = unit; f.current = { ...current, argv: [...current.argv, '--accept-dns'] };
+  assert.equal((await prepareSocket(f.options)).code, 'SOCKET_MANAGED_PROCESS_UNVERIFIED'); f.current = current;
+  f.options.inGroup = async () => false;
+  assert.equal((await prepareSocket(f.options)).code, 'SOCKET_MANAGED_PROCESS_UNVERIFIED'); f.options.inGroup = async () => true;
+  f.options.socketOwner = async () => false;
+  assert.equal((await prepareSocket(f.options)).code, 'SOCKET_HOLDER_UNVERIFIED');
+  assert.equal((await fs.stat(f.socketPath)).mode & 0o777, 0o666);
+});
+
+test('startup helper refuses unsafe directories, shared scopes and substituted socket paths without repairing them', async t => {
+  const f = await fixture(t, false);
+  await fs.chmod(f.dir, 0o755);
+  assert.equal((await prepareSocket(f.options)).code, 'SOCKET_PRIVATE_SCOPE_INVALID'); await fs.chmod(f.dir, 0o700);
+  const config = JSON.parse(await fs.readFile(f.options.workspaceConfig));
+  const shared = path.join(f.dir, 'shared'); await fs.mkdir(shared); config.workspaces[0].root = shared;
+  await fs.writeFile(f.options.workspaceConfig, JSON.stringify(config));
+  assert.equal((await prepareSocket(f.options)).code, 'SOCKET_PRIVATE_SCOPE_INVALID');
+  config.workspaces[0].root = f.root; await fs.writeFile(f.options.workspaceConfig, JSON.stringify(config));
+  const target = path.join(f.dir, 'unknown'); await fs.writeFile(target, 'PRIVATE_TARGET', { mode: 0o644 }); await fs.chmod(target, 0o644);
+  await fs.symlink(target, f.socketPath);
+  assert.equal((await prepareSocket(f.options)).code, 'SOCKET_HOLDER_UNVERIFIED');
+  assert.equal((await fs.stat(target)).mode & 0o777, 0o644);
+  assert.equal(await fs.readFile(target, 'utf8'), 'PRIVATE_TARGET');
+});
+
+test('startup helper reports failure if the service instance changes during the readiness check', async t => {
+  const f = await fixture(t); let count = 0;
+  f.options.unitQuery = async () => ({ ...f.unit, ...(count++ > 1 ? { InvocationID: 'b'.repeat(32) } : {}) });
+  const report = await prepareSocket(f.options);
+  assert.equal(report.code, 'SOCKET_MANAGED_PROCESS_UNVERIFIED'); assert.equal(report.ready, false);
+  assert.equal((await fs.stat(f.socketPath)).mode & 0o777, 0o666);
+});
+
+test('startup helper help and invalid input have no service effects and do not echo supplied secrets', async () => {
+  const exec = promisify(execFile), script = path.resolve(__dirname, '../scripts/daemon-socket-ready.cjs');
+  assert.match((await exec(process.execPath, [script, '--help'])).stdout, /ExecStartPost/);
+  await assert.rejects(exec(process.execPath, [script, '--socket', 'PRIVATE_TOKEN']), e => {
+    assert.equal(e.code, 2); assert.doesNotMatch(e.stdout + e.stderr, /PRIVATE_TOKEN/); return true;
+  });
+  assert.equal((await prepareSocket({ pid: 1, socketPath: '/PRIVATE', daemon: '/PRIVATE', timeoutMs: 10001 })).code, 'SOCKET_OPTIONS_INVALID');
+});

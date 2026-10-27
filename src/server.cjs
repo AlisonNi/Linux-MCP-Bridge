@@ -23,11 +23,13 @@ const { commandPolicy } = require('./command-policy.cjs');
 const { outputSchema, describeInputs } = require('./tool-schemas.cjs');
 const { installToolCalls } = require('./tool-calls.cjs');
 const { buildInfo } = require('./build-info.cjs');
+const { accessWindow, ACCESS_WINDOW_TOOLS } = require('./access-window.cjs');
 const VERSION = '0.5.2-dev';
 
-function makeServer(workspace, active, audit, jobs, owner, desktop, runtimeInstanceId) {
+function makeServer(workspace, active, audit, jobs, owner, desktop, runtimeInstanceId, getAccessWindow) {
+  const backend = jobs.description ? jobs.description() : null;
   const server = new McpServer({ name: 'localbridge-linux', version: VERSION }, {
-    instructions: agent.instructions(workspace)
+    instructions: agent.instructions(workspace, { workerPrototype: !!backend })
   });
   const tools = new Map();
   function tool(name, description, inputSchema, action, permission = 'read') {
@@ -37,21 +39,25 @@ function makeServer(workspace, active, audit, jobs, owner, desktop, runtimeInsta
     const output = outputSchema(name);
     const invoke = async (args, { requestId } = {}) => {
       const started = Date.now();
-      let began = false, actionCompleted = false;
+      let began = false, actionCompleted = false, release;
       try {
         await audit.record({ event: 'tool.requested', workspaceId: workspace.id, tool: name, requestId });
         began = true;
+        if (backend) release = jobs.beginOperation();
         const w = await active();
         if (!w || !w.enabled || (permission === 'write' && !w.write) || (permission === 'shell' && !commandPolicy(w).enabled) ||
             (permission === 'desktop' && !w.desktop)) throw new Error('PERMISSION_DENIED');
-        if (permission === 'shell' || name === 'connection_info') await jobs.prepare(w);
+        // Worker actions validate identity themselves; connection_info still needs a fresh handshake.
+        if ((!backend && permission === 'shell') || name === 'connection_info') await jobs.prepare(w);
         const result = await action(args, w);
         actionCompleted = true;
         const jobId = typeof result?.jobId === 'string' && /^[a-zA-Z0-9_-]{1,80}$/.test(result.jobId) ? result.jobId : null;
         await audit.record({ event: 'tool.ok', workspaceId: workspace.id, tool: name, requestId, jobId, ms: Date.now() - started });
         if (result && result.__image) return { content: [{ type: 'image', data: result.__image.data, mimeType: result.__image.mimeType },
           { type: 'text', text: JSON.stringify(result.metadata || {}) }] };
-        return { content: [{ type: 'text', text: JSON.stringify(result) }], structuredContent: result };
+        // Decorate only the live response, never persist a stale deadline in job archives.
+        const visible = ACCESS_WINDOW_TOOLS.includes(name) ? { ...result, accessWindow: getAccessWindow(w) } : result;
+        return { content: [{ type: 'text', text: JSON.stringify(visible) }], structuredContent: visible };
       } catch (e) {
         if (!began) return agent.errorResult('AUDIT_UNAVAILABLE: request not executed', { actionMayHaveCompleted: false });
         const uncertain = !annotations.readOnlyHint && !['PERMISSION_DENIED', 'STALE_FILE', 'STALE_CONFIG', 'JOB_NOT_FOUND', 'JOB_ARCHIVE_', 'JOB_INTERRUPTED', 'BUSY', 'INVALID_', 'DESKTOP_NOT_ACQUIRED',
@@ -61,14 +67,16 @@ function makeServer(workspace, active, audit, jobs, owner, desktop, runtimeInsta
         try { await audit.record({ event: 'tool.error', workspaceId: workspace.id, tool: name, requestId, outcome: uncertain ? 'inspect_state' : 'rejected' }); }
         catch { return agent.errorResult('AUDIT_UNAVAILABLE: inspect state before retrying', { actionMayHaveCompleted: !annotations.readOnlyHint }); }
         if (actionCompleted) return agent.errorResult('AUDIT_UNAVAILABLE: inspect state before retrying', { actionMayHaveCompleted: !annotations.readOnlyHint });
-        return agent.errorResult(e.message || 'TOOL_ERROR', { readOnly: annotations.readOnlyHint, details: e.details });
-      }
+        return backend ? jobs.errorResult(e, annotations.readOnlyHint)
+          : agent.errorResult(e.message || 'TOOL_ERROR', { readOnly: annotations.readOnlyHint, details: e.details });
+      } finally { release?.(); }
     };
     const registered = server.registerTool(name, { description, inputSchema: input, outputSchema: output, annotations }, invoke);
     tools.set(name, { description, input, output, annotations, invoke, registered });
   }
-  tool('connection_info', 'Read first: runtime identity, limits, errorContract and command recovery. Distinguish tool errors from executed commands with nonzero exit codes.', {}, (_a, w) => ({ version: VERSION, transport: 'streamable-http', sessionIdleSeconds: 1800,
-    runtimeInstanceId, agentExperienceVersion: 9, buildInfo, commandPersistence: 'memory', jobOwnership: 'workspace', interactiveShell: false,
+  tool('connection_info', 'Read first: runtime identity, accessWindow close-time budget, limits, errorContract and command recovery. Save progress when endingSoon. Distinguish tool errors from executed commands with nonzero exit codes.', {}, (_a, w) => ({ version: VERSION, transport: 'streamable-http', sessionIdleSeconds: 1800,
+    runtimeInstanceId, agentExperienceVersion: 9, buildInfo, commandPersistence: backend ? 'worker-prototype' : 'memory',
+    ...(backend ? { commandBackend: backend } : {}), jobOwnership: 'workspace', interactiveShell: false,
     errorContract: { toolFailure: 'isError=true with structuredContent.error; also serialized in content[1]',
       domainCode: 'error.code', category: 'error.category', recovery: 'error.recovery',
       commandFailure: 'A command can return normally with completed=true and success=false; inspect exitCode/reason/logs.',
@@ -140,7 +148,7 @@ function makeServer(workspace, active, audit, jobs, owner, desktop, runtimeInsta
   }, (a, w) => { const dir = skills.defaultGlobalSkillsDir(); return skills.readSkillFile(dir, w.root, a.name, a.file || 'SKILL.md'); });
   // Command tools are advertised when commands are enabled; later revocation is enforced per call and by the watchdog.
   if (commandPolicy(workspace).enabled) {
-  tool('run_command', 'Start one non-interactive Bash job; optionally wait up to waitMs for completion in this call. Requires commands=true. Local shell=false enforces bubblewrap; shell=true runs on the host as the service user. Remote arguments cannot switch modes. Check completed/success; a nonzero exitCode is an executed command failure, not a parameter error. Poll the same jobId if running, never re-submit to wait. Jobs survive MCP sessions, not service restart.', {
+  tool('run_command', 'Start one non-interactive Bash job; optionally wait up to waitMs for completion in this call. Requires commands=true. Local shell=false enforces bubblewrap; shell=true runs on the host as the service user. Remote arguments cannot switch modes. Check completed/success; a nonzero exitCode is an executed command failure, not a parameter error. Poll the same jobId if running, never re-submit to wait. ' + (backend ? 'Experimental local worker: only explicit local maintenance handoff preserves jobs across controller changes, within the original deadline; stop/panic/expiry/revocation still terminate them.' : 'Jobs survive MCP sessions, not service restart.'), {
     command: z.string().min(1).max(LIMITS.maxCommandChars), cwd: z.string().default('.'), allowUnsandboxed: z.boolean().default(false).describe('Deprecated compatibility field; cannot override locally configured sandbox/host mode.'),
     timeoutSeconds: z.number().int().min(1).max(LIMITS.maxTimeoutSeconds).default(LIMITS.defaultTimeoutSeconds),
     waitMs: z.number().int().min(0).max(10000).default(0)
@@ -154,7 +162,7 @@ function makeServer(workspace, active, audit, jobs, owner, desktop, runtimeInsta
     jobId: z.string().min(1).max(80)
   }, (a, w) => jobs.cancel(w.id, a.jobId, w.root), 'shell');
   tool('list_commands', 'List command jobs of this workspace (running first, then recently finished) with jobId, status, exitCode, reason and elapsed time; no output text. Use it to recover jobIds after a reconnect or session reset.', {},
-    (_a, w) => { const list = jobs.list(w.id, w.root); return { count: list.length, jobs: list, incompleteArchivedJobIds: jobs.incomplete(w) }; }, 'shell');
+    (_a, w) => { if (backend) return jobs.listResult(w); const list = jobs.list(w.id, w.root); return { count: list.length, jobs: list, incompleteArchivedJobIds: jobs.incomplete(w) }; }, 'shell');
   }
   // Desktop tools (AT-SPI elements of GTK apps + X11 screen input). Same advertise-at-start / enforce-per-call rule as shell.
   if (workspace.desktop) {
@@ -214,9 +222,30 @@ function makeServer(workspace, active, audit, jobs, owner, desktop, runtimeInsta
   installToolCalls(server, tools, { audit, workspaceId: workspace.id, runtimeInstanceId });
   return server;
 }
-function createApp({ configPath, audit, maxSessions = 24, publicGuard = null, desktopHelper = null, desktopLeaseMs,
-  archiveDirectory = null, archiveOptions } = {}) {
+function createApp({ configPath, audit, maxSessions = 24, publicGuard = null, codingGuard = null, desktopHelper = null, desktopLeaseMs,
+  getServiceDeadline = () => null,
+  archiveDirectory = null, archiveOptions, commandBackend = null } = {}) {
   if (!audit) throw new Error('AUDIT_REQUIRED');
+  if (commandBackend && (!require('./worker-mcp.cjs').isPrototypeBackend(commandBackend) || archiveDirectory || publicGuard || codingGuard ||
+      configPath !== commandBackend.configPath)) throw new Error('WORKER_BACKEND_OPT_IN_INVALID');
+  if (typeof getServiceDeadline !== 'function') throw new Error('ACCESS_WINDOW_INVALID');
+  // An opt-in, pinned sandbox window. Never relax the existing public read-only guard.
+  // Copy primitives so changing the caller's descriptor cannot move its boundary.
+  let codingAllowed = () => true, codingOpen = () => true, codingDeadline = null;
+  if (codingGuard !== null) {
+    const { id, root, token, deadline, signal } = codingGuard;
+    if (!/^[a-zA-Z0-9_-]{1,80}$/.test(id || '') || !path.isAbsolute(root || '') ||
+        !/^[a-f0-9]{64}$/.test(token || '') || !Number.isSafeInteger(deadline) ||
+        deadline <= Date.now() || deadline - Date.now() > 1800000 || !(signal instanceof AbortSignal))
+      throw new Error('CODING_GUARD_INVALID');
+    codingDeadline = deadline;
+    codingOpen = () => !signal.aborted && Date.now() < deadline;
+    codingAllowed = w => codingOpen() && w && w.enabled && w.id === id && w.root === root && w.token === token &&
+      w.write === true && w.commands === true && w.shell === false && w.desktop === false && !w.publicReadOnly;
+  }
+  const publicDeadline = publicGuard?.deadline ?? null;
+  const getAccessWindow = w => accessWindow([getServiceDeadline(), codingDeadline, publicDeadline,
+    w.publicReadOnly ? Date.parse(w.expiresAt) : null].filter(value => value !== null));
   const app = express();
   app.disable('x-powered-by');
   app.use((req, res, next) => req.headers.origin ? res.status(403).json({ error: 'BROWSER_ORIGIN_DENIED' }) : next());
@@ -225,19 +254,22 @@ function createApp({ configPath, audit, maxSessions = 24, publicGuard = null, de
   const runtimeInstanceId = crypto.randomUUID();
   let initializing = 0;
   const archive = archiveDirectory ? new JobArchive(archiveDirectory, archiveOptions) : null;
-  const jobs = new Jobs((event, job) => {
+  const jobs = commandBackend || new Jobs((event, job) => {
     const outcome = event === 'command.finished' ? (job.reason || (job.signal ? 'signal_' + job.signal : 'exit_' + job.exitCode)) : null;
     audit.record({ event, workspaceId: job.workspaceId, tool: 'run_command', jobId: job.id, outcome, ms: job.endedAt ? job.endedAt - job.startedAt : null }).catch(() => {});
-  }, { archive, runtimeInstanceId, snapshotValidator: s => outputSchema('get_command_output').safeParse(s).success });
-  jobs.ready = archive ? loadConfig(configPath).then(list => archive.initialize(list.map(w => w.root))).catch(e => {
+  }, { archive, runtimeInstanceId, snapshotValidator: s => outputSchema('get_command_output').safeParse(s).success,
+    beforeSpawn: () => { if (!codingOpen()) throw new Error('PERMISSION_DENIED: coding window closed'); } });
+  if (!commandBackend) jobs.ready = archive ? loadConfig(configPath).then(list => archive.initialize(list.map(w => w.root))).catch(e => {
     archive.available = false;
     archive.unavailableCode = /^JOB_ARCHIVE_[A-Z_]+$/.test(e.message) ? e.message : 'JOB_ARCHIVE_UNAVAILABLE';
   }) : Promise.resolve();
   const desktop = new DesktopManager({ helper: desktopHelper || new DesktopHelper(), audit, leaseMs: desktopLeaseMs });
-  const stillAllowed = w => w.enabled && (!w.publicReadOnly || Date.parse(w.expiresAt) > Date.now()) && (!publicGuard || Date.now() < publicGuard.deadline);
+  const stillAllowed = w => w.enabled && codingAllowed(w) && (!w.publicReadOnly || Date.parse(w.expiresAt) > Date.now()) && (!publicGuard || Date.now() < publicGuard.deadline);
   // Revocation must stop running commands and end desktop control, not only refuse new calls.
-  let watching = false;
+  let watching = false, closing = false;
   const watchdog = setInterval(async () => {
+    // The opt-in worker independently enforces its pinned config/deadline, even with no controller.
+    if (commandBackend) return;
     if (watching || (!jobs.hasRunning() && !desktop.lease)) return;
     watching = true;
     try {
@@ -245,7 +277,7 @@ function createApp({ configPath, audit, maxSessions = 24, publicGuard = null, de
       try { list = await loadConfig(configPath); } catch { list = null; }
       for (const job of jobs.running()) {
         const w = list && list.find(x => x.id === job.workspaceId);
-        const allowed = w && w.enabled && commandPolicy(w).enabled && w.root === job.workspaceRoot &&
+        const allowed = w && w.enabled && codingAllowed(w) && commandPolicy(w).enabled && w.root === job.workspaceRoot &&
           commandPolicy(w).mode === job.executionMode && (!w.publicReadOnly || Date.parse(w.expiresAt) > Date.now()) &&
           (!publicGuard || Date.now() < publicGuard.deadline);
         if (!allowed) jobs.kill(job, 'revoked');
@@ -255,7 +287,12 @@ function createApp({ configPath, audit, maxSessions = 24, publicGuard = null, de
   }, 3000);
   watchdog.unref?.();
   const currentWorkspace = async token => {
-    const w = matchWorkspace(await loadConfig(configPath), token);
+    if (closing) return null;
+    const list = await loadConfig(configPath);
+    if (codingGuard && list.length !== 1) return null;
+    const w = matchWorkspace(list, token);
+    if (commandBackend && !(await commandBackend.allows(w, list))) return null;
+    if (!codingAllowed(w)) return null;
     // A later root edit must not expose the new private archive through file tools or shell.
     if (w && archive?.overlaps(w.root)) return null;
     // A public process must never silently become a private/write-enabled process after a config edit.
@@ -276,7 +313,7 @@ function createApp({ configPath, audit, maxSessions = 24, publicGuard = null, de
     await session.server.close().catch(() => {});
   }
   const pruner = setInterval(() => {
-    jobs.prune();
+    if (!commandBackend) jobs.prune();
     if (archive?.available) { try { archive.cleanup(); } catch { archive.available = false; } }
     for (const [id, session] of sessions) if (!session.inFlight && Date.now() - session.lastActive > 30 * 60 * 1000) void closeSession(id);
   }, 60000);
@@ -313,7 +350,7 @@ function createApp({ configPath, audit, maxSessions = 24, publicGuard = null, de
       const server = makeServer(w, async () => {
         const latest = await currentWorkspace(w.token);
         return latest?.id === w.id && latest.root === w.root ? latest : null;
-      }, audit, jobs, owner, desktop, runtimeInstanceId);
+      }, audit, jobs, owner, desktop, runtimeInstanceId, getAccessWindow);
       const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: () => crypto.randomUUID(), enableJsonResponse: true,
         onsessioninitialized: id => sessions.set(id, { server, transport, owner, workspaceId: w.id, token: w.token, lastActive: Date.now(), inFlight: 0 }) });
       transport.onclose = () => { void desktop.release(owner, 'session_closed'); for (const [id, session] of sessions) if (session.transport === transport) sessions.delete(id); };
@@ -326,10 +363,24 @@ function createApp({ configPath, audit, maxSessions = 24, publicGuard = null, de
     }
   });
   app.use((err, _req, res, _next) => { if (!res.headersSent) res.status(400).json({ error: 'INVALID_REQUEST' }); });
-  return { app, sessions, jobs, desktop, close: async () => { clearInterval(pruner); clearInterval(watchdog); await Promise.all([...sessions.keys()].map(closeSession)); jobs.killAll(); await desktop.stop(); await jobs.waitIdle(); await jobs.ready; if (!jobs.hasRunning()) archive?.close(); } };
+  const close = async mode => {
+    closing = true;
+    let handedOff;
+    if (mode === 'handoff') handedOff = await commandBackend.handoff();
+    clearInterval(pruner); clearInterval(watchdog);
+    const closeClients = async () => { await Promise.all([...sessions.keys()].map(closeSession)); await desktop.stop(); };
+    if (commandBackend) {
+      const [result] = await Promise.all([handedOff || commandBackend.stop(mode === 'panic' ? 'panic' : 'stop'), closeClients()]);
+      return result;
+    }
+    await Promise.all([...sessions.keys()].map(closeSession)); jobs.killAll(); await desktop.stop();
+    await jobs.waitIdle(); await jobs.ready; if (!jobs.hasRunning()) archive?.close();
+  };
+  return { app, sessions, jobs, desktop, close: () => close('stop'),
+    ...(commandBackend ? { handoffForMaintenance: () => close('handoff'), panicPrototype: () => close('panic') } : {}) };
 }
 async function start({ configPath = process.env.LOCALBRIDGE_CONFIG_PATH, auditPath = process.env.LOCALBRIDGE_AUDIT_PATH || defaultAuditPath(),
-  port = Number(process.env.LOCALBRIDGE_PORT ?? 6793) } = {}) {
+  port = Number(process.env.LOCALBRIDGE_PORT ?? 6793), getServiceDeadline } = {}) {
   const workspaces = await loadConfig(configPath);
   if (workspaces.some(w => w.publicReadOnly)) {
     if (workspaces.length !== 1 || !workspaces[0].publicReadOnly || !workspaces[0].enabled ||
@@ -342,7 +393,7 @@ async function start({ configPath = process.env.LOCALBRIDGE_CONFIG_PATH, auditPa
   const audit = new AuditLog(auditPath);
   await audit.checkLocation(workspaces.map(w => w.root));
   await audit.record({ event: 'bridge.starting' });
-  const bridge = createApp({ configPath, audit, archiveDirectory: path.join(path.dirname(auditPath), 'jobs'), publicGuard: workspaces[0].publicReadOnly ?
+  const bridge = createApp({ configPath, audit, getServiceDeadline, archiveDirectory: path.join(path.dirname(auditPath), 'jobs'), publicGuard: workspaces[0].publicReadOnly ?
     { id: workspaces[0].id, root: workspaces[0].root, deadline: Date.parse(workspaces[0].expiresAt) } : null });
   const http = await new Promise((resolve, reject) => {
     const server = bridge.app.listen(port, '127.0.0.1', () => resolve(server));

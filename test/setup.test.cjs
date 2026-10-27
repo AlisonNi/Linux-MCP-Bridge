@@ -17,6 +17,13 @@ test('local QA acceptance uses a disposable MCP instance and cleans only its gen
   const report = await checkQa(qa.id, cfg);
   assert.equal(report.passed, true); assert.equal(report.publicWorkspaceEnabled, false);
   assert.equal(report.transport, 'isolated-loopback');
+  assert.match(report.runtimeInstanceId, /^[a-f0-9-]{36}$/);
+  assert.match(report.sourceId, /^sha256:[a-f0-9]{64}$/);
+  assert.equal(report.executionMode, 'sandbox');
+  assert.equal(report.processRestartTested, false); assert.equal(report.publicMcpTested, false);
+  for (const item of ['identity-permission-baseline', 'sandbox-execution']) assert.ok(report.verified.includes(item));
+  assert.ok(report.toolSequence.indexOf('workspace_info') < report.toolSequence.indexOf('write_file'));
+  assert.equal(report.toolSequence.filter(name => name === 'workspace_info').length, 3);
   for (const item of ['running-job-session-resume', 'utf8-multipage-archive', 'no-command-replay', 'no-python-cache'])
     assert.ok(report.verified.includes(item));
   assert.ok(report.toolSequence.filter(name => name === 'get_command_output').length >= 6);

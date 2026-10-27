@@ -179,13 +179,23 @@ async function inspectTrialJournal(file) {
     note: 'Recorded local evidence only; expiry or owner exit is not proof of route revocation. No recovery, cleanup or process signal was performed.' };
 }
 
-async function runTrial({ ack, mode = 'automatic', port = 18794, windowMs = 480000,
+function trialDeadline(until, windowMs, now = Date.now()) {
+  if (until === undefined) return now + windowMs;
+  const deadline = typeof until === 'string' ? Date.parse(until) : NaN;
+  if (!Number.isFinite(deadline) || new Date(deadline).toISOString() !== until || deadline - now > windowMs)
+    throw new Error('TRIAL_DEADLINE_INVALID');
+  if (deadline <= now) throw new Error('TRIAL_DEADLINE_EXPIRED');
+  return deadline;
+}
+
+async function runTrial({ ack, mode = 'automatic', port = 18794, windowMs = 480000, until,
   handleSignals = false, signal, onProgress, hooks } = {}) {
   if (!['automatic', 'external-readonly'].includes(mode)) throw new Error('TRIAL_OPTIONS_INVALID');
   const external = mode === 'external-readonly';
   if (ack !== (external ? EXTERNAL_ACK : ACK)) throw new Error('TRIAL_ACK_REQUIRED');
   if (![0, 18794].includes(port) || !Number.isInteger(windowMs) || windowMs < 100 || windowMs > (external ? 1800000 : 480000))
     throw new Error('TRIAL_OPTIONS_INVALID');
+  const deadline = trialDeadline(until, windowMs);
   if (active) throw new Error('TRIAL_ALREADY_RUNNING');
   active = true;
   const report = { evidence: hooks ? 'local-integration-with-test-hooks' : 'public-https-sdk',
@@ -197,7 +207,7 @@ async function runTrial({ ack, mode = 'automatic', port = 18794, windowMs = 4800
     report.verificationStatus = 'external-evidence-required';
     report.boardPublicSdk = 'not-run';
   }
-  const deadline = Date.now() + windowMs, abort = new AbortController();
+  const abort = new AbortController();
   const trialId = require('node:crypto').randomUUID();
   report.trialId = trialId;
   const progress = (event, fields = {}) => {
@@ -478,10 +488,12 @@ if (require.main === module) {
     console.log('Uses explicit LB_TAILSCALE/LB_TAILSCALE_SOCKET; synthetic read-only data, port 18794, default 8-minute window; no daemon/unit/linger changes.');
     console.log('Read-only local inspection: --inspect-journal /absolute/private/localbridge-trial-<id>.jsonl; never publishes or cleans up.');
     console.log('Optional --external-readonly (8 minutes), --external-readonly-15m (15 minutes) or --external-readonly-30m (30 minutes) requires LOCALBRIDGE_FUNNEL_EXTERNAL_ACK and approval for that duration; private 600 URL file, absolute deadline; external evidence is never automatically certified.');
+    console.log('Optional --until ISO pins an existing absolute deadline within the selected window; expired deadlines are refused before preparation.');
   } else if (process.argv.length === 4 && process.argv[2] === '--inspect-journal') {
     inspectTrialJournal(process.argv[3]).then(result => console.log(JSON.stringify(result, null, 2)))
       .catch(() => { console.error('TRIAL_JOURNAL_UNAVAILABLE: inspect a private phase journal; no changes applied.'); process.exitCode = 2; });
-  } else if (process.argv.length !== 3 || !['--run', '--external-readonly', '--external-readonly-15m', '--external-readonly-30m'].includes(process.argv[2])) {
+  } else if (![3, 5].includes(process.argv.length) || process.argv.length === 5 && process.argv[3] !== '--until' ||
+    !['--run', '--external-readonly', '--external-readonly-15m', '--external-readonly-30m'].includes(process.argv[2])) {
     console.error('TRIAL_OPTIONS_INVALID: use --help; no public changes applied.'); process.exitCode = 2;
   } else (async () => {
     const external = process.argv[2] !== '--run';
@@ -491,10 +503,11 @@ if (require.main === module) {
     const configureProxy = require('node:http').setGlobalProxyFromEnv;
     if (typeof configureProxy === 'function') configureProxy();
     return runTrial({ ack, mode: external ? 'external-readonly' : 'automatic', handleSignals: true,
+      until: process.argv[4],
       windowMs: process.argv[2] === '--external-readonly-30m' ? 1800000 : process.argv[2] === '--external-readonly-15m' ? 900000 : 480000,
       onProgress: event => console.error(JSON.stringify(event)) });
   })().then(report => {
     console.log(JSON.stringify(report, null, 2)); process.exitCode = report.success ? 0 : 1;
   }).catch(() => { console.error('TRIAL_START_REFUSED: inspect acknowledgement/options; no public changes applied.'); process.exitCode = 1; });
 }
-module.exports = { runTrial, ACK, EXTERNAL_ACK, HELLO, safeFailure, createDiagnosticFetch, readAuditSummary, createTrialJournal, inspectTrialJournal };
+module.exports = { runTrial, trialDeadline, ACK, EXTERNAL_ACK, HELLO, safeFailure, createDiagnosticFetch, readAuditSummary, createTrialJournal, inspectTrialJournal };

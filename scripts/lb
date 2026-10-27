@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # LocalBridge-Linux control command (systemd --user service; manual start only, never enabled at boot).
 # Usage: scripts/lb start [--public|--named|--funnel [HOURS]] | stop | panic | restart [--public|--named|--funnel [HOURS]] | status | maintenance | named-check | tailscale-check | funnel-check | url | logs [N]
-#        scripts/lb init /abs/dir [name] | list | add /abs/dir [name] | qa-create [name] | qa-check ID | worker-check | remove ID | set-write ID on|off | set-commands ID on|off | set-shell ID on|off | set-desktop ID on|off | enable ID | disable ID | rotate ID
+#        scripts/lb init /abs/dir [name] | list | add /abs/dir [name] | qa-create [name] | qa-check ID | worker-check | worker-plan | worker-guard-plan [--state-dir ABS] | remove ID | set-write ID on|off | set-commands ID on|off | set-shell ID on|off | set-desktop ID on|off | enable ID | disable ID | rotate ID
 #   start           local only (127.0.0.1:6793)
 #   start --public [HOURS]  also Quick Tunnel with auto-reconnect: ALL enabled workspaces become reachable from the
 #                   internet with their own token and locally granted permissions (write/shell/desktop). Typed confirmation
@@ -10,6 +10,9 @@
 #   start --named [HOURS]  fixed HTTPS via LB_PUBLIC_BASE/LB_NAMED_CONFIG/LB_TUNNEL_NAME; 0 means until stopped
 #   start --funnel [HOURS]  foreground HTTPS via explicit LB_TAILSCALE/LB_TAILSCALE_SOCKET; 1-72, default 12
 #   url             prints full bearer URLs (contain tokens) - only in a private terminal
+#   coding-check    --root ABS --origin HTTPS [--minutes 2..30 | --until UTC_ISO]; read-only single-project review
+#   coding-start    --root ABS --origin HTTPS --until UTC_ISO --expect-review SHA256; requires PUBLIC
+#   coding-status | coding-url | coding-stop   only the bounded single-project Coding window
 # Env overrides: LB_NODE_DIR, LB_CLOUDFLARED, LB_PORT, LB_TUNNEL_PROTOCOL (http2|auto|quic; default http2), LB_SYSTEMCTL, LB_JOURNALCTL
 set -euo pipefail
 umask 077
@@ -24,6 +27,7 @@ UNIT=localbridge.service
 UNIT_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user"
 STATE="${XDG_STATE_HOME:-$HOME/.local/state}/localbridge-linux"
 STATUS="$STATE/bridge-status.json"
+CODING_STATE="${LB_CODING_STATE_DIR:-$HOME/.local/state/localbridge-linux/coding-trials}"
 ACK=I_UNDERSTAND_ALL_ENABLED_WORKSPACES_BECOME_PUBLIC
 PUBLIC_CONFIRMED=0
 RESTART_PREFLIGHT=0
@@ -188,6 +192,7 @@ start() {
 
 show_status() {
   local live_pid="" label="last recorded state"
+  coding_control status || true
   if active; then
     live_pid="$("$SYSTEMCTL" --user show -p MainPID --value "$UNIT")"
     echo "service: active (pid $live_pid)"
@@ -216,10 +221,19 @@ report_cleanup() {
   fi
 }
 
+coding_control() {
+  [ -e "$CODING_STATE/control.json" ] || [ -L "$CODING_STATE/control.json" ] || return 0
+  [ -x "$NODE" ] || { echo "WARN: coding control cannot be verified: Node unavailable" >&2; return 1; }
+  "$NODE" "$PROJECT/scripts/coding-control.cjs" "--$1" --state "$CODING_STATE"
+}
+
 stop_service() {
+  local coding_result=0
+  coding_control stop || coding_result=$?
   active && "$SYSTEMCTL" --user stop "$UNIT" || true
   echo "service: $("$SYSTEMCTL" --user is-active "$UNIT" 2>/dev/null || true)"
-  report_cleanup
+  report_cleanup || return 1
+  return "$coding_result"
 }
 
 maintenance() {
@@ -230,6 +244,8 @@ maintenance() {
 
 panic() {
   echo "EMERGENCY STOP"
+  local coding_result=0
+  coding_control panic || coding_result=$?
   if ! active; then echo "service was not running; last state: $(status_field state) (stopped at $(status_field stoppedAt))"; fi
   if active; then
     "$SYSTEMCTL" --user kill --signal=SIGUSR1 "$UNIT" || true
@@ -239,10 +255,15 @@ panic() {
   pgrep -u "$(id -u)" -x cloudflared >/dev/null && echo "WARN: a cloudflared process is still running (not started by this service?)"
   if ss -ltn 2>/dev/null | grep -Eq "127\.0\.0\.1:$PORT([^0-9]|$)"; then echo "WARN: port $PORT still listening"; else echo "port $PORT: NO LISTEN"; fi
   echo "service: $("$SYSTEMCTL" --user is-active "$UNIT" 2>/dev/null || true)"
-  report_cleanup
+  report_cleanup || return 1
+  return "$coding_result"
 }
 
 url() {
+  if [ -e "$CODING_STATE/control.json" ] || [ -L "$CODING_STATE/control.json" ]; then
+    coding_control url
+    return
+  fi
   active || die "service not running"
   [ "$(status_field pid)" = "$("$SYSTEMCTL" --user show -p MainPID --value "$UNIT")" ] || die "status belongs to an older process; wait for the current service to initialize"
   local host; host="$(status_field tunnel.url)"
@@ -258,6 +279,13 @@ url() {
 
 cmd="${1:-status}"; shift || true
 case "$cmd" in
+  coding-check|coding-start) "$NODE" "$PROJECT/scripts/coding-session.cjs" "${cmd#coding-}" "$@" ;;
+  coding-status|coding-stop)
+    [ "$#" -eq 0 ] || die "$cmd accepts no arguments"
+    "$NODE" "$PROJECT/scripts/coding-control.cjs" "--${cmd#coding-}" --state "$CODING_STATE" ;;
+  coding-url)
+    [ "$#" -eq 0 ] || die "$cmd accepts no arguments"
+    "$NODE" "$PROJECT/scripts/coding-control.cjs" --url --state "$CODING_STATE" ;;
   start) start "$@" ;;
   restart) RESTART_PREFLIGHT=1; start_options "$@"; if active; then maintenance || die "restart refused: active jobs or unknown state; arrange a maintenance window"; fi; confirm_public; RESTART_PREFLIGHT=0; stop_service >/dev/null; start "$@" ;;
   stop) stop_service ;;
@@ -270,8 +298,10 @@ case "$cmd" in
   url) url ;;
   logs) "$JOURNALCTL" --user -u "$UNIT" -n "${1:-50}" --no-pager ;;
   worker-check) "$NODE" "$PROJECT/scripts/worker-check.cjs" "$@" ;;
+  worker-plan) "$NODE" "$PROJECT/scripts/worker-deployment-check.cjs" "$@" ;;
+  worker-guard-plan) "$NODE" "$PROJECT/scripts/worker-guard-check.cjs" "$@" ;;
   qa-check) "$NODE" "$PROJECT/scripts/qa-check.cjs" "$@" ;;
   init|list|add|qa-create|remove|set-write|set-commands|set-shell|set-desktop|enable|disable|rotate) setup "$cmd" "$@" ;;
-  -h|--help|help) sed -n '2,12p' "$0" ;;
+  -h|--help|help) sed -n '2,16p' "$0" ;;
   *) die "unknown command $cmd (use -h)" ;;
 esac

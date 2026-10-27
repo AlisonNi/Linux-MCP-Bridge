@@ -318,3 +318,27 @@ test('bridge Funnel rechecks the original deadline after preflight before openin
   } finally { pub.assertPublicReady = original; }
   assert.equal(f.children.length, 0); assert.doesNotMatch(await fs.readFile(auditPath, 'utf8'), /bridge.starting/);
 });
+
+test('bridge controller restart retains the original absolute deadline and refuses reopening after expiry', async t => {
+  const deadline = new Date(Date.now() + 2500).toISOString();
+  const e = await bridgeFixture(t, { options: { publicHours: 1, publicUntil: deadline } });
+  await until(() => e.b.tunnel.state === 'running');
+  assert.equal(e.b.status.publicUntil, deadline);
+  await e.b.stop('stop');
+  // bridgeFixture installs a scoped path-preflight stub; the tunnel remains a local fake throughout.
+  const { runBridge, PUBLIC_ACK } = require('../src/bridge.cjs');
+  let expired = false;
+  const restarted = await runBridge({ configPath: e.configPath, auditPath: e.auditPath, statusPath: e.statusPath, port: 0,
+    tunnel: true, ack: PUBLIC_ACK, publicHours: 1, publicUntil: deadline,
+    tunnelOptions: { ...e.f.options, mode: 'funnel' }, onExpire: () => { expired = true; } });
+  e.f.beforeCleanup.push(() => restarted.stop());
+  await until(() => restarted.tunnel.state === 'running');
+  assert.equal(restarted.status.publicUntil, deadline);
+  await until(() => expired, 4000);
+  assert.equal(restarted.status.stopReason, 'expired');
+  assert.equal(restarted.status.tunnel.cleanup.state, 'verified');
+  assert.deepEqual(e.f.config, {});
+  await assert.rejects(fetch('http://127.0.0.1:' + restarted.instance.port + '/healthz'));
+  await assert.rejects(runBridge({ configPath: e.configPath, port: 0, tunnel: true, ack: PUBLIC_ACK,
+    publicHours: 1, publicUntil: deadline, tunnelOptions: { ...e.f.options, mode: 'funnel' } }), /PUBLIC_DEADLINE_EXPIRED/);
+});

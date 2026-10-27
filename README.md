@@ -2,7 +2,7 @@
 
 > **开发版（development / reference implementation）**：用于在 Linux aarch64 开发板（RK3588）上，把指定项目目录以 MCP（Model Context Protocol）方式安全地暴露给远程 AI 编码助手。Coding 优先，桌面控制分阶段。
 
-**English abstract:** A workspace-scoped MCP bridge for Linux aarch64 (RK3588). It serves a per-workspace token-authenticated Streamable-HTTP MCP endpoint on `127.0.0.1:6793`, optionally reachable from the internet through a Cloudflare Quick Tunnel. Provides safe file search / paged read / version-checked write / Git read-only / sandboxed command execution, plus optional X11 + AT-SPI desktop control. Default bind is loopback; web clients that send an `Origin` header are rejected by design.
+**English abstract:** A workspace-scoped MCP bridge for Linux aarch64 (RK3588). It serves a per-workspace token-authenticated Streamable-HTTP MCP endpoint on `127.0.0.1:6793`, with optional Cloudflare Quick/Named Tunnel or Tailscale Funnel transport. Provides file search / paged read / version-checked write / Git read-only / sandboxed command execution, plus optional X11 + AT-SPI desktop control. Managed Funnel acceptance has passed for synthetic read-only and bounded real-project coding windows; persistent daily deployment remains a separate rollout. Live access-window hints help agents save progress before shutdown. Default bind is loopback; web clients that send an `Origin` header are rejected by design.
 
 ---
 
@@ -13,7 +13,7 @@ LocalBridge 是一个**工作区级**的 MCP 网桥服务：
 - 每个"工作区"就是一个被授权给 AI 助手访问的项目文件夹。
 - 每个工作区有独立的随机令牌（token），令牌直接写在连接 URL 路径里，即 `.../mcp/<token>`（这是 bearer 凭据）。
 - 同一服务进程可以同时承载多个工作区，各用自己的令牌与权限。
-- 默认只监听本机 `127.0.0.1:6793`；需要远程访问时，再用 `cloudflared` Quick Tunnel 临时对外暴露（限时、地址每次变化）。
+- 默认只监听本机 `127.0.0.1:6793`；支持 Cloudflare Quick/Named Tunnel 和 Tailscale Funnel。Quick 地址可能变化；Funnel 已完成同域名重连及受管合成只读验收，业务切换仍单独推进，公开期限仍然生效。
 
 它不是通用 root shell，也不是 Windows 版 LocalBridge 的 1:1 移植；它的设计目标是**可搜索、可分页、可局部提交、有权限边界、可审计、可急停**的远程 Coding MCP。
 
@@ -27,7 +27,7 @@ LocalBridge 是一个**工作区级**的 MCP 网桥服务：
 | Node.js | **≥ 24**（开发用 v24.21.0 linux-arm64 验证） |
 | 命令环境 | `commands` 控制执行；`shell=false` 强制 bubblewrap，`shell=true` 直接宿主 Bash |
 | 桌面控制 | 系统 `python3` + `python3-gi` + `gir1.2-atspi-2.0` + `gir1.2-gtk-3.0`，X11 会话且 X 服务器有 XTEST 扩展（**不能用 conda 的 python**） |
-| 公网隧道 | 可选 `cloudflared`（Quick Tunnel，仅测试用途） |
+| 公网隧道 | 可选 `cloudflared`（Quick/Named）或 Tailscale Funnel；具体配置与已验收范围见迁移方案。 |
 
 ---
 
@@ -39,9 +39,11 @@ LocalBridge 是一个**工作区级**的 MCP 网桥服务：
 - **多工作区 + 多会话**：一个服务承载最多 24 个工作区，最多 24 个并发 MCP 会话；每个工作区独立令牌与权限。
 - **最小权限与可审计**：每工具按 `read / write / shell / desktop` 细分授权；审计日志不记录命令文本、文件正文或令牌。
 - **ChatGPT连续开发（体验9）**：工具公告覆盖成功与错误结构，保留领域码和恢复信息；官方SDK多调用验收覆盖文件→命令→补丁→Git→计划接续。ChatGPT为主要验收客户端，其他标准MCP保持兼容，见 [共用开发指南](docs/CHATGPT_ARENA_MCP.md)。
+- **到期前的任务接续提示**：连接、工作区和命令响应提供`accessWindow`，报告已知最早截止（包括Coding预留收尾）及剩余秒数；不足五分钟提示保存计划/作业ID。没有截止信息时明确返回unknown/null；只提示，不续期、不更改命令超时或停止规则。
 - **受限命令结果归档（体验8）**：日志可分页取中段、确认结果可跨服务重启查询；目录700/文件600，24小时、64MiB总量、8MiB单作业预算（含元数据）。输出本身可能敏感；不保存命令/环境、不自动重跑、不提供进程保活，见 [命令文档](docs/COMMANDS.md)。
 - **急停**：`scripts/lb panic` 立即关隧道、断会话、杀命令、停服务。
 - **本机管理 CLI**：MCP 不提供权限修改专用工具，本机通过 `scripts/lb` 管理。宿主 Bash 具有服务账号文件权限，不能将它视作工作区隔离或配置文件不可修改的保证。
+- **单工程限时入口**：`lb coding-check/start/status/url/stop`复用现有Funnel受管窗口，只读预检生成选定范围、绝对截止、启动命令与通用Agent提示词；PUBLIC确认前后核查，取址不回退普通业务。最长30分钟，不自动恢复daemon、安装常驻服务或续期，见[新手指南](docs/BEGINNER_GUIDE.md)。
 - **Skills 指引框架**：新增只读工具 `list_skills` / `get_skill`，用于发现并读取安装在全局（`$XDG_DATA_HOME/localbridge-linux/skills`）或工作区 `.skills/` 的指引文件夹（`SKILL.md` + YAML frontmatter）。Skills 是给 Agent 跟随的操作手册，**不是可调用工具**，只读、不执行、不安装、不修改。
 - **MCP 工具注解**：每个工具按 `read / write / shell / desktop` 权限自动暴露 `readOnlyHint` / `openWorldHint` 等注解（纯元数据，不改变任何运行行为），便于客户端在写 / 命令 / 越界操作前给出提示。
 - **Agent 调用体验**：16 个 Coding 工具具备参数说明和输出契约；新增父目录创建、行尾/补丁诊断、搜索排除统计，Python 客户端支持同会话 JSONL batch。核查结论、兼容边界与待办见 [Arena 反馈处理记录](docs/ARENA_FEEDBACK_2026-10-14.md)。
@@ -226,7 +228,7 @@ scripts/lb logs 50                    # 查看最近 50 行日志
 
 - **网页端浏览器直连可能被拒（"Connection failed"）**：出于防浏览器跨域滥用的设计，服务端对带 `Origin` 头的请求一律返回 `403 BROWSER_ORIGIN_DENIED`（`src/server.cjs`）。如果 MCP 客户端是从**浏览器上下文**发起连接，请求会带 `Origin`，从而被拒绝。解决方式：使用**服务端/代理侧**连接（不经浏览器直连），或使用不发 `Origin` 头的 MCP 客户端；不要把公网 URL 当作浏览器可直连的地址。
 - **仅 loopback 默认**：不开隧道时，只有本机或经 SSH 端口转发可达。公网必须 `--public` 或自建反向代理/隧道。
-- **Quick Tunnel 仅适合测试**：地址随机、每次重连变化、无 SLA、约 200 并发上限，部分网络会拦截 `trycloudflare`。长期使用建议 Cloudflare Access + 命名隧道。
+- **固定地址与进程保活分别管理**：Quick Tunnel 地址可能变化；Named Tunnel 或 Funnel 可配置固定入口，但不会自动延长公开期限、启用退出登录保活或让命令跨服务重启继续。Funnel 当前实测范围及部署门槛见[迁移方案](<docs/LocalBridge MCP — Tailscale Funnel 安全接入与迁移实施方案.md>)。额外的交互式访问认证层需要单独验证 MCP 客户端兼容性。
 - **无 OAuth**：本项目用 token-in-path 认证，没有 OAuth 2.0 发现端点；要求 OAuth 握手的客户端无法连接。
 - **每会话无逐次本机确认**：公网开放写/命令时的"每次确认"尚未实现，属于后续安全措施。
 - **路径保护有边界**：文件工具的越界/符号链接/凭据目录限制对**已授权 shell**无效；shell 可访问工作区之外的用户文件。
@@ -238,10 +240,39 @@ scripts/lb logs 50                    # 查看最近 50 行日志
 
 ```bash
 npm run check     # 全部源码语法检查 + 脚本 bash -n
-npm test          # node --test，覆盖文件/搜索/Git/版本写入/补丁/会话/权限/命令/沙箱/桌面/隧道/公网等
+nice -n 10 node --test --test-concurrency=1 test/*.test.cjs
+# 开发板顺序运行，覆盖文件/搜索/Git/会话/权限/命令/沙箱/隧道等
 ```
 
-本轮在 RK3588 Linux arm64 / Node 24 环境运行 **141/141 自动化测试通过**，包含临时实例的真实 Bash/bwrap 与 MCP 工具调用。GUI 端到端验收另需真实 X11 + AT-SPI 环境（`scripts/desktop-check.cjs`）；自动化通过不代表网页或业务工程已验收。
+2026-10-27 C3-A17：新增同scope的controller/guard组合绑定，先让两个入口都暂停，再绑定、最后恢复，避免后续角色变更锁关闭前者；共用原1500ms边界，不新增阶段或权限。单角色/v1保持，普通Jobs未切换；registering、READY和admission仍未接入。结果与下一步契约见PROJECT_PLAN C3-A17。
+
+2026-10-27 C3-A16：BR1/BR1-B经本机授权后实现显式“绑定自身后只读”与一次性私有屏障，修复自身变更锁误关闭；暂停最多1500ms且不超过原截止，暂停时拒绝查询，锁释放且身份一致才恢复。默认旧模式和普通MCP/Jobs保持，未增加READY/清理/放行或新公网能力。最终测试和限制见PROJECT_PLAN C3-A16。
+
+2026-10-27 C3-A15：新增controller/guard只读身份发现与私有状态关联；controller须运行，guard须仍等待READY，核对原生身份/原代/授权和原截止。成功仅为当次reserved快照，不绑定、放行、通知或停止，完整后台保活尚未接入普通Jobs。真实子进程/Unix HTTP配合原生替身验证，无真实unit、公网或自启变更。结果与下一项见PROJECT_PLAN C3-A15。
+
+2026-10-26 C3-A14：controller/guard新增固定受限提交与私有暂存入口，只以原凭据查询未放行的身份状态；不提供MCP、执行任意命令、发送READY或执行guard清理。queued不等于身份/就绪通过，撤权/原截止/owner或原状态变化关闭自己的入口。systemd仍为注入替身，普通Jobs/用户命令与公网、自启保持；实现、验证及下一项见PROJECT_PLAN C3-A14。
+
+2026-10-26 C3-A13：worker身份发现、私有RPC关联、绑定后原截止核验已完成本机原型；成功仅形成当次worker只读就绪证据，控制器仍不放行。失败不自动重试/停止，绑定后失败保留未验证记录。真实worker/RPC配合systemd/cgroup替身验证，不代表真实单元或公网验收；普通Jobs未切换，无自启或新用户命令。测试、证据与下一项见PROJECT_PLAN C3-A13。
+
+2026-10-26 C3-A12：新增仅本机worker固定提交与一次性独立入口，真实测试子进程/RPC通过；systemd提交为替身，不代表真实单元验收。无真实command默认实现，queued不等于身份/就绪通过；guard/controller原生入口与完整driver仍待完成。默认普通MCP/Jobs不变，无自启、公网或新lb命令。进度、命令与证据见PROJECT_PLAN C3-A12。
+
+2026-10-26 C3-A11：新增S原始单调时钟锚点及本机verifyActivation只读核验，检查manager观测的激活时间与配置期限是否越过原截止；缺锚点不自动重建，到期不阻断普通inspect/stop。返回readinessVerified=false，不是RPC/READY或硬退出证明。没有新增用户命令、自启、公网或普通Jobs切换；完整结果和下一项见PROJECT_PLAN C3-A11。
+
+2026-10-26 C3-A10：新增共享启动策略生成器和显式stagedGuardPolicy本机核验，要求v2守卫为notify/main且启动等待有限；默认命令与查询保持。只完成代码和替身回归，没有真实unit、自启或公网变更；native start、实际READY及原截止/激活时间核验仍待完成。测试结果统一见PROJECT_PLAN C3-A10。
+
+2026-10-26 C3-A9：owner已批准方案S的本机原型与回归，现新增显式`staged-guard`代码路径：一次性只读启动登记、独立owner私有IPC、守卫待命/事件预算分离及外部退出核验。默认A6/A7与普通Jobs不切换；`worker-plan.runtimePolicy`只读标记`proposalApproved=true`、`approvalScope=LOCAL_PROTOTYPE_AND_REGRESSION_ONLY`，`runtimeMutationEnabled=false`、`deploymentReady=false`仍保持。实际sd_notify、原生start、真实控制组/外层owner期限和完整下一代守卫启动尚待开发/验收；不是自启服务或公网部署。详见PROJECT_PLAN C3-A9。
+
+**以下A8内容为批准前历史记录，最新状态以上述A9为准。**
+
+2026-10-26 C3-A8评审：新增真实本机负例复现admission前生命周期登记循环，拒绝后原代回退通过；修正旧fixture的期限摘要类型，并为只读worker-plan增加runtimePolicy说明。相关47/47通过，未重跑全量；下列537/537是A7历史基线。独立owner/分阶段守卫/只读登记许可方案待确认，未改变默认生命周期、启停真实服务或开放公网。
+
+2026-10-26 C3-A7：新增仅本机代码注入的短窗口启动编排、持久就绪门禁和已知原代失败回收；真实子进程+loopback MCP已验证文件写入、沙箱命令与跨会话同jobId。systemd启动/控制组由替身提供，guard长期待命/事件触发与owner通道、原生start driver、正式lb接入仍未交付；仅3～60秒lab API，不改变普通窗口或启用自启。
+
+2026-10-25 C3-A6当前状态：已新增受限原生systemd适配代码，供v2 manager本机显式注入；默认禁止stop，只处理登记原代/活动租约，核对真实进程及完整控制组，不把停止请求被接受当作完成。尚无运行launcher/自动守卫与实机unit验收，普通入口仍用Jobs，未增加执行CLI、启动自启或开放公网。Cloudflare `--public` 与 Tailscale `--funnel` 将复用同一后端；`--funel`拼写无效。完整开发与验证见PROJECT_PLAN的C3-A6节。
+
+2026-10-25 C3-A5：v2实例登记已显式接入事件守卫，12项新增回归覆盖独立guard进程、同jobId接续、stop/panic/撤权/到期与交接中急停。普通Jobs/v1保持兼容，没有真实unit或公网动作；该阶段原生systemd driver尚缺；A6已补本机适配代码，长窗口运行时、自动调度及真实组验收仍缺。
+
+最近一次全量自动化基线为 **2026-10-26：537/537 通过**（RK3588 Linux arm64 / Node 24，串行执行），P2-C3-A7短窗口启动编排及原生适配/v2/v1/守卫/worker针对性182/182通过，详见 [PROJECT_PLAN.md](PROJECT_PLAN.md)。新增`scripts/lb worker-guard-plan`可在独立新进程中只读核查私有绑定和旧worker回执，不依赖活跃backend，不消费许可或执行停止；回执不能证明组空，deploymentReady/executable始终false。P2-C2本机原型已有一次性交接、工具排空和停止优先；C3-A2已补注入manager的独立执行守卫原型（交接、当前授权、失败隔离、重复只读复核），真实systemd manager/自动停机触发尚未接线。协作租约不是原子停止，不能直接安装部署；`node scripts/worker-guard-run.cjs --help`可查边界，默认无manager拒绝执行。`scripts/lb worker-plan`仍只读部署评审；普通start/bridge/lb仍用原后端，worker未接入真实服务控制组。此前本机交接、受管只读及限时真实工程Coding分别有对应证据。自动化、本机MCP、manager/隧道替身与真实公网分别记录；正式保活、日常常驻/最后登录存活及新CLI公网使用仍待分别验收。
 
 ---
 

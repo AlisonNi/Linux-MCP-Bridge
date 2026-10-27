@@ -367,6 +367,120 @@ python3 scripts/arena-mcp.py diagnose
 
 ### 架构评审与尚未接入生产的范围
 
+2026-10-23 P2当前拆分：**P2-A原型RPC契约核查完成；P2-B可选本机MCP后端与交接已完成，最终针对性33/33、全量388/388通过；P2-C1只读预检/模板/部署与回退执行单已完成（针对性23/23、全量400/400）；C2协调器及C3真实控制组/正式维护接入尚未实施。** 此前P2-A已修复WorkerClient丢失恢复/关联字段与只有空闲超时的问题，补“响应已丢失但命令已执行”的真实本机原型验证，针对性14/14、全量369/369、静态检查通过；P2-A当时未提供MCP适配；P2-B现新增显式注入，但普通start/bridge/lb仍不选择worker。具体结果统一见PROJECT_PLAN最新P2-B节。
+
+#### P2-B具体执行范围：仅本机试验性MCP到worker适配层（已先讨论，owner随后要求执行）
+
+- 仅新增可显式注入的原型后端与独立验收脚本，复用现有worker、Jobs、归档和四个命令工具名称。普通start/bridge/lb入口默认仍为进程内Jobs，不添加可由远程工具/参数切换后端的路径，不安装/启动真实unit或创建账号，不接业务配置/公网/设备。
+- 先补worker私有info的workspaceId/root/原授权截止/workerRuntime身份核对，固定一工程、强制沙箱、关闭desktop/host。后端只连接事先创建且owner/权限合格的Unix socket，不自动拉起/替换worker，不因重连延长授权；超时最多600秒，授权取原窗口/预留收尾与worker截止的最早值。
+- 原型控制器的**显式本机维护交接**可断开MCP而保留已启动作业；普通close/stop/panic必须要求worker终止。两者必须是不同的本机操作，不能按网络失败/普通SIGTERM猜“维护”。现有正式lb stop/panic与Coding到期不改成detach。
+- 归档、jobId、状态/退出码/截断/错误合同保持；worker运行身份单独可见，不把MCP runtime变化或历史归档当进程保活。MCP requestId与worker RPC requestId分别保留，领域错误及uncertain标志不得丢失，断线不重提run。
+- 本机多进程验收：MCP控制器A启动无害短作业并显式交接，控制器B通过同一原型worker查原jobId/结果，计数只增一次；补普通关闭/取消/stop/panic、控制器缺席时到期与撤权、worker断开/损坏响应、身份不符拒绝与归档中段分页。不能只测单工具成功；也不能以普通进程退出测试代替systemd控制组中断。
+- 清理失败必须报未核实，不能把worker的`stop`接收响应当作进程已退出；真实退出/作业终态需要独立证据。测试只删除自身临时fixture，不取消或迁移现有作业，不为通过测试放宽认证/沙箱/期限。
+
+P2-B已按上述本机范围开发与验证。最终全量388/388，随后仅强化验收脚本和断言：控制器A退出后原job仍pending，B经MCP写release才允许结束；最终针对性33/33与独立脚本均通过，执行后端未变。使用`nice -n 10 node scripts/worker-mcp-check.cjs`可重复运行隔离自验；它会创建并清理自己的小型fixture，不能作为网页插件地址。worker截止晚于外层until减预留时拒绝附着，避免仅在控制器内缩短截止而使独立worker超期；不自动修改授权。错误中MCP requestId与details.workerRpcRequestId分开；清理须回执和原进程退出同时成立，失败明确WORKER_STOP_UNVERIFIED。真实不同控制组、unit归属/退出登录、公开窗口与lb维护/急停联动仍留P2-C单独评审；普通入口未切换，控制器硬退出不保证立即终止worker。最终测试统一见PROJECT_PLAN P2-B节。
+
+#### P2-C1：systemd部署/回退评审执行单（2026-10-23，本机只读与模板，不部署）
+
+本节承接owner要求“执行下一项”，本轮完成只读主机核查、候选worker模板、检查器和自动回归。新增12项及相关CLI23/23通过，串行全量400/400、静态检查和设备245模板语法检查通过；源码/模板前后摘要一致，具体命令、耗时和证据统一见PROJECT_PLAN P2-C1节。P2-C整体仍未完成：当前正式入口没有切换worker，也没有安装/启动lab worker、修改已有unit或启用linger。运行`node scripts/worker-deployment-check.cjs --check`或`scripts/lb worker-plan`可复核；只读取固定unit属性、/proc进程身份/控制组和Linger，不读取工作区token、MCP地址、进程argv、Environment或配置正文，不调用MCP/网络。
+
+**当前实机事实与缺口：** systemd245、hybrid cgroup，manager采用name=systemd层；普通localbridge.service和私有localbridge-tailscaled.service均loaded/inactive/MainPID0/static，候选localbridge-worker-lab.service为not-found。Linger=no。没有活跃控制器/worker可供比较，因此groupSeparation必须unverified，不能把空路径或两个不同字符串当成保活证据。源码lb stop/panic仍只处理原服务/Coding窗口；拆分后新增worker的联动停止尚未接入，是部署阻塞项。
+
+**检查器判定：** 固定三个unit，systemctl只用show，loginctl只用show-user；命令有5秒/输出大小限制。已加载但未运行与未安装分开；运行中的unit须核对InvocationID、PID、UID、bootId、启动tick和/proc实际manager控制组，前后复查防PID复用/状态变化。同组或祖先/后代组均拒绝，memory层路径不作为manager证据；worker直接PartOf/BindsTo/Requires控制器或弱化KillMode也不得认为适合保活。即使“独立运行组快照”verified，survivalTested与workerAttachmentVerified仍false，deploymentReady固定false；它没有验证socket绑定或真实中断，更不是安装授权。exit0只表示本次快照完整，未知/失败exit2，不输出原始错误或传入秘密。
+
+**候选模板：** `docs/examples/systemd/localbridge-worker-lab.service.example`仅供审查：独立用户service、单工程私有prototype.json、Restart=no、KillMode=control-group、SendSIGKILL=yes、TimeoutStopSec=15、RuntimeMaxSec=30min、UMask0077、NoNewPrivileges=yes，无Install或socket激活，无到控制器的反向依赖。真实部署前还须补完整控制器/停机守卫；**单独复制此worker模板不能完成安全接入，不给出现在安装/启动的操作命令。** RuntimeMaxSec只作为相对启动时刻的第二上限，原JSON绝对截止更早时仍必须先停止，重连/重启不延长它。继续同UID+现有sandbox，不宣称严格账号/跨项目隔离。
+
+**选定的部署方向（设计，未作为已实现能力）：** 控制器与worker处于不同、互不包含的受管控制组，两边保留control-group清理；不靠setsid或KillMode=process/none实现保活。worker不以PartOf/BindsTo依附控制器，以免维护时被连带停止。控制器只附着到事先显式启动且身份合格的worker；候选Requisite+After可以要求它已存在，但不能替代运行期间的归属检查或停止联动，不允许自动拉起/替换worker。
+
+| 场景 | 拟议责任与通过条件（尚待C2/C3实现、验证） |
+|---|---|
+| 浏览器会话关闭/重连 | 保持工作区作业归属，原jobId继续查询；不创建新作业、不改变绝对截止。 |
+| 显式本机维护交接 | 先阻止新run并核清进行中的工具操作；核验同worker/工程/原截止后，由本机生成一次性、短有效期的交接许可，绑定boot、控制器/worker InvocationID、工程id/root inode、原截止和nonce。停机守卫只消费本次许可一次；新控制器只接回原worker和jobId，绝不重提run。 |
+| 普通stop/panic、期限或撤权 | 必须覆盖交接意图，关闭入口、阻止新run、终止匹配worker作业并核对终态/回执、PID退出与控制组空；只处理已核验归属的固定unit。ACK、MainPID0或端口关闭单独都不算完整证据。 |
+| 控制器异常退出/SIGKILL | 不能依赖进程内finally；C2现有本机guard原型，无有效交接许可默认停止匹配worker，已用真实控制器SIGKILL和外部调用guard验证。真实unit停机后自动调用守卫尚未接入，当前正式入口没有这项保证；manager/内核一同退出时不保证守卫执行。 |
+| worker崩溃/重启 | 控制器关闭命令入口并明确报告失去执行者；不自动启动新worker/重放命令。已有归档仅恢复确认结果，缺失终态仍报告JOB_INTERRUPTED或未知，不生成exit0。 |
+| 最后SSH登录退出/设备重启 | 当前Linger=no，用户manager与unit可能停止；本轮不改变它。独立控制组不等于跨退出登录/重启保活，之后须owner决定并单独验收。 |
+| 清理/身份/控制组不明 | 返回未核实并保留私有证据、禁止自动重新公开/切换；不得为清理未知进程而杀同用户所有node/systemd unit。 |
+
+**C2本机实现（2026-10-23，未部署）：** 新增`src/worker-lifecycle.cjs`，只能显式传入已验证的PrototypeBackend与本机manager接口，没有CLI、远程工具、环境变量或正式启动路径选择它。固定目标为`localbridge-worker-controller-lab.service`与`localbridge-worker-lab.service`，不拿业务`localbridge.service`做实验。manager只有注入契约，本轮用替身，不执行systemctl。
+
+| 本机协议 | 已实现行为及边界 |
+|---|---|
+| 绑定 | 单工程id/root dev+ino、原绝对截止、worker runtime、两端unit/InvocationID/PID/boot/启动tick、互不包含的manager组及control-group策略；真实worker身份由私有RPC和/proc核对。manager必须提供可信快照，不能把本轮模拟组路径当作实际控制组。 |
+| 排空 | 原型MCP先关闭新工具准入，再等待已接纳工具（含文件与命令）结束；最多5秒。排空失败转普通停止，不能发许可；只排空工具请求，不等待已启动长命令结束。 |
+| 发放许可 | 本机`prepareHandoff`必须拿到正确的detached回执，再复查授权和worker。许可最多30秒且不超过原截止，绑定上述身份与随机nonce；同时检查墙上时钟和同boot uptime，时间倒退/到期不能授权。一次生命周期目录只发一张，不循环续期。 |
+| 消费与幂等 | 独立guard对象只消费已退出的原控制器对应许可。consumed记录排他创建；同eventId的明确重试重新核验，另一事件不得重用。记录缺失/损坏/不匹配走停止；没有由网络断开推断维护。独立对象重开有测试，未声称已实现跨真实unit自动触发。 |
+| 停止优先 | stop/panic/expired/revoked在等待交接时先写不可撤销stop记录，阻止其他guard放行旧许可；停止原控制器入口及worker，分别核对原进程退出、停止回执与manager的两组为空。stop记录损坏也尽力停止已核验目标，随后报告状态未核实。仅ACK或端口关闭不算通过；触发原因与worker真实receiptReason分别记录，不伪造终止原因。 |
+| 身份未知/失败 | 不启动替代worker、不重提run、不按裸unit名杀进程。manager快照最多1.5秒、控制器关闭最多10秒、worker沿用1秒请求+6秒核实；失败返回未核实。manager动作自身还必须按完整expected身份做最后核对并有界，超时Promise不代表底层动作已取消。 |
+| 私有状态 | 复用worker私有目录下lifecycle子目录700、少量JSON文件600，不保存token/命令/输出，不复制工程。拒绝符号链接、权限/目录inode变化与超限文件；不自动删除旧状态、清锁或创建新授权。文件排他写入并sync，写入中断造成不完整记录时拒绝保活；不宣称断电事务持久性或同UID防篡改隔离。 |
+
+**本轮另确认并修复P2-B竞态：** 原`startWorkerMcp`把所有结束动作缓存为一个Promise，维护交接等待时后来的stop/panic会拿到detached而不是停止结果。原始新回归2/2失败；现分开维护与终止路径，终止可立即推进并覆盖维护，HTTP关闭独立幂等。增加真实MCP的已接纳run排空和新工具404拒绝测试，保持正常后端及工具接口不变。
+
+**manager契约与尚未接线：** `snapshot()`返回可信的固定lab身份/组快照；`stopController(expected, reason)`和`stopWorker(expected)`必须在动作前再次比较完整身份，拒绝换代；停止后仍须重新快照确认组空及原InvocationID。C2注入替身对真实fixture进程执行受限关闭，实际systemd adapter、ExecStopPost/helper入口、异常守卫的自动调用及生产stop/panic路由均**尚未实现**。C1只读部署检查器仍deploymentReady=false，不能直接安装候选worker模板。本机测试结果统一见PROJECT_PLAN的P2-C2完成记录。
+
+**下一项C3-A（先仅本机准备）：** 将上述契约落成固定lab unit的只读身份检查与有界compare-before-stop执行单，设计独立guard入口及ExecStopPost参数来源、首次绑定/换代/回退，补静态与替身回归；不得把config或token放argv/stdout，不自动安装服务。形成具体文件、摘要、绝对窗口、停止预算和回退清单后，C3-B真实unit安装/启动、中断验收仍单独讨论授权。普通systemctl stop不能默认为维护。
+
+接线前还要处理：新guard进程在worker已退出时的旧回执核查；ExecStopPost仍属于控制器组，不能递归stop自身或等待自身组先空；systemctl查询与停止之间的换代竞态不能冒称原子比较；整体停止预算不能直接沿用现业务unit的15秒。C2的对象重开/替身组空测试没有消除这些真实manager问题。
+
+### P2-C3-A1：独立检查入口与停机守卫接入执行单（2026-10-23，仅本机准备）
+
+**本轮交付：** `scripts/lb worker-guard-plan [--state-dir /absolute/private/worker-state]`。默认读取`~/.local/state/localbridge-linux/worker-lab`，不创建它；未准备绑定时返回WORKER_GUARD_STATE_NOT_FOUND、exit2，是当前实机预期。`--help`和错误选项不检查主机，不回显输入值。它是**只读检查入口，不能作为ExecStopPost执行器安装**。
+
+- 复用C2的700目录/600文件检查，从lifecycle/binding.json重建工程、原worker/控制器身份与原截止。重新检查固定lab角色、group相互关系、boot、inode格式；固定读取stop/permit/consumed及worker-stopped.json。读取前后核查目录和记录变化，不读prototype.json/token，不连接Unix RPC，不attach后端，不消费许可、不写记录。
+- 复用C1的固定unit/proc检查，查询仅限lab controller/worker，systemctl只用show；单次查询1.5秒、输出64KiB，活跃unit检查两次身份与UID/manager层。普通worker-plan仍查询原固定三个unit、维持原5秒预算。读不清进程或观察期间身份/记录变化时快照失败，不自动杀进程或启动替代者。
+- 旧回执必须匹配原runtime/workspace/deadline/PID+boot+启动tick、jobsIdle及真实终态，并独立确认原执行进程已退出。**回执+旧PID退出不证明控制组空**；groupEmpty为null、groupsVerifiedEmpty=false，始终deploymentReady=false/executable=false。worker仍活着时，即使有一份声称成功的回执也不能核实停止。
+- 单独区分unit缺席、没有InvocationID、换代、同代inactive与同代running；不把inactive空ControlGroup或MainPID0当作清理成功。守卫位于目标组/其子组/祖先组、manager层不同、宿主根组、弱化KillMode/NoNewPrivileges、自动Restart或worker依附controller停止关系均不得生成可执行结论。
+- 交接许可即使看上去新鲜，也仅返回LIVE_AUTHORIZATION_REQUIRED；本工具不读当前配置，**不具备重新核验授权的能力**。有停止标记、许可过期/消费/错绑或原截止已到时规划停止；归属未知则要求复核。任何decision都只是执行单，不触发动作，也不延长原授权。
+
+**拟议接线方向（设计，尚未实现/安装）：**
+
+| 部件 | 拟议职责与限制 |
+|---|---|
+| 控制器stop后通知 | ExecStopPost只做短时、非阻塞通知，不在自身组内循环等组空，不同步stop自己，不按网络掉线猜维护。通知只带固定私有登记位置/事件，不带token、命令或URL。 |
+| 独立guard | 候选`localbridge-worker-guard-lab.service`位于独立且不重叠的组，Restart=no；控制器退出后，在原截止和一次性许可边界内重新检查。A1当时尚无执行helper；A2已补注入manager原型，仍无可安装的真实执行器，不能用只读工具替代。 |
+| 活跃worker路径 | 由执行guard进行有限RPC握手和当前授权复核；没有有效许可默认停止匹配的原执行者。丢失run回复只查原jobId，不重新提交。 |
+| 已退出worker路径 | 使用本轮离线绑定/回执读取能力，继续检查实际旧组和旧进程；不因attach失败重建worker，也不凭receipt宣布组空。 |
+| 换代保护 | 必须先确定本机登记的独占生命周期与目标停止方式；两次show不是原子compare-and-stop。裸unit名stop存在换代窗口，本轮执行单明确atomicCompareAndStopAvailable=false，不给出可复制即执行的停止命令。 |
+| 最终核实 | 独立guard或更外层owner在控制器结束后验证旧PID、旧组及回执。guard自身仍运行时，不要求guard自己的组先空；它的进程/组回收由调用它的更外层owner/manager核对。 |
+
+选择独立guard的理由是避免在controller的ExecStopPost里等待controller所有清理先完成。systemd文档明确ExecStopPost参与Before/After排序，而systemctl的`--no-block`只等待请求入队，不证明目标已启动/完成；因此通知ACK不能用作停止完成证据。此处是基于文档的接线设计，设备仍是245，在线手册较新，尚未验证本机真实调度。[systemd.service](https://www.freedesktop.org/software/systemd/man/latest/systemd.service.html)、[systemctl](https://www.freedesktop.org/software/systemd/man/latest/systemctl.html)。
+
+**预算草案（不改变现有服务）：** 通知1秒、初始快照6秒、等原controller退出15秒、worker停止15秒、最终快照6秒、回执核实3秒、余量5秒，共51秒；候选独立guard上限60秒。只读工具展示这份估算，**没有安装60秒unit，也没有将文件系统I/O变成可取消操作**。执行helper须有外层真实runtime约束并测算最坏情况；不能把这整个流程塞进现业务15秒TimeoutStopSec，不得延长worker原绝对截止或重提命令。
+
+**之后的顺序（A2本机原型已完成）：** 独立执行helper已通过注入manager验证，见下节。真实manager缺失，不能直接安装。先评审真实lab实例换代互斥/停止策略、硬预算和回退，再单独申请C3-B真实unit窗口。
+
+**C3-B候选执行/回退清单（未执行）：**
+
+1. 复核owner维护授权、设备负载、原业务无干扰；拒绝既有lab文件/锁/身份不明，不改业务MCP/daemon/QA、账号、linger或公网。
+2. 私有单工程、小型合成文件、原绝对截止及新鲜身份绑定；固定worker/controller/guard文件摘要，保留原unit状态和自己创建文件清单。controller/guard不自动拉起缺席worker。
+3. 验证同worker/原jobId一次执行；依次验证维护、普通停止、panic、控制器硬退出、期限/撤权，记录真实PID与实际组成员/退役。任何ACK、MainPID0、receipt或空字符串单独均不够。
+4. 失败后冻结新入口和新run，仅处理仍可核验的本次generation；不能按裸名字清理换代实例或杀同用户所有node。清理不明则标为未核实，不自动公开或恢复。
+5. 保存项目改动/归档与失败证据；只移除本次创建且摘要相符的lab unit/登记，核对原PID、实际组、socket和端口。最后从外层确认guard自身退出，原业务恢复另按既有授权。
+
+**C3实际本机维护验收门槛（须单独授权）：** C2测试、代码/模板摘要和具体回退单齐备后，再申请一个有绝对上限的本机窗口，使用固定、隔离的lab controller/worker unit验证归属、一次受控维护中断、普通stop/panic、控制器硬退出、到期/撤权及控制组回收。只用自己创建的小型fixture，普通服务/业务权限和公网不变；不自动以“继续开发”代替真实unit安装/启动授权。
+
+**部署与回退顺序（不在本轮执行）：**
+
+1. 记录正确unit/进程/boot与源码模板摘要；确认业务无运行作业且维护范围已获授权，拒绝身份不明或既有lab unit/锁冲突。单工程、原截止和临时凭据均需绑定，不复用未知配置。
+2. 先仅本机运行lab worker，再核对私有socket/实际控制组/原截止，再启动独立lab控制器；通过完整停止矩阵后才考虑正式后端切换。worker或MCP启动失败都不自动改权限/启动公网/延长截止。
+3. 失败时先阻止新动作，按核验归属终止本次控制器和worker；保存真实终态/未核实状态，核对原PID、控制组、端口及临时凭据撤销。保留工程改动和已确认归档，不能用清空日志掩盖未知作业。
+4. 只撤销本次安装且摘要相符的lab文件与自己创建的临时登记；不要删除业务unit、Tailscale身份、其他作业或全局配置。默认进程内后端保持可选；回退不会自动恢复公网，恢复原服务另按既有明确授权进行。
+
+依据：[systemd.kill](https://www.freedesktop.org/software/systemd/man/latest/systemd.kill.html)说明control-group会清理unit组内剩余进程；[systemd.unit](https://www.freedesktop.org/software/systemd/man/latest/systemd.unit.html)说明PartOf/BindsTo的停止关系；[systemd.service](https://www.freedesktop.org/software/systemd/man/latest/systemd.service.html)说明ExecStopPost可覆盖异常退出后的清理。在线文档是较新版本，不能直接等同设备245；本轮用设备245的systemd-analyze做隔离语法验证，实际控制组/停机守卫仍待C3验证。
+
+2026-10-22 P1之后的P2候选执行单（设计记录，未作为实施授权）：先复用Jobs/受限归档与本机worker原型，在**独立临时配置、loopback、无公网**环境验证可选命令后端，默认正式MCP继续使用进程内Jobs。先保持单工程、强制沙箱、600秒命令上限及原绝对授权截止，不同时引入账号/设备直通/TaskStore/长期无人值守。现有原型的“一小时以内独立授权”不能直接当成正式公开窗口的授权，候选后端必须接受外层更早的截止与预留收尾。
+
+| 场景 | P2候选语义与必要证据 |
+|---|---|
+| 普通MCP会话断开 | 沿用当前工作区归属，原jobId查询，不重放。 |
+| 本机明确的控制器维护交接 | 仅在原授权仍有效且worker身份/同一root+workspace绑定可核验时继续；新控制器查原jobId，计数文件证明只执行一次。不将现有lb stop改成保活，也不依据进程消失猜测授权。 |
+| stop/panic、Coding到期、撤权、身份变化 | worker必须独立终止对应作业并记录真实终态；控制器不在线也要生效。安全清理未确认时返回失败，不假成功。 |
+| worker或设备重启 | 不自动重跑，按现有归档暴露已确认结果或JOB_INTERRUPTED；禁止生成假的exit0。 |
+| 运行时身份 | 保留MCP runtime与原命令来源的含义，另显式标明worker/backend身份；归档恢复与运行进程恢复必须有不同字段/证据，不能只比较sourceRuntimeInstanceId就宣称保活。 |
+| 进程/系统集成 | 最终需要与MCP不同的受管控制组；KillMode=control-group下只加setsid不能保活。真实用户unit、依赖和维护交接须先讨论，临时原型测试不等于已安装或已批准。 |
+
+实施顺序候选：先命令后端接口与契约等价测试，再本机控制器交接/撤权/到期/失败恢复矩阵，最后提交真实控制组与lb stop/panic联动的可复查部署/回退方案。P1当时仅简化入口；P2-B现已新增仅本机显式后端和多进程交接自验，正式服务接入仍待评审。硬隔离和设备管理继续单独评审，不借P2扩大范围。
+
 第4项若要求**生产服务重启后命令继续跑**，Controller应负责MCP/鉴权/审计，独立worker负责进程组与日志；任务由workspaceId+root身份+jobId绑定，Controller断连只查状态、绝不重提。上述本机原型已获批准并完成；生产拆分仍需进一步评审。停止/panic/公开到期/权限撤销必须同时终止worker对应作业，不能因“保活”绕过急停和授权。需要真实验证普通控制器重启与用户stop/panic的不同语义、孤儿进程、撤权和协议升级；本次没有修改现systemd控制组或主服务生命周期。
 
 第5项建议与worker一起评审：独立非sudo低权限身份、项目唯一可写挂载、Demo/SDK显式只读挂载、凭据与状态目录不挂载、网络显式策略；设备先无直通，之后仅按任务挂载确定的camera/render/NPU节点及所需组。特权服务动作由独立受限broker固定白名单提供，不给通用sudo或任意systemctl。独立身份本身还需要挂载/网络/资源限额配合，不能仅凭换UID宣称已强隔离。src/execution.cjs/device.cjs/tasks.cjs仅可作为草案参考，需先验证实际RK3588驱动、SDK与IPC边界，不直接注册为可调用能力。
@@ -380,6 +494,8 @@ python3 scripts/arena-mcp.py diagnose
 - **R27 / 长日志**：确认体验8且resultArchive.available=true，在获授权工程执行有中段标记的有界输出；先核对内存截断，再logOffset=0按nextOffset分页，确认中段、totalBytesKnown/truncated/hasMore，不把缓存截断等同归档丢失。
 - **R28 / 任务恢复**：先用test/job-history-mcp.test.cjs验证临时重启与不重放。真实服务重启须owner维护窗口且检查无运行作业；恢复时核对旧sourceRuntimeInstanceId、新runtime、historyRecovered和退出码。无终态JOB_INTERRUPTED只能报告不确定并检查工程，不能自行重跑。
 - **R29 / worker原型（仅本机）**：scripts/lb worker-check验证独立控制器进程退出与新控制器接续；node --test test/worker-prototype.test.cjs另验证原型stop/panic/到期/撤权/认证/遮蔽。当前网页不提供worker入口；不能要求Arena/ChatGPT通过现有生产MCP复测保活，更不能擅自重启线上制造测试。
+
+- **R30 / MCP-worker受控交接（仅本机）**：`nice -n 10 node scripts/worker-mcp-check.cjs`和`node --test --test-concurrency=1 test/worker-mcp.test.cjs`；核对不同MCP runtime/相同worker runtime、原jobId、计数一次及非零退出码→最新version修补→重新验证；另验stop/panic/普通SIGTERM、原截止、撤权、丢回复不重放、双requestId、归档分页与假ACK不成功。正式网页入口仍不提供该后端，不能用公网/真实unit替代本机范围。
 
 ## R6：R5 双报告复核与连续开发任务验证（2026-10-16）
 
@@ -671,3 +787,449 @@ commandsEnabled/hostShellAllowed 补足旧字段的含义，不替换 commands/s
 - 没有重命名旧字段、取消 SHA 校验、放宽保护名称或沙箱。没有新增 Git 写、rename/delete、交互终端、设备直通或服务托管工具。
 - 搜索续页、稳定快照、超大项目压测、断网不确定写入、会话过期/运行时重启后的恢复与长期公网可靠性继续待验证/设计；本轮未通过重启真实设备或公网制造故障。
 - 当前仍为内存作业；跨会话可恢复，运行时重启会丢失作业记录。原生 Arena 挂载限制与 Quick Tunnel 生命周期不因本轮工具合同修复而改变。
+
+
+### P2-C3-A2：独立执行守卫与协作租约原型（2026-10-23）
+
+入口为`src/worker-guard.cjs`的代码注入API；`scripts/worker-guard-run.cjs --help`仅说明原型，无manager时默认exit2，在读取私有状态前拒绝。没有从argv/env动态加载manager，没有真实systemctl动作，也没有接入普通lb或MCP远程工具。
+
+1. 活跃原后端在退出前建立私有登记：原绑定hash、完整授权指纹、原socket dev/ino。退出通知只写固定guard-event.json，UUID事件绑定登记和原代；清理窗口60秒，原worker授权截止独立保留。固定元数据不含原始token/命令/输出，不复制项目。
+2. 独立guard检查当前boot、真实自身manager层及与目标组不重叠、私有文件/目录/原代。取得代码注入manager的协作租约后，等待原controller真正退出；活跃worker必须重新核对当前配置/权限/root/socket及RPC身份。没有有效一次性交接则收尾原代；stop/panic/到期/撤权优先。已退出worker仅核查原回执与真实旧PID退出，不重新attach/创建worker。
+3. snapshot/stop均携带同一租约和完整expected原代；动作前再次检查，迟到/超时回调不得触发后续动作。**协作锁不是systemd原子compare-and-stop**，无法约束绕开它的同账号调用；没有解决真实manager的换代窗口，不能包装裸unit名stop为安全部署方案。
+4. 私有claim、result、finish分开：先留结果后确认租约释放/隔离。未知动作/结果写失败/finish未知保持unverified并要求隔离；完整已成功事件重试仅只读复核，不重复消费/停止/运行命令。缺完成标记或未核实结果拒绝自动接管。若完成标记在已核实释放后写失败，保留不完整状态，不谎称锁仍持有。
+5. 运行预算上限60秒、manager普通调用1.5秒、controller等待15秒，RPC与receipt轮询有界，壁钟和boot时钟共同约束；finish另留预算。仅缩短测试预算可注入。异步超时不代表底层操作被取消；真实外层unit硬超时、guard退出后组回收仍待C3-B设计/验收。
+
+新增20项回归覆盖独立进程交接、同jobId接续且counter仅一次、停止/急停/撤权/到期、控制器硬退出、旧worker配置/socket缺席、重复只读复核、换代/迟到回调/时钟倒退/坏事件/不完整claim/完成ACK和落盘失败。真实Unix worker/MCP与实际PID检查已执行；manager/cgroup为空证据为替身。最终命令、计数与私有原始日志索引见PROJECT_PLAN的C3-A2记录。
+
+**下一步评审输入：** 固定lab unit是否允许所有启停/换代均经过同一owner；若不能约束非参与者，如何拒绝自动stop而保留可诊断的未核实状态；真实实例停止句柄/外层期限及未知动作的人工回退。未形成可接受方案前不提供可安装自动执行器，不把控制器ExecStopPost直接连本原型。普通生产入口仍为进程内Jobs。
+
+
+### P2-C3-A3：真实manager接线决策评审（2026-10-23，未部署）
+
+**本轮结论：** 固定lab服务名不能被描述为“绑定某一InvocationID的停止句柄”。当前A2只适用于代码注入manager；不将它直接套一层systemctl后投产。现有`lb worker-plan`新增stopPolicy，明确realManagerImplemented/automaticUnitStopAllowed/atomicCompareAndStopAvailable/fixedNameGenerationRaceResolved均false；是源码评审说明，不是每次运行探测systemd新能力，也没有执行停止。
+
+**设备与依据：** 本机systemd 245.4-4ubuntu3.24、hybrid，真实manager层name=systemd-v1；只读调用已有用户manager的Introspectable.Introspect，禁止自动激活，3秒预算，只保留选定方法签名与XML哈希，不读Environment或任意unit属性正文。本机StopUnit输入ss、输出o；GetUnitByInvocationID输入ay、输出o；KillUnit输入ssi；StartTransientUnit输入ssa(sv)a(sa(sv))。方法存在不表示已经调用或验证其运行效果。和[systemd v245源码接口表](https://github.com/systemd/systemd/blob/v245/src/core/dbus-manager.c#L2291)相符；新版本在线手册不代替设备实测。
+
+**为什么现有补丁不足：** A轮show得到旧InvocationID，B轮重启同名unit，A再按名字stop时会操作B。再次show只能缩小窗口；GetUnitByInvocationID得到的是unit对象路径，不能推导出“附带旧InvocationID前置条件的停止”；RefUnit保留unit引用，不能据此保证一次运行不换代。按裸PID或读取cgroup.procs后逐个kill也有PID复用/子进程逃逸/组路径重用问题，不能作为等价安全回退。租约只约束遵循它的入口，不是同UID恶意进程的安全边界。
+
+| 路径 | 具体行为 | 结论 |
+|---|---|---|
+| A：保留固定名，只有原RPC自动停止 | 钉住原socket/runtime/PID/授权，RPC失效、组残留或归属变化时返回unverified；禁止自动按名字兜底stop，保留原worker自身绝对期限。 | 可以保持拒绝误停的边界，但无法保证所有残留子进程及时回收，不满足正式stop/panic交付门槛；可作为诊断阶段，不宣称保活完成。 |
+| B：每次执行实例专属临时unit，推荐先离线原型 | worker/controller/guard分别使用生成并登记的受限随机实例名；工作进程不随控制器换代；禁止自动Restart、旧名重用或静默重新创建。所有受管启停经同一owner登记/锁，超时动作隔离，不自动解锁接管。 | 减少受管流程之间误停新实例的风险，适合下一阶段；仍不是原子StopUnit，无法防同UID/root绕过owner重启同一名字。须先确认这个信任边界，不能保证强跨用户/跨项目隔离。 |
+| C：独立身份/专用broker或更强隔离 | 将设备管理总线和执行身份分开，收紧D-Bus/文件/挂载权限。 | 更强边界但涉及账号、系统策略和较大架构调整，本轮不实施，也不以此拖延当前本机功能。 |
+
+**推荐B的具体离线实施单（待owner确认，不是已授权系统操作）：**
+
+1. 新增仅本机的v2 lab实例描述，严格限定三种角色前缀+随机标识+`.service`，不接受外部任意unit名；绑定实际InvocationID、boot/PID/tick、worker runtime、root inode、workspace及原绝对截止。v1固定名绑定和已有测试保持兼容；禁止把v1自动升级为可执行v2。
+2. worker与controller分组，controller可在原worker授权内更换，guard独立组且不等待自身组变空。一次仅一个lab worker；只新增小型私有状态，不创建/复制工程工作区。完成记录和有界清理绑定本次实例，未知状态不得按前缀批量删除或杀同用户进程。
+3. 先用注入manager验证命名碰撞、旧名重用拒绝、未登记名字拒绝、控制器换代、停止前换代、迟到ACK/租约持有者退出、原截止和失败回退。此阶段不调用StartTransientUnit/StopUnit/RefUnit、不新增unit文件、不联网/公开，不切普通Jobs。
+4. 真正manager适配与实机实验另列维护单：所有启停经owner、实际cgroup成员核对、原jobId和计数一次、停止矩阵、guard硬退出及旧实例无残留；需要新的明确维护授权。若同UID外部调用无法排除，归属不明时拒绝自动stop并报告，不将B宣传为强安全隔离。
+
+**预算与自动收尾约束（后续实机门槛）：**
+
+- 原授权截止不变，worker自身到期定时器必须独立生效；启动时RuntimeMaxSec按剩余期限向下约束，不用固定30min替代更早的绝对截止。RuntimeMaxSec不是整个退出过程的墙钟上限，后面还有TimeoutStopSec/SIGKILL与不可中断I/O，不能承诺任意内核状态下瞬间退出。
+- 独立guard逻辑预算最多60秒，外层候选RuntimeMaxSec=60秒、TimeoutStopSec=5秒、KillMode=control-group、Restart=no；外层owner至少预留70秒观测窗口，最终是否组空由真实组/进程核实。该数值是待测设计，不是本轮安装参数或强退出保证。超时语义已对照[systemd v245服务手册源码](https://github.com/systemd/systemd/blob/v245/man/systemd.service.xml#L513)，实机未触发任何期限实验。controller的ExecStopPost只通知，避免与guard形成排序/等待环。
+- stop/panic/撤权/到期优先写原绑定终止标记、关闭该控制器入口，再停止可核验的原执行者；授权已撤销时不得为了清理重新取得新token。动作超时不代表已取消；冻结新run/换代并保留证据，禁止自动续期、重放、恢复公网或接管未知租约。
+- RPC失败/回执缺失/旧组残留均unverified，不把ACK、MainPID0或空ControlGroup当作退出证据。失败回退只撤销本次已核验入口/凭据，保留工程改动和归档；没有可核验目标则停止自动动作，交owner处理。回退不启动普通服务或Tailscale。
+
+**本轮执行与限制：** 只读方法签名核验、现有worker-plan报告改进及相关串行回归；没有真正停止/创建unit、修改持久配置/账号/linger/业务/QA，没有公网测试。测试命令、实际数量及证据索引见PROJECT_PLAN的C3-A3节。候选B改变私有实例模型和生命周期，依owner“重大架构/安全机制变更先讨论”的要求，下一步需确认后才开发离线v2原型，不自动进入C3-B。
+
+
+### P2-C3-A4：v2实例登记与注入manager（2026-10-23，仅离线）
+
+Owner已明确同意A3的B方案先做离线原型。本轮新增`src/worker-instances.cjs`，没有真实systemd驱动或远程工具；v1的严格固定名绑定保持不变。调用方显式提供既有私有目录、原boot/runtime/root inode/授权hash及原绝对截止，不能把这个代码API当成授权工具或自动恢复服务的入口。
+
+**登记契约：** version=2；三个角色仅内部生成受限随机unit名，不接受外部任意名。先allocate保留名字，再bind不可变的InvocationID/PID+boot+tick/组路径/层级，实际启动未实现；同角色只能一个未退役登记，worker在本账本中永不重新分配。旧名字和InvocationID保留作为拒绝重用依据。manager以三种角色的登记generationId取得原代；注册缺席、身份变化、组关系不合格或原scope改变均拒绝，不隐式创建替代者。
+
+**存储与并发：** 不复制工程，仅一个700私有目录内的600 ledger.json/lease.json，更新暂存ledger.next；账本64KiB和32条登记上限，达到上限拒绝，不删除旧名循环复用。文件O_NOFOLLOW/owner/单链接/有界读取，O_EXCL租约+文件/目录sync。账本另存execution.active/complete，消失的lease文件不是自动恢复许可；未知持有者、晚到ACK、进程退出均不自动解锁。没有对恶意同UID/root的文件修改或总线访问提供隔离，也不保证硬件断电或不可中断I/O下的强退出。
+
+**动作契约：** driver仅由本机代码注入，只有inspect(expected)/stop(expected)，没有启动、命令重放或任意target接口。stop前后核对完整原代；driver必须在实际动作边界比较expected。读取超时/换代/ACK但旧组仍非空/完成确认失败时标为未核实，拒绝该lease后续动作。finish成功也会重新观测各登记；先记录complete再删除租约。已核实完成后的unlink/sync失败与未知在途动作不同，不谎称所有失败都意味着锁文件仍在。真实adapter最终仍需外层owner核实guard退出，不能在守卫自身组中等待自己清空。
+
+**授权与截止边界：** 原截止/授权摘要不可在同账本中替换；到期拒绝新allocate/bind，清理原代有独立最多60秒动作预算。该摘要仅用于作用域一致性，v2管理器不读取实时业务配置，也没有命令执行能力；真正事件接线还要复用A2的当前授权与停止优先验证。默认进程内Jobs、v1 C2/A2和600秒命令上限不改变。
+
+**实测与剩余接线：** 新回归含真实独立进程退出后lease拒绝接管；另用真实loopback MCP/Unix worker及实际PID运行一次门控命令，旧controller维护退出、登记新名字、原worker/jobId继续、计数x仅一次，最后清理自身fixture。unit/group/调度是注入证据，不是systemd；本轮不提供可安装unit或可执行管理CLI。数量、命令和原始日志索引见PROJECT_PLAN的A4节。下一步在已批准的离线范围内实现显式v2事件适配与完整停止矩阵，避免把只改schema当成完成集成；真实unit实验仍单独讨论。
+
+
+A4最终验证：10月23日八文件针对性132/132、全量487/487通过，源码/权限前后相同；22项新增v2回归纳入两者。10月25日恢复收尾时确认全量已在23日正常结束且当前源码未变，因此不重复全量；重新只读核查实际unit名/端口/临时目录并更新静态/文档检查。两种日期/启动周期分开记录，不把本机模拟组状态描述为真实systemd结果。详细耗时和私有证据索引见PROJECT_PLAN A4。
+
+
+### P2-C3-A5：v2事件适配和停止矩阵（2026-10-25，仅本机注入driver）
+
+`createInstanceProtocol({registry,manager,generations,stateDirectory})`显式构建v2绑定；manager必须由同registry创建。prepare(realBackend)核查原授权指纹/运行身份，建立C2风格的严格v2绑定和私有登记，返回一次性交接issuer；writeEvent写有界事件；runEvent复用原A2的预算、当前权限/配置/socket钉住、终止优先与结果/完成确认。不存在新增远程工具、环境变量/CLI切换或默认后端选择。
+
+v1的固定名schema、默认lifecycle目录和默认runner保持；v2单独存于`lifecycle-v2-<controller-generation>`，名字必须与登记的三种role/generation完全对应，不把名字映射伪装成v1。共享生命周期类显式接收v2许可/unit schema，默认仍为v1。元数据无命令/原token；沿用原有有界私有记录，新增目录数量受32条登记上限约束，不复制工程。
+
+重要跨层修复：issuer交接期间持有v2 lease，terminal事件必须先落原绑定stop标记，再等manager；否则只在锁后写标记会错过许可发布检查。quiesce中panic的真实本机回归已验证：无permit落盘，原进程/作业停止，旧回执与v2观测全核实后才释放。重复已有事件写入先拒绝，不得额外落stop标记。成功事件重试使用readonly租约观察已退役原代，禁止任何stop与再次许可消费；初次终止处理允许幂等核对已退役原代，所有expected身份仍由driver动作边界核验。
+
+新增回归含真正独立guard进程、真实MCP控制器/Unix worker接续同jobId与计数一次，另有stop/panic/撤权/到期/SIGKILL/变权/换代/伪协议拒绝。guard的组、unit身份与停止调度由注入driver模拟，不能宣称真实systemd控制组隔离、自动启动通知或公网通过；最终测试计数/命令及私有证据见PROJECT_PLAN A5。
+
+后续是受限原生driver的本机代码与具体lab执行/回退单；默认不执行真实方法，旧入口不变。真实unit创建/启动/停止、自动触发和外层guard退出核查仍另需维护授权。协作租约不约束同UID/root绕过owner，systemd245的StopUnit仍没有expected InvocationID条件，前后查询不是原子保护。
+
+
+A5最终结果：九文件针对性144/144（165.72秒）、全量499/499（463.47秒）通过，fail/cancelled/skipped均0，源码/权限前后及两轮之间一致；静态/最终diff通过。普通MCP/daemon inactive、三个正确名称的lab unit未安装，相关端口无监听、临时目录0。完整日志/命令/收尾索引集中在PROJECT_PLAN A5，不将独立本机进程+注入driver描述为真实systemd/公网验收。
+
+### P2-C3-A6：受限原生driver与后续lab执行单（2026-10-25）
+
+已实现`src/worker-systemd.cjs`，显式注入v2 manager；默认只读，默认Jobs/管理CLI/公网未切换。完整代码决策、最终测试与证据索引集中在PROJECT_PLAN A6。新增本机代码不是开机自启，也不是已授权实际StopUnit；worker-plan仍是只读生产接入评审，其realManagerImplemented=false指完整可部署manager仍未交付，不能据此误认为A6源代码不存在。
+
+适配范围仅为本项目登记的生成unit、当前用户管理器树、原boot/root inode/InvocationID/PID启动标记/UID/manager cgroup。实际停止另须allowStop和本进程活动租约/选中generation；无命令行或MCP参数可启用。单次操作1秒总预算，最多128个组目录/64KiB单条文本；systemctl使用固定可执行路径和argv，无Shell。默认只读API可单独复查scope，所有未知状态拒绝，异常文本不会回传原生stderr。
+
+同代残留组不等于已停止。unit接受stop、MainPID=0、父组cgroup.procs为空都不是完成证据；必须核实旧PID不再运行、对应真实manager层旧组和后代为空。协议仍需C2的真实worker停止回执/jobsIdle等证据，driver不代造回执。已删除组或inactive清空InvocationID只证明结合登记的旧PID/组已不运行，不声称重新读取到旧InvocationID。替身测试不等于实际systemd行为和时限验收。
+
+**尚存限制：** systemd245 StopUnit没有expected InvocationID的原子条件（[v245 manager源码](https://github.com/systemd/systemd/blob/v245/src/core/dbus-manager.c)）；生成名字禁止重用+协作租约仍不能约束同UID/root绕过owner。1秒内尚未确认完成的stop将隔离而非重试，已入队动作可能稍后完成；未来真实lab须实测此保守预算并评估是否需要在既有60秒总预算内专门划分停止等待阶段，不能为了通过而跳过组空检查。RuntimeMax属性静态值也不能证明运行实例沿用原绝对截止，必须在启动编排中限制剩余时长。
+
+**下一步本机编排与未来单次lab执行/回退清单（不是现在运行指令）：**
+
+1. owner生成一套worker/controller/guard独立名字；小型临时配置固定原截止、工作区inode、源码与运行身份；不复制工程、不新增公网/业务可写范围，不沿用固定lab名字或旧租约。
+2. 编排器仅构造并验证受限临时unit参数：独立组、无Restart、私有umask、原剩余RuntimeMax；guard独立外层硬期限。原生driver运行在被管理三组之外的owner，guard使用受限owner通道；禁止从自身组直接stop/核验自己的退出。owner通道与launcher均未交付。worker/controller完整身份读回后登记，guard就绪后才允许控制器接任务。启动失败逐个核实自己的原代再回收，不按名字盲stop、不接管未知实例。
+3. 先替身验证创建/登记间失败、超时迟到、重复启动/名字冲突、guard缺席、租约未知、scope变化及有序回退；再复用本机MCP验证同jobId接续和stop/panic，不自行改变普通入口。
+4. 待上述代码就绪，提交一次具体本机维护范围再获授权；此后才调用真实StartTransientUnit/StopUnit。只用合成命令验证分组、一次性交接、终止优先、硬退出、到期和残留检查；不启用真实公网、系统账号、linger或持久unit，不因“继续开发”自动执行。
+5. 收尾只处理本次生成原代：RPC终止/回执、旧PID、每个旧组及unit状态分别核验，记录证据、撤销临时凭据，核实无运行作业才删除自己的fixture。不能核实则保留私有记录并报告未完成，不自动重启、续期或重放。
+6. 本机实测通过后再讨论普通bridge/lb接入；Cloudflare与Funnel只改变传输，文件、命令、Git、归档、权限和终止规则使用同一套服务实现，避免针对平台分支。
+
+A6最终结果（10月25日执行、10月26日复核）：针对性165/165（166.547秒）、全量520/520（471.541秒），fail/cancelled/skipped均0；源码/权限前后及两轮之间一致，当前版本再核对一致。静态/差异检查通过；另有真实systemd只读“合成登记目标不存在”的路径检查，不冒称真实停止。10月26日原服务/daemon仍inactive，无v2临时unit/相关监听或fixture残留；未开启公网或自启。命令、限制与私有证据统一见PROJECT_PLAN A6。
+
+### P2-C3-A7：短窗口启动编排与剩余运行时问题（2026-10-26）
+
+新增`src/worker-launch.cjs`，只由本机代码注入driver，默认没有原生start执行器。固定原context/生成名、持久owner与阶段、worker/guard/controller顺序、二次ready核验、admission门禁和已知原代的逆序依赖回退已实现。原manager在有启动记录时只接受admitted；旧无启动记录的v1/v2流程保持兼容。具体代码、测试计数/证据统一见PROJECT_PLAN A7，不重复建立新报告。
+
+start必须返回读回的完整原代描述，ready必须证明同代、原runtime/授权/期限及控制器未接任务，admit也必须回读同代；accepted=false仅表示确认没有实际派发，其他异常/迟到/未知ACK不自动重试/清理。AbortSignal不能取消已经入队的外部动作，必须由将来的实际driver在动作边界核验；未知状态持久保留，跨进程不抢占。回退只处理已登记原代，guard最后，使用execution lease与停止后真实组空证据，不读命令行/令牌、不按名字stop未知对象。
+
+**必须先解决的运行时矛盾：** A6的guard RuntimeMax=60秒是处理事件的候选硬预算；若在worker启动时将它作为普通常驻守卫启动，长于60秒的任务会失去守卫。本次明确限3～60秒lab窗口，长窗口启动前拒绝；普通MCP不受这个新实验API限制。正式运行时还缺独立owner通道、待命→事件执行状态、admission前生命周期登记与owner/guard自身退出的外层验证，A7未整体交付。
+
+评审可比较“外部owner在事件时创建一次性guard”与“具备明确启动/就绪阶段的守卫”两种方案。不能仅改RuntimeMax常数解决。systemd v245明确区分启动超时和active运行期限，notify还允许EXTEND_TIMEOUT_USEC延长它们，因此不能未经约束把notify等同于硬期限（[v245 service手册](https://github.com/systemd/systemd/blob/v245/man/systemd.service.xml)）。本轮未选择/实现该新生命周期架构、发送notify或调用真实unit方法；应形成具体的owner崩溃/抢占/停止/期限矩阵再讨论。
+
+17项新回归包含真实三子进程、私有worker RPC、loopback MCP文件写入/沙箱命令/新会话同jobId与计数一次；guard职责/控制组/unit身份由fixture模拟。不能把它描述为真实StartTransientUnit、跨控制器进程重启或公网通过。权限、原Jobs、业务/QA与Tailscale状态保持。
+
+A7最终本机结果：十一文件针对性182/182（185.711秒）、全量537/537（492.280秒）通过，fail/cancelled/skipped均0，源码/权限前后及两轮间一致。静态和最终diff通过，实机只读核对原服务/daemon保持inactive、无v2 unit/相关端口/fixture残留。原始日志、命令与私有索引集中在PROJECT_PLAN A7；没有真实systemd启动/停止或公网动作，长窗口运行时与正式后端接入未交付。
+
+### C3-A17：注册前多角色绑定组合核查与修复（2026-10-27，仅本机）
+
+**本轮选择：** 原下一项是registering过渡契约。源码核查与真实三进程组合发现前置缺口：单角色BR1-B屏障成功后已消耗一次性暂停；另一个角色后续bind的共享mutation lease仍可能关闭先绑定入口。先修正同一scope的编排顺序，再讨论注册阶段，避免“单工具正常、完整任务失败”。本轮仅复用已批准BR1/BR1-B规则，没有增加私有请求、延长1500ms、扩大阶段/操作权限或改默认模式。
+
+**实际实现：**
+
+- 新增`src/worker-control-pair.cjs`，只接受真实品牌registry/native driver，没有CLI、MCP工具或生产选项。固定controller/guard两角色，要求同一原owner、launch/status/context、显式v2策略、两个reserved代号及已登记bound worker。worker条件仅是绑定前置，组合成功不是持续worker健康或完整系统就绪证明。
+- 使用内部A15原生/私有观测，固定600 socket的dev/ino及原请求/进程/角色/截止/未放行信息；两个入口均ACK原一次性屏障后，才依次bindcontroller/guard；最后一个mutation结束后才分别finish，防止先恢复的入口遇到后续变更锁。复核两个原生身份、A11controller运行/guard待命阶段、私有绑定摘要和原scope。不消费bootstrap permit或提前获取执行租约。
+- 全局逻辑预算5000ms；进入屏障后采用两个入口最早截止与客户端保守单调1500ms的更早者，所有后续bind/finish共用该边界，不能每角色重新获得1500ms。结束屏障后只做有界只读核验，原T不变。两份ACK有任一缺失就不开始bind。
+- 独占600组事务登记避免竞争；部分成功或未知/晚响应逐角色保留bound/unknown，结果controlsBoundVerified=false，不宣称原子事务、不undo/retire、不按名字stop、不重放。未恢复的屏障按原截止自行关闭；已恢复入口仍只读，不代表整组获准。单角色API和v1默认保持，但完整两角色启动应采用组协调器，不能把两次单角色bind串成完整启动链。
+- 新增三进程共享scope的fixture：先预分配全部代号、固定launch-status.generations，再验证/绑定worker，然后启动两个真实私有入口；systemctl/proc控制组和manager时序仍为替身。没有创建真实unit、开放公网、改业务/QA/外部工程/账号/linger或普通Jobs。
+
+**新增回归11项：** 300ms原owner mutation锁复现先绑定角色关闭；v1/v2组三进程存活且原worker RPC可用；guard坏阶段前置拒绝；第二个bind失败/迟到；绑定中原生Invocation更换或原guard退出；竞争协调器只执行两次绑定；worker未绑定/伪造driver拒绝；手动改registering仍关闭两个入口。成功后全部三角色bound，但launch仍starting、无lease，普通manager.acquire拒绝STARTUP_INCOMPLETE，READY/admission/部署均false。
+
+**验证进展：** 首轮复现1/1、正向组合3/3、扩展10/10通过；最终针对性/全量、静态及收尾待写入。没有把manager/cgroup替身算作原生unit或公网验收。
+
+复现：`nice -n 10 node --test --test-concurrency=1 test/worker-control-pair.test.cjs test/worker-control-binding.test.cjs test/worker-control-observation.test.cjs test/worker-native-control.test.cjs`；全量`nice -n 10 node --test --test-concurrency=1 test/*.test.cjs`。
+
+**注册阶段核查与下一项契约：**
+
+1. 现有createBootstrapScope/permit是原owner进程内的WeakMap对象能力，要求三角色bound及registering；prepareBeforeAdmission使用受限的只读准备租约。不能将普通JSON凭证或组结果文件当作该能力，不能把permit通过RPC序列化后假定等价。
+2. 当前私有入口固定starting及原status，改registering会关闭；登记期间的准备租约与状态变化也会触发旧门禁。不能简单把scope.phase改成集合或容忍任意execution lease；BR1-B的一次性绑定暂停已消费，不能重用或延长为注册窗口。
+3. 现有createInstanceLauncher按角色逐个start后立即bind/ready，与两个入口先启动再组合绑定的顺序不同。不能在某个单角色driver.start里偷偷预启另一个角色，必须明确记录各角色attempt、group绑定及部分启动失败的接线/回退契约；本轮不改旧launcher，也不把组辅助方法当作可直接替换的native start driver。
+4. 下一项先形成显式选择的注册过渡执行单：固定原owner/launch、完整三角色代号/原生身份及原T，清楚区分“登记中的拒绝响应”“登记完成但未放行”和admission；明确原owner进程内permit的消费/回执复核责任、登记准备租约的核验、单次窗口/最迟截止以及崩溃/未知回执的处理。需要扩大阶段或操作例外时先按具体方案评审，再落代码；本轮未改变这些门禁。
+
+后续仍需guard与原owner受限事件/清理通道、实际主进程一次READY/manager接收、owner外层期限、完整native driver与正式Jobs接入。当前普通MCP命令跨服务重启保活未正式落地；真实unit维护/公网按具体执行单单独授权。
+
+### C3-A16：BR1与BR1-B绑定屏障实现（2026-10-27，仅本机）
+
+**授权与状态：** owner分别批准BR1“显式绑定后只读”和BR1-B“私有绑定屏障”，范围均仅本机实现/回归。本轮两部分本机实现与回归已完成；全量673/673通过，随后锁分类加固的最终源码针对性51/51通过，详细顺序及限制如下。下方BR1草稿与BR1-B待评审段保留为当时历史，不代表仍待同一授权。未启停真实unit/daemon、公网、普通Jobs或业务/QA/外部工程/账号/linger。
+
+**实际实现与兼容边界：**
+
+- `src/worker-native-control.cjs`新增本机提交器显式bindingPolicy=pinned-readonly-v1，对应严格v2私有请求。默认仍写原v1请求，v1固定入口GET-only、绑定后关闭行为保持。非法版本/策略/额外字段拒绝；原scope、权限、owner和原截止不变，没有新增MCP工具或普通lb开关。
+- v2仅在starting阶段接受reserved→自身原PID/boot/start的bound，固定完整原生observed身份；退回reserved、retired、换PID/start/Invocation/group或原代/配置/root/owner/status变化关闭自己的入口。原Bearer认证/600 Unix socket保持，v2 GET /info增加bindingState/固定字段身份摘要，不输出凭据；始终不放行MCP、命令、READY或admission。
+- 新增`src/worker-control-binding.cjs`本机协调器：内部A15原生与私有双重观测，不接受外部JSON为证明；独占600文件登记、单次bind后复核原生inspect/A11阶段与期限/RPC绑定摘要及原scope。结果只表示identityBoundVerified，不是readiness；绑定后失败保留bound/unverified，未取得初始身份或绑定回执不确定时为unknown。不自动重试、退回reserved、重跑任务或按裸名stop。
+- 修复经实际失败确认的锁竞态：registry.bind内部的mutation lease可能与入口100ms轮询相撞。BR1-B仅v2增加固定私有Bearer POST /prepare-binding与/finish-binding；prepare核对原scope无锁、原请求/代号及自身预期身份，进程内原子进入一次性paused并返回nonce，避免文件半写入通知。暂停期间普通GET /info拒绝，只有原nonce、锁已释放、绑定完整身份与原scope一致，才恢复只读查询。
+- 屏障最多1500ms且取原截止/controller较短提交期限的更早者；独立定时器和前后双时钟核验兜底，不能重复prepare、延期或在过期后finish。暂停中的拒绝响应专用scope视图只供轮询检查，普通helper/提交/claim/manager仍拒绝租约；执行租约、其他owner锁、授权/owner/root/阶段或身份变化关闭。暂时半写入/不可解析锁只可在已确认的暂停窗口内保持拒绝响应，finish只要文件仍存在便拒绝，含空文件或JSON null；不会将不确定锁当作授权。
+- 整体逻辑预算5000ms、普通步骤1000ms、bind最多1500ms；晚ACK不继续finish、保留unknown，入口暂停到期关闭，后续即使ledger晚绑定也不伪称已恢复。只新增少量私有记录，不复制工程。private POST是本机协调协议，不是远程操作工具；沿用同UID协作边界，不声称对同账号/root强隔离。
+
+**验证进展与证据边界：** 首批v1/v2基本链7/7通过，扩展50项出现1次失败、随后21项3次失败；保存草稿22项原始日志为18通过/4失败，并用“原owner mutation锁300ms”确定复现入口关闭。均发生在绑定准备/后核验，不冒称安全失败回退。BR1-B完成后22/22及三文件43/43通过；独立定时器与故障矩阵补齐后结果如下。
+
+| 实际验证顺序 | 结果与覆盖边界 |
+|---|---|
+| 初轮三文件针对性 | **50/50，63.282秒，exit0**；失败/取消/跳过0 |
+| 全量串行 | **673/673，619.989秒，exit0**；失败/取消/跳过0，包含A15的636项、前置门禁2项和当时新增绑定35项 |
+| 收尾分类加固的修改前复现 | **1项失败，exit1**，原始classification-red.log；JSON可伪造普通对象解析标记，使执行锁未及时关闭，但暂停期间始终无状态查询或操作权限 |
+| 最终源码三文件针对性 | **51/51，66.145秒，exit0**；新增标记伪造用例通过，含最终绑定/门禁/worker提交回归，失败/取消/跳过0 |
+| 最终静态、测试语法、只读worker-plan及diff | **exit0**；worker-plan inspectionComplete=true、serviceActionsPerformed=false、deploymentReady=false，仅本机绑定/屏障原型标记true |
+| 实机只读收尾 | MCP/daemon inactive/MainPID0；3个lab单元未安装，v2列表/相关fixture为空，6793/18793/18794无监听，Linger=no |
+
+**测试源码边界：** 初轮targeted/full前后及两轮之间源码/权限一致。全量之后只收紧了两个模块中的内部锁分类标记（改为JSON无法伪造的Symbol）并新增一项回归，默认路径/协议/时限未扩大；final回归前后与最终当前源码一致。未重复运行新增用例后的674项全量，因此不宣称最终全量674/674已通过。锁存在时finish仍拒绝，分类收紧只让伪造的执行锁更早关闭。
+
+最终证据：`~/.local/state/localbridge-linux/development-checks/binding-barrier-0663e6ee-bbc1-499c-9e44-bb2fafe4283e/`，含targeted/full/final原始日志、退出码/时间、源码与权限快照、classification-red.log、final-static/语法/worker-plan/diff、postcheck.json、summary.json和最后文档摘要。新源/测试644，私有目录700/文件600。预检负载0.65/0.52/0.68、MemAvailable约6.69GiB；nice10串行，收尾SoC33.307°C、可用内存约6.73GiB。未安装依赖、复制工程、Git提交或真实unit/公网验收。此前失败日志保留在`development-checks/pinned-binding-c32b5879-ead9-4e6e-ac68-2c8eb60c751e/draft.log`，不以重跑掩盖问题。
+
+新增测试覆盖两角色×v1/v2控制组、默认模式与未确认策略、完整固定身份/阶段/权限/root/owner/锁变化、绑定后RPC失败、未知/晚绑定回执、暂停时拒绝查询、部分锁、释放后恢复、nonce重复/错误、暂停绝对到期/晚finish、锁未释放/执行锁/空或null锁/其他owner锁/身份替换/撤权、旧模式不暴露POST及错误凭据不触发暂停。保留旧门禁两项回归；真实子进程/Unix HTTP与worker RPC为本机集成，systemctl/proc控制组/manager时序由替身提供，无真实unit、sd_notify或公网新证据。
+
+复现：`nice -n 10 node --test --test-concurrency=1 test/worker-control-binding.test.cjs test/worker-control-binding-review.test.cjs test/worker-submission.test.cjs`；全量`nice -n 10 node --test --test-concurrency=1 test/*.test.cjs`。
+
+**下一项：** 先形成registering阶段的具体授权/只读状态与固定代过渡契约，连接controller/guard在绑定后的生命周期登记；普通租约/admission仍禁止提前使用。随后补guard与原owner受限事件/清理通道、实际主进程一次READY与manager接收证据、owner外层期限和下一代编排。若涉及扩大阶段/操作权限，先形成具体评审；当前不直接扩展starting门禁。完整nativeStart、nativeReadyNotification、runtimeMutation、deploymentReady仍false，普通MCP命令跨服务重启保活仍未正式接入；真实unit维护/公网另列执行单。
+
+### C3-A16/BR1 草稿阻断与BR1-B原评审（历史，BR1-B现已批准）
+
+Owner已明确同意BR1仅本机实现与回归。本轮已实现显式v2/pinned-readonly-v1请求、严格原身份固定、可选bound只读检查及一次绑定协调器草稿，v1行为保持。新增`src/worker-control-binding.cjs`；默认旧请求仍在绑定后关闭，没有普通MCP/Jobs接入、READY、真实unit或公网动作。**本轮原型尚未验收通过，不标记绑定功能完成。**
+
+**已实现：** v2仅通过本机提交器显式选定，严格请求版本/键集合与策略校验；原固定入口/argv/权限/截止不变。入口仅在starting中接受自身PID/boot/start的reserved→bound，固定完整observed身份，变化/退回/retired拒绝；v2 GET /info增加绑定状态与规范化身份摘要。协调器内部调用A15观测并再次核查原scope/socket，独占600登记、单次bind、绑定后原生inspect/A11/RPC及scope复核；超时后保留unknown，绑定后失败保留bound/unverified，不重试或回退。无法取得初始身份时也明确unknown，不冒称未绑定。
+
+**实际发现的阻断：** 首批两角色×两控制组及旧模式7/7通过，但扩展矩阵50项出现1次准备绑定失败，随后21项出现3次post-bind/unverified。定位到`Registry.mutate()`调用`lock('mutation')`，创建普通lease.json；暂存入口100ms检查中的nativeLaunchScope拒绝任何租约，因此自己的正确bind有概率触发自己的关闭。新增确定性场景：仅由原owner持有mutation锁300ms，v2入口也关闭；解锁后不会自行恢复。这是未完成的绑定协调契约，不是通过重跑可证明消失的问题。已有失败仍保留，不把早期成功算作完整通过。
+
+**当前验证记录：** 草稿/默认回归及静态/收尾结果待补；没有为此扩大期限、关闭租约校验或自动重新启动进程。worker-plan将nativeControlPinnedBindingPrototypeImplemented置false，并报告LOCAL_DRAFT_MUTATION_RACE_UNRESOLVED，完整启动/READY/部署标记仍false。
+
+**BR1-B具体补充方案（待owner确认后实施）：**
+
+- 仅对显式v2增加两个固定的私有、Bearer验证的绑定屏障请求：prepare-binding和finish-binding；不接收命令、任意路径/单元或操作选择，不注册MCP工具。v1保持GET-only和绑定后关闭。
+- prepare要求当前无租约、原owner/scope/原代/授权/根/截止有效，预期绑定身份必须属于自身原PID/boot/start；一次性nonce绑定原请求与身份摘要。入口进程内原子进入paused，不依赖有部分写入窗口的文件通知；ACK后原owner才可调用普通registry.bind。每实例仅一次准备，暂停最多1500ms且不超过原截止，不重建时钟或重试窗口。
+- paused期间所有普通状态查询拒绝，不提供MCP、命令、READY或admission；它仅避免将本次变更锁误当作需要立即销毁入口的事件。暂停时仍检查原授权、owner、根、阶段和原截止；发现执行租约/权限或身份变化立即关闭。暂时无法解析的锁只允许保持拒绝响应至暂停截止，不能视为有权限。**这会改变暂停期间“不确定租约立即关闭”的现有退出语义，故需追加评审。**
+- finish必须携带原nonce，在暂停截止前确认锁已释放、原scope有效、ledger已绑定原预期完整身份，然后固定该身份恢复只读查询。锁未释放、未知绑定、身份不符或超时均关闭自己入口；不退回reserved、不按名字stop、不重跑命令，保留bound/unknown证据。暂停到期自动关闭，不自动恢复，晚finish无效。普通manager和全局lease规则不变。
+- 协调器预算仍整体5000ms、每次普通请求1000ms、绑定及屏障绝对窗口最多1500ms；prepare/finish只限当前本机原型与替身/私有RPC验证，不启停真实unit、公网、业务/QA/账号/linger。需要新增prepare/finish/到期/未知锁/原owner消失/原nonce重复/身份替换及旧模式回归。私有凭据仍在原目录，沿用同UID协作约束，不宣称peer PID的内核认证或强隔离。
+
+BR1-B未确认前不新增屏障接口、不容忍未知租约继续查询、不将草稿接入普通服务。下一步仅在确认后实现并验证该协议，再继续READY/事件和正式后端。
+
+### P2-C3-A16：BR1原评审方案与门禁回归（BR1已批准，以下为批准前记录）
+
+**本轮执行状态：** 已核查并准备具体过渡方案、补充现有门禁的真实子进程回归；没有修改运行时门禁或实现绑定协调器。A15要求“任何阶段例外须按具体方案评审”，owner也要求安全机制/重大生命周期变更先讨论，因此本轮先完成可复查结果，再请求批准接入。不是已完成绑定后核验。
+
+**根因与现状：** `nativeLaunchScope`默认只接受reserved；`startNativeControl.check`还要求当前scope与进入时scope全等。仅在外层传allowBound无法解决：entry.state/observed改变仍会触发关闭。若直接删全等或统一扩大phase集合，会使身份换代或注册/放行阶段悄然进入暂存入口。当前bind只登记身份，不代表准许运行，不能把关闭误报为回退成功。
+
+**拟议方案BR1（仅本机代码与替身回归，需确认）：**
+
+1. **默认兼容与显式选择。** 保留当前v1请求和固定入口行为。仅由本机、显式注入command的提交器选择新的私有v2请求形状（固定bindingPolicy=pinned-readonly-v1），仍使用原固定程序/角色/私有目录argv。新请求严格校验与独占600记录、原请求摘要关联；未知版本/策略拒绝。无远程开关、MCP工具或用户配置迁移。
+2. **唯一允许过渡。** 新模式仅接受starting阶段中的reserved→bound。owner、launch/status、代号/单元、workspace/runtime/授权/原截止和根inode保持；bound.observed必须匹配进入记录及当前进程自身的PID/boot/start。首次接受后在进程内固定完整observed身份，后续任一字段改变、退回reserved或retired均关闭自己入口。GET /info在新模式附加bindingState和规范化身份摘要供原owner核对，不返回原凭据或配置正文。v1不增加例外。
+3. **先观测再绑定再复核。** 新本机协调器内部执行A15原生/私有双次观测，不接受调用方JSON作为绑定证明；核对原scope及socket后仅bind原代。绑定后重新核实原生身份、A11期限/角色阶段、私有进程自报的bound身份摘要及原scope。guard仍为activating/start，不发送READY；controller仍禁止MCP/命令/放行。
+4. **失败与不确定性。** 一次事务独占私有记录，每步1000ms、bind最多1500ms、整体逻辑预算5000ms；超时/晚响应不自动继续或重试。绑定后失败保留bound/unverified，未知绑定回执保留unknown，禁止伪称回退、退回reserved或按裸名stop。原到期/撤权/owner变化/未知租约关闭规则保持，不重置时钟或期限。
+5. **范围与未授权内容。** 只实现本机原型、注入manager/proc/cgroup和本次真实Node私有RPC测试，不创建/启停真实unit、不开放公网或改业务/QA/账号/linger。即使成功，controllerAdmitted/readyNotificationSent/deploymentReady仍false；不进入registering/admitting、不接guard事件/清理、不接普通Jobs。私有记录少量700/600，不复制工程；沿用同UID协作边界，不声称强隔离。
+
+**接入前后回归要求：** 保留本轮v1绑定即关闭的两角色回归；新模式覆盖原生观测→bind→自报身份一致、换PID/start/Invocation/cgroup/代号/原owner/根/授权/状态拒绝、bound→reserved/retired拒绝、配置未选择仍关闭、晚ACK/未知绑定不重试及guard不提前READY。只有本机回归通过才考虑后续角色注册/事件/admission；真实unit维护另列执行单。
+
+**已执行验证：** 新增`test/worker-control-binding-review.test.cjs`两项，真实独立controller/guard及私有GET /info，先取得A15快照，再在本次临时registry中绑定正确自身身份；验证旧门禁拒绝、自己的socket关闭、原bound记录保留、launch仍starting/无租约、worker RPC继续可用。原生show/cgroup由替身提供，无真实unit动作。三文件针对性 **29/29通过，31.840秒，exit0**，失败/取消/跳过均0；源码/权限前后摘要一致。`npm run check`、新增测试语法和最终`git diff --check`均exit0。与A15最终摘要比较，src/scripts/package及单元模板运行时代码未改变；本轮仅新增回归和更新文档，因此未重复全量，636/636仅为A15历史基线，不宣称本轮638项已跑。
+
+只读收尾：MCP/daemon inactive/MainPID0，3个lab单元未安装，v2列表/相关端口/临时fixture为空，Linger=no；没有真实unit或公网动作。证据为`~/.local/state/localbridge-linux/development-checks/binding-review-17b583d5-088a-489a-be55-6c8b3d3941ca/`，含targeted原始日志/退出码/时间、源码与权限快照、static/语法/postcheck/diff-check、summary.json，目录700/文件600。
+
+复现：`nice -n 10 node --test --test-concurrency=1 test/worker-control-binding-review.test.cjs test/worker-control-observation.test.cjs test/worker-native-control.test.cjs`。
+
+**下一步门槛：** owner确认BR1后再实现新模式及绑定协调器；确认前保持当前运行时与v1关闭语义。未确认不自动启动真实服务或改门禁。
+
+### P2-C3-A15：controller/guard身份发现与只读阶段核验（2026-10-27，仅本机原型）
+
+**完成范围：** 承接A14，新增角色限定的`discoverControl`和`src/worker-control-observation.cjs`，把controller/guard的原生身份、私有GET /info及原截止阶段关联起来。结果是reserved阶段的当次只读快照，不bind、不发READY、不取执行租约、不admit或stop。未安装/启停真实单元、公网或daemon，不改业务/QA、普通Jobs、外部工程、账号/linger。
+
+**核查与实际修改：**
+
+- 核查发现A14暂存进程只在starting/reserved下提供状态；若现在直接bind，它会拒绝原状态继续查询并关闭。当前先完成只读身份/阶段证明，不为凑齐就绪流程而放宽入口门禁。绑定后如何继续核验、何时进入registering/admitting仍需显式过渡契约。
+- `src/worker-native-control.cjs`抽出原请求验证供入口/发现共用；新增`inspectNativeControlStart`，只允许原owner当前进程，核对原boot/UID/PID/start、根inode、授权、原代/请求摘要、完整queued结果与进入记录、实际进程存活及原双时钟。未来派发时间拒绝；未知结果/租约、已bound代号和变化状态仍拒绝。未给普通submit/claim增加例外。
+- `src/worker-systemd.cjs`新增默认关闭的`discoverControl(role)`，只接收controller/guard及本scope生成名。双次读取固定unit属性与真实形状proc/cgroup，核对MainPID/InvocationID/UID/start、独立组、成员、固定类型/通知范围、精确RuntimeMax/TimeoutStart、原私有scope前后一致。仅查询show，无启动/停止动作；旧inspect仍要求bound。
+- controller严格要求exec/none、active/running；guard严格要求notify/main、activating/start且ActiveEnter=0。用A11原wall/monotonic锚点核对观测时间与原截止，按角色保存verifier，时钟回退后拒绝后续观测而不重新锚定。此阶段不接受guard已运行或提前ActiveEnter。
+- 新观察器先发现，再用原Bearer读取固定600 Unix socket的GET /info，核对原角色/launch/代号/请求摘要/实际进程/runtime/截止与未放行/未通知标记；固定socket dev/ino，返回后再次发现并复核scope/socket。默认HTTP限1000ms和4096字节，单步1000ms/整体逻辑预算5000ms；并发观察拒绝，迟到响应不能启动绑定或后续阶段。仅输出白名单结果和失败阶段，不转发token、原始RPC或异常。
+- 成功为identityVerified/phaseVerified=true，snapshotOnly=true；bound/readinessVerified/readyNotificationSent/controllerAdmitted/deploymentReady全部false。允许重新发起只读观察，不持久堆积快照或复制工程。worker-plan仅新增control discovery/observation原型标记，完整nativeStart/READY/runtimeMutation/deploymentReady保持false，普通MCP工具与用户命令不变。
+
+**初学者说明：** 这一步是在比对三份“身份证”：启动时的私有登记、Linux进程/单元身份、进程自己返回的身份。三份匹配还需确认controller已运行、guard仍等待READY；它只证明当次看到的状态，尚未授予进程新的操作能力，也不代表已经完成跨服务重启保活。
+
+**新增验证：** 16项，使用真实独立worker/controller/guard子进程和真实Unix HTTP；systemctl属性、manager时间戳和v1/v2控制组由注入替身提供。覆盖两角色×两控制组、默认关闭/伪造driver、PID/运行预算/启动预算变化、提前READY阶段、RPC错误角色/runtime/放行声明、发现中换代或状态变化、未知提交、过宽socket在送凭据前拒绝、迟到响应/并发以及时钟回退后持续拒绝。首批13/13、补齐后16/16通过，工具摘要已审阅；全部最终用例亦保存在下述原始日志中。
+
+| 最终验证 | 实际结果与边界 |
+|---|---|
+| 四文件针对性回归 | **71/71，50.439秒，exit0**；失败/取消/跳过0，包含新增16项及原入口/worker就绪/原生适配回归 |
+| 全量串行回归 | **636/636，560.752秒，exit0**；失败/取消/跳过0，包含原620项和新增16项 |
+| 源码/权限摘要 | targeted/full前后及两轮之间一致，最终当前源码相符；新增模块/测试/fixture644，私有证据700/600 |
+| `npm run check`、新增测试及fixture语法、最终`git diff --check` | **exit0** |
+| 实机只读`scripts/lb worker-plan` | **exit0**；inspectionComplete=true、serviceActionsPerformed=false、deploymentReady=false；新增discovery/observation仅原型标记true |
+| 实机只读收尾 | MCP/daemon inactive/MainPID0，3个lab单元未安装；v2列表/临时fixture为空，6793/18793/18794无监听，Linger=no |
+
+私有证据：`~/.local/state/localbridge-linux/development-checks/control-observation-70e9cdc2-45e4-4ea9-8295-fc744e7eb316/`，含targeted/full原始日志、命令/时间/退出码、源码及权限前后摘要、static/测试语法/fixture语法/worker-plan/diff-check、postcheck.json与summary.json。预检负载1.41/0.80/0.32、MemAvailable约6.70GiB；nice10串行，收尾SoC34.230°C、可用内存约6.74GiB。无本轮测试失败、Git提交、依赖安装或真实unit/网络配置修改。真实私有HTTP与本机进程是集成证据，manager时序与控制组为替身；未执行新公网MCP/网页、sd_notify或真实manager硬期限验收，不能以本轮结果宣称正式保活落地。
+
+复现：`nice -n 10 node --test --test-concurrency=1 test/worker-control-observation.test.cjs test/worker-native-control.test.cjs test/worker-readiness.test.cjs test/worker-systemd.test.cjs`；全量`nice -n 10 node --test --test-concurrency=1 test/*.test.cjs`。
+
+**剩余与下一项：** 先明确并实现“绑定固定代后仍可只读核验、但继续禁止操作/放行”的入口过渡，确保绑定对象必须是自身原PID/boot/start且scope/原截止/授权不变；任何阶段例外须按具体方案评审，不直接放宽starting门禁。随后接guard与原owner的受限事件/清理通道、controller admission、实际主进程一次READY及manager接收证据、owner外层期限和下一代启动编排。完整native driver及正式Jobs接入仍未完成，真实unit维护与公网验收仍需独立执行单。权限模型继续是同UID协作约束，无跨账号或内核强隔离新证据；当次快照不能作为持续健康或原子停止证明。
+
+### P2-C3-A14：controller/guard固定受限提交与私有暂存入口（2026-10-26，仅本机原型）
+
+**完成范围：** 承接A13，补齐controller/guard的固定启动提交、一次性私有进入记录和可查询的未放行状态入口。新增`src/worker-native-control.cjs`，不把暂存入口冒充实际MCP controller或可执行清理的guard。无真实systemd-run、单元安装/启停、公网、普通Jobs切换、业务/QA/外部工程/账号/linger修改。
+
+**实现与技术决策：**
+
+- 提交必须显式注入command并选定controller或guard，没有真实执行默认值；拒绝root/非Linux、任意角色/单元/程序/额外属性、已中止请求、活动/未知租约和变化的根/授权/owner。`worker-submission.cjs`将原只读scope复用为角色限定的本机辅助方法，worker原默认与reserved门禁保持。
+- 固定`systemd-run --user --no-block`、生成单元名、Node和内部入口，argv只含固定角色与私有目录。原owner须当前提交进程，原boot/PID/start/UID、launch、代号、根inode、授权摘要和starting阶段持续匹配。固定control-group、无重启、0077/NoNewPrivileges、PATH/用户bus，清除Node/LD/Bash启动环境注入项；不把token或任意命令放argv/回执。权限模型沿用同UID协作边界，未建立跨账号或内核身份隔离；仅新增少量私有记录，不复制工程。
+- 从原wall/monotonic锚点扣除1500ms进入预算和5ms舍入余量。controller RuntimeMax不超过剩余原期限及调用方较短预算；guard固定Type=notify/NotifyAccess=main、RuntimeMax=60秒，启动等待取重新计算的原截止与较短调用方值，不重新给完整窗口。guard暂存入口不发送READY，事件执行预算尚未消费；其本机入口在原T到期关闭，不用60秒当常驻时长。启动排队的真实manager时序仍须A11核实和真实单元验收。
+- request/outcome/entered均独占600写入并fsync；并发只允许一次派发。1000ms提交预算、异常/未知/非零/畸形或迟到ACK均保留unverified，不自动重试或按裸名字stop。queued仍然identityVerified/readinessVerified/deploymentReady=false，不形成可供launcher放行的start结果。
+- 每角色独立600 Unix socket，仅允许带原Bearer凭据的GET /info，不开放TCP/MCP端口；拒绝Origin、请求体、POST、admit/stop等路径。状态只含原角色/代号/launch/进程身份/原截止/请求摘要，始终admissionClosed=true、readyNotificationSent=false、deploymentReady=false，不返回token或工程文件内容。限制连接数和请求等待，重复入口不能接管已有记录/socket。
+- 每次有效查询重新检查原scope、授权和双时钟；100ms串行检查在撤权、owner消失、状态变化或到期后关闭自己的socket，controller额外遵守较短提交预算。关闭不删除原记录、不停止worker或其他进程。此暂存入口只接受starting阶段；未来过渡到正式注册/放行必须显式实现，不能靠放宽状态检查临时接线。
+
+**初学者说明：** 可以把它看作后台进程的“报到窗口”：确认是谁、属于哪次运行、是否仍获授权。它还没有领取执行清理或提供MCP的权限。guard的Type=notify也不表示已经通知systemd就绪；本轮明确不发送READY，避免过早启动60秒执行计时。
+
+**验证：** 新增11项，真实独立controller/guard暂存进程与Unix HTTP查询，systemd调用由替身转为本次Node子进程；原worker仍使用真实私有RPC/沙箱。覆盖固定参数/证据权限、不合法计划与默认拒绝、缺少/错误凭据、无操作路径、重复入口、并发一次提交、未知/迟到ACK、撤权、原时钟预算/较短controller期限与根/租约变化。早期测试文件缺一个闭合括号，首次测试加载失败；修正后初次三文件35/35通过。加入非root入口限制后的最终结果如下，未将本机结果计为真实单元、控制组、systemd通知或公网测试。
+
+| 最终验证 | 实际结果与边界 |
+|---|---|
+| 三文件针对性回归 | **35/35，29.234秒，exit0**；包含新增11项和worker提交/就绪原24项 |
+| 全量串行回归 | **620/620，555.844秒，exit0**；失败/取消/跳过均0，含原609项及新增11项 |
+| 源码/权限摘要 | targeted/full前后及两轮之间保持一致；新增源文件与测试644，私有证据700/600 |
+| `npm run check`、新增测试语法、最终`git diff --check` | **exit0** |
+| 实机只读`scripts/lb worker-plan` | **exit0**；inspectionComplete=true、serviceActionsPerformed=false、deploymentReady=false；仅control submission/staging原型字段true，完整启动与READY标记仍false |
+| 实机只读收尾 | MCP/daemon inactive/MainPID0，3个lab单元未安装，v2单元列表/临时fixture为空，6793/18793/18794无监听，Linger=no |
+
+私有证据：`~/.local/state/localbridge-linux/development-checks/worker-control-23d56897-c655-40f8-b901-b122e856725f/`，含targeted/full原始日志、命令/时间/退出码、源码及权限前后摘要、static/测试语法/worker-plan/diff-check、postcheck.json和summary.json。预检负载1.01/1.32/1.12、MemAvailable约6.62GiB；串行nice10，收尾SoC27.769°C、可用内存约6.72GiB。未安装依赖、复制真实工程、Git提交或恢复服务。manager替身只表达固定提交参数，不证明实际systemd排队、TimeoutStart、READY计时或硬退出；完整原生链与公网仍待验证。
+
+复现：`nice -n 10 node --test --test-concurrency=1 test/worker-native-control.test.cjs test/worker-submission.test.cjs test/worker-readiness.test.cjs`；全量`nice -n 10 node --test --test-concurrency=1 test/*.test.cjs`。
+
+**剩余与下一项：** 先补controller/guard暂存进程的原生身份发现、私有状态关联及角色阶段核验，随后实现guard与原owner的受限事件/清理通道和controller放行门禁；继续补实际主进程一次READY与manager接收证据、owner外层期限及下一代admission。当前GET /info不是操作通道，不具备guard执行或controller MCP功能；完整nativeStart、nativeReadyNotification、runtimeMutation、deploymentReady仍false。普通MCP/Jobs和日常命令保持，不能宣称跨服务重启保活已正式落地。真实unit维护/硬期限验收和公网部署仍按具体执行单单独确认。
+
+### P2-C3-A13：reserved worker身份发现与只读就绪证据（2026-10-26，仅本机原型）
+
+**实际完成：** 承接A12下一项，新增`src/worker-readiness.cjs`，将原始私有提交/进入证据、原生身份发现、私有RPC、bind及A11激活期限核验组合为一次worker证据事务。未创建真实systemd单元，不安装服务、自启或公网；普通MCP/Jobs与业务/QA配置保持。源码检查器新增worker discovery/readiness原型字段，完整nativeStart、READY通知、runtimeMutation及deploymentReady仍为false。
+
+- `src/worker-submission.cjs`复用严格请求校验，新增原owner进程限定的只读检查；要求原boot、根inode、授权摘要、starting状态、reserved代号、queued结果、进入记录与实际PID/start一致，无活动或未知租约。仅最终复核显式允许同代bound身份，不扩大普通submit/claim权限。
+- `src/worker-systemd.cjs`新增默认关闭的`discoverWorker`，只查询原生成worker名。双次核对InvocationID、实际MainPID/UID/start、独立控制组、v1/v2组成员、Type=exec/active/running、固定启动预算与精确RuntimeMax；采样变化拒绝。发现只返回身份，不bind、不stop。旧inspect仍要求bound，不为reserved放宽旧门禁。
+- 就绪事务先核对600私有socket的设备/inode、RPC运行实例/工程根/工作区/截止/真实进程身份/沙箱模式，再重做原生发现及私有状态核验。仅原身份完全一致后bind，随后运行A11激活时间核验并再次检查原生进程与RPC。单步1000ms、bind1500ms、整体逻辑预算5000ms；超时不继续后续阶段，迟到结果不自动恢复事务。
+- 少量私有证据独占600写入并fsync，单事务只运行一次，不复制项目、不记录token/RPC正文。成功仅为workerReadinessVerified=true的当次快照，controllerAdmitted/deploymentReady=false。失败按固定阶段保留unverified；绑定后失败保留bound记录，绑定响应不确定则标unknown，不伪称回退，不按裸名称停止或自动重试。原控制器admission和普通租约门禁不变。
+
+**初学者说明：** 启动器收到“已排队”并不表示正确进程已经就绪。本轮把“看到原生进程身份”“RPC确认同一worker”“登记身份”“核对原截止”分步衔接；只登记worker身份还不足以允许整套系统运行，controller和guard仍需完成各自契约。
+
+**验证范围与结果：** 新增11项回归，使用真实独立Node worker与私有RPC，systemctl/proc控制组/manager时间戳由替身提供。覆盖v1/v2、默认关闭/伪造driver、PID/时长/类型不匹配、RPC运行实例错误、两次发现换代、绑定后激活或最终RPC失败，以及迟到RPC不绑定/不复用事务。早期2项中v2失败来自fixture漏模拟控制组根cgroup.procs，补全替身后11/11通过；未因此修改生产门禁。
+
+| 最终验证 | 实际结果与边界 |
+|---|---|
+| 新增针对性回归 | **11/11，9.202秒，exit0**；工具输出摘要，原始最终用例亦包含在full.log中 |
+| 全量串行回归 | **609/609，469.688秒，exit0**；失败/取消/跳过均0，包含原598项和新增11项 |
+| 源码/权限快照 | full前后摘要一致，新模块/测试/fixture为644，私有证据700/600 |
+| `npm run check`、新增测试/fixture语法、`git diff --check` | **exit0** |
+| 实机只读`scripts/lb worker-plan` | inspectionComplete=true、serviceActionsPerformed=false、deploymentReady=false；discovery/readiness仅原型字段true |
+| 实机只读收尾 | MCP/daemon inactive/MainPID0，三个lab unit未安装，v2列表/临时fixture/6793及18793/18794监听均空，Linger=no |
+
+最终原始日志与快照：`~/.local/state/localbridge-linux/development-checks/worker-readiness-4a2b1df4-73ee-4243-b754-6b01255d3aad/`。包含full.log/full.json、源码及权限前后快照、静态/语法/worker-plan/diff-check日志、postcheck.json和summary.json。串行nice10，预检MemAvailable约6.67GiB、负载0.45/0.36/0.61；收尾约6.74GiB、SoC33.307°C。没有真实systemd-run/单元控制组验收、公网SDK/网页新测试、安装依赖、外部项目修改或Git提交。本机worker/RPC集成和manager替身的证据不能代替这些未执行项目。
+
+复现：`nice -n 10 node --test --test-concurrency=1 test/worker-readiness.test.cjs`；全量`nice -n 10 node --test --test-concurrency=1 test/*.test.cjs`。
+
+**下一项：** 补controller/guard固定私有控制入口与受限提交，关联原owner、代号、权限和期限；随后补实际guard主进程一次READY及manager接收证据、owner外层期限和下一代admission，才形成完整native start driver。A13证据不能作为普通Jobs切换或真实unit/公网部署依据，普通命令跨MCP服务重启保活仍未正式接入。真实unit维护仍按具体执行单另行确认。
+
+### P2-C3-A12：worker固定提交与独立入口（2026-10-26，仅本机原型）
+
+**范围与进度：** 本轮将下一项拆为可独立验证的worker链：固定原生提交→私有一次性记录→独立worker启动→RPC/作业验证。没有把尚未实现的guard/controller入口拼成可用启动driver，也没有运行真实systemd-run、安装/启停单元、开放公网、切换普通Jobs、修改业务/QA/外部工程/账号/linger。
+
+**实际修改：**
+
+- `src/worker-submission.cjs`新增worker专用提交器，必须显式注入command，没有真实执行默认值。只接受本scope中reserved的worker生成名/代号、原launch/status/context及admissionClosed计划；拒绝其他角色、任意程序、额外ExecStart/属性、坏根inode、活动/未知租约及原owner身份变化。原owner须为当前提交进程、同UID且未与三角色混同。固定`/usr/bin/systemd-run --user --no-block`和固定Node/内部worker入口，参数数组传递；不传token、命令正文或任意配置路径。
+- 根据原时钟锚点重新计算剩余期限，预留1500ms激活预算和5ms保守舍入余量；RuntimeMax取重新计算值与调用方较短请求的较小值，不延期。CLI正确使用v245的RuntimeMaxSec/TimeoutStartSec设置名，而非把show输出的USec名字当作setter。固定Type=exec、control-group、无重启、0077/NoNewPrivileges和15秒停止上限；固定用户bus、PATH并清除NODE_OPTIONS等加载/启动注入环境项。原生私有路径拒绝控制字符及%/$，不影响文件工具或真实工程根名称。
+- 请求/提交结果/进入记录均为私有600独占写入并fsync；并发仅一次提交。command预算1000ms，外部中止、异常/非零/畸形/过大回执或晚ACK均保留unverified，不自动重试、重放、接管或按名字stop。queued仅表示请求排队，identityVerified/readinessVerified/deploymentReady始终false；它不是launcher所需的完整start结果，不能直接接入放行路径。
+- `src/worker-native-worker.cjs`为固定worker入口，只接收一个私有状态目录。`openInstanceRegistry(existingOnly=true)`拒绝缺失ledger，不替入口创建/迁移状态。入口核验原scope、配置授权摘要、boot/owner、原代与激活预算，一次性claim；owner自身不能兼任worker，重复入口/超时/配置改变或已知不确定提交拒绝。采用固定prototype.json与原runtime ID，复用既有沙箱、私有RPC、结果归档及停止回执。
+- `src/worker-prototype.cjs`新增仅代码可传的verifyStartup和同步checkExecution回调，默认未传行为保持。native入口在监听前核验实际加载的工作区/根inode/原截止；RPC接收和beforeSpawn检查原双时钟执行期限，100ms有界轮询兜底停止，不仅依赖轮询防止过期新命令。启动拒绝时不开放RPC；没有新增MCP工具、远程授权开关或用户lb命令。
+- 新增`test/worker-submission.test.cjs`13项；语法检查覆盖两模块，worker-plan增加nativeWorkerSubmissionPrototypeImplemented/nativeWorkerEntryImplemented。完整三角色nativeStartImplemented、READY发送及部署标记仍false。
+
+**实现依据与未验证边界：** v245[systemd-run手册源码](https://github.com/systemd/systemd/blob/v245/man/systemd-run.xml)区分no-block排队与启动完成，[bus属性setter源码](https://github.com/systemd/systemd/blob/v245/src/shared/bus-unit-util.c)使用Sec设置名并转换为USec。真实提交只在注入替身中表达；集成测试由替身将固定ExecStart转为普通Node子进程，没有真实unit/cgroup隔离/manager环境验收。一次性记录是同UID协作约束，不是对同账号/root的强隔离。
+
+**目录/控制契约：** 本轮新原型在同一私有目录放置ledger、原owner/status、单工作区prototype配置与少量启动记录，未拷贝工程或改已有业务配置。新入口在reserved阶段完成，后续driver必须先核实原进程/RPC与原生身份，再bind；不能在queued ACK后直接bind/admit。未知启动可能已运行，只保留证据并禁止重试；即使未绑身份，worker仍受原截止和独立执行门禁限制。本轮不承诺立即清理未知原生进程组。
+
+**最终验证：** 针对性43/43（35.349秒）及全量598/598（392.783秒）通过，失败/取消/跳过0；静态/新增测试语法/只读worker-plan/收尾通过，源码及权限前后保持一致。首批9/9为早期摘要，中间会话53098未取得结果不计通过。完整命令、最终原始日志及边界集中见PROJECT_PLAN C3-A12。
+
+**尚未接线的失效处理：** 本轮worker入口不负责在owner死亡后立即清理整个实例；完整S中的guard/外部owner责任尚未接入这条提交链，现有worker仅以原授权截止和执行门禁兜底。不能据此作为无人值守生产启动方式。
+
+**下一项：** 实现原生启动后的受限身份发现：先在reserved阶段核实原生单元/PID/Invocation/group及私有RPC，再bind；随后调用现有要求bound身份的A11激活核验。绑定不等于admit，激活核验失败须保留未放行/隔离记录，不得伪称已经完整回退。组合完成后才形成worker只读就绪证据。然后补controller/guard固定私有控制、实际guard主进程READY与manager接收证据、owner外层期限和下一代admission，才可形成完整native driver。真实unit维护和正式后端/公网切换仍需具体执行单单独确认。当前普通MCP命令仍不能跨普通服务重启保活。
+
+### P2-C3-A11：原生激活时间与原截止的只读核验（2026-10-26，本机开发）
+
+**本轮选择：** 承接A10下一项，先实现实际manager时间戳与原截止核验，作为受限native提交的前置条件。A10只证明TimeoutStart/RuntimeMax配置有限，无法发现“排队/启动延迟后仍给完整运行时长”。本轮不扩展执行权限，不实现实际StartTransientUnit/systemd-run提交或READY发送，不切换普通Jobs，不启停真实unit/公网/daemon，不改业务/QA、外部工程、账号或linger。
+
+**实际实现：**
+
+- 新增`src/worker-activation.cjs`：S启动时采集原wall截止与Linux单调时钟锚点。`src/worker-launch.cjs`将clockAnchor随原v2 launch-owner记录独占600保存，绑定原boot/deadline；不新增工作区或复制工程。默认short-lab不增加字段，旧S记录不会自动补写/重置锚点。
+- 激活校验使用BigInt微秒计算，拒绝缺失/0/未来/逆序/溢出的manager时间戳和无限/非整数微秒时长；不把原截止替换为“现在再给30分钟”。双时钟到期拒绝，时钟回退后当前verifier不再放行；墙钟前跳只能缩短有效截止。
+- `src/worker-systemd.cjs`新增仅本机只读`verifyActivation`，默认关闭（沿用显式stagedGuardPolicy）。核对原owner完整PID/boot/start/UID及存活且不与三角色重合、私有launch/status/代号/根身份，复用现有真实形状的process/cgroup检查；对SubState、InactiveExitTimestampMonotonic、ActiveEnterTimestampMonotonic及配置前后两次读取一致性核验，返回前再次检查owner存活与原状态。
+- worker/controller只接受active/running及simple/exec，实际ActiveEnter+RuntimeMax不得越过原截止；guard standby要求activating/start且未ActiveEnter，观测的InactiveExit+TimeoutStart不得越过原T+5秒；guard running的观测配置期限受T+60秒限制。核验只报告phaseVerified，始终readinessVerified=false、deploymentReady=false，不能作为RPC/READY成功证明。
+- 时间校验未塞进普通inspect/stop：旧记录缺锚点或当前已过期时，新入口明确拒绝，但普通进程/组核实及停止路径保持可用。没有放宽普通manager提前租约，也没有新增MCP工具/CLI/认证开关。
+- `worker-plan.runtimePolicy`新增nativeActivationTimingPrototypeImplemented=true及nativeReadyNotificationImplemented=false，保持nativeStartImplemented/runtimeMutationEnabled/deploymentReady=false；语法检查覆盖新模块。
+
+**技术依据与实际限制：** v245[unit D-Bus源码](https://github.com/systemd/systemd/blob/v245/src/core/dbus-unit.c)提供单调时间戳；当前Node附带libuv1.52.1，[uv_hrtime调用](https://github.com/libuv/libuv/blob/v1.52.1/src/unix/core.c)与[Linux时钟实现](https://github.com/libuv/libuv/blob/v1.52.1/src/unix/linux.c)表明高精度单调时间与uptime不是可随意互换的来源，所以没有拿os.uptime直接比较manager单调时间。上述时间戳/配置只能给出观测关系，不能证明manager内部计时器未被EXTEND、服务会按墙钟瞬时退出、同UID绕过不存在或通知已接收；真实单元/时钟域和硬期限仍需单独验收。owner外层unit期限、完整下一代admission也未接线。
+
+**新增回归：** activation模块9项、native文件8项，共17项。覆盖延迟激活而RuntimeMax仍有限、晚开始的guard启动等待、到期/回退/前跳、微秒精度、坏时间戳/锚点/boot/代号、默认入口关闭、owner替换/真实子进程中途退出，以及过期后普通inspect仍可用。manager返回与cgroup为替身；owner退出测试仅终止本次创建的fixture子进程，不操作真实服务。
+
+**最终验证：** 全量585/585（511.106秒）、静态/测试语法/实机只读worker-plan及收尾通过；失败/取消/跳过0，源码/权限一致。新增17项全部纳入full原始日志；首轮61/61与40/40仅历史工具摘要。完整命令、证据、兼容与未验证边界集中见PROJECT_PLAN C3-A11。
+
+**下一项执行内容及门槛：** 先将固定native提交方案与私有控制入口收敛成完整启动driver。派发时必须给激活留出有界预算并扣减运行时长，超预算拒绝，不能给原授权增加“启动容差”；用本轮核验阻止排队导致的相对期限延长。还须解决实际guard主进程的一次READY发送与manager接收证据、外部owner期限、未知启动结果隔离及下一代admission。当前仅是只读辅助方法，尚未接入生产就绪路径，不安装服务/自启；真实unit执行需另有维护单授权。
+
+### P2-C3-A10：原生启动前的策略生成与分阶段守卫核验（2026-10-26，本机开发）
+
+**范围与决策：** 按下一步顺序先完成原生start之前的策略层，不一次性提交真实启动driver。上一轮生成了Type=notify计划，但A6原生适配器只检查RuntimeMax/停止超时等公共属性，不核实Type/NotifyAccess/TimeoutStart；因此它不能证明实际guard与S计划一致。本轮补齐这层只读核验及共享策略生成。默认A6/A7、普通MCP/Jobs、鉴权、停止语义保持；不安装/启停真实unit，不开公网，不改业务/QA、外部工程、账号或linger。
+
+**实际改动：**
+
+- 新增`src/worker-systemd-policy.cjs`纯函数`stagedUnitProperties`与冻结LIMITS，只接受固定worker/controller/guard/owner角色和1～1800000的整数剩余毫秒，不执行命令、不接受unit名或ExecStart。worker/controller运行时限采用当前剩余值；guard独立生成Type=notify、NotifyAccess=main、剩余+5秒启动等待、60秒事件运行和5秒停止期限。
+- owner仅生成Type=exec、5秒启动/10秒停止和“剩余+55秒”运行参数，配置期限算术合计为剩余+70秒；不是已部署owner单元，也不是任意延迟排队后仍满足原绝对截止的证明。未来dispatcher必须在实际提交前重算、拒绝过期，并核对实际激活时间；现有owner逻辑T+70秒上限不变。
+- `src/worker-launch.cjs`显式staged路径在每次派发前复用同一生成器，仍先取墙钟/单调截止的较小剩余值。默认short-lab生成行为保留，无native start、用户CLI或MCP开关。
+- `src/worker-systemd.cjs`新增仅本机代码可选`stagedGuardPolicy=false`。显式开启时仅为登记的v2 guard追加读取Type/NotifyAccess/TimeoutStartUSec，要求notify/main及有限正值且最多30分钟+5秒；缺失、无限/超限或前后快照变化均拒绝。原PID/Invocation/cgroup/UID/租约/默认禁stop/自身stop拒绝检查全部保留；普通worker/controller及默认查询不增加属性。测试中的原生show/proc/cgroup及stop命令为注入替身。
+- `scripts/worker-deployment-check.cjs`的runtimePolicy增加nativePolicyPlanImplemented及stagedNativePolicyPrototypeImplemented，仅静态源码说明；nativeStartImplemented/runtimeMutationEnabled/deploymentReady仍false。`package.json`语法检查覆盖新模块。
+
+**核验依据及局限：** systemd v245官方[服务D-Bus源码](https://github.com/systemd/systemd/blob/v245/src/core/dbus-service.c)公开Type、NotifyAccess、TimeoutStartUSec等字段。本轮校验配置值和快照一致性，不能证明READY实际发送/接收，不能拦截主进程发送EXTEND_TIMEOUT_USEC，也未核验实际启动时间与原T的关系；30分钟+5秒是配置总上限，不是把原授权重新设为30分钟。后续必须结合原绝对截止、实际manager时钟/激活时间和外部owner强制期限，不能只凭这些属性放行生产。
+
+**自动化覆盖：** 新policy文件3项，native文件新增3项（内部覆盖两种cgroup层级、多种非法配置）；launcher原有22项继续验证共享策略接线。首轮三文件50/50、exit0、42.802秒，失败/跳过0，属于已审阅工具输出摘要；最终全量原始日志另存。
+
+**最终验证：** 首轮50/50、全量568/568（525.012秒）通过，失败/取消/跳过0；源码/权限一致，静态、实机只读worker-plan及收尾通过。命令、完整证据与限制集中见PROJECT_PLAN C3-A10。
+
+**后续通知验收约束：** 必须核实READY来自实际登记的guard主进程且manager确实接收；不得把辅助进程命令退出0当作通知成功，也不得将NotifyAccess扩大为all绕过来源检查。
+
+**下一项与完成门槛：** 先设计/实现受限native提交的固定命令及私有控制入口，补实际激活时间/原绝对截止核验、仅一次READY通知、owner外层期限与未知启动结果隔离；补齐完整下一代guard/controller admission。上述本机代码与替身可继续准备，真实unit安装/启停及原生硬期限验收仍须具体维护单单独确认。通过后才评审正式Jobs切换，不提前承诺普通命令跨服务重启存活。
+
+### P2-C3-A9：方案S本机原型（2026-10-26，已获授权，仅本机开发）
+
+**授权及范围：** owner明确同意C3-A8方案S，仅本机原型与回归。保持默认A6/A7、普通Jobs与现有窗口；不安装/启停真实unit，不开公网，不改账号、业务/QA、linger或外部工程。A8的“待确认”是批准前历史记录，本节覆盖其当前状态。
+
+**实际实现：**
+
+- `src/worker-bootstrap.cjs`：本机WeakMap品牌许可绑定registry、三代身份、launchId及原scope；15秒以内且不越原截止，一次使用。只能取得只读登记租约，不能stop或签交接许可。固定issued/complete记录独占600写入并fsync，完成前核实无在途租约、真实登记摘要、原owner与根inode；完成证明改变或bootstrap期间终止标记会拒绝放行。JSON克隆/跨registry/过期许可均无效。
+- `src/worker-launch.cjs`：新增显式`staged-guard`注入路径，三角色核验后进入registering，完成真正生命周期/守卫登记后才admit；失败依已有原代核实回退或隔离。默认short-lab仍3～60秒；新本机实验模式3秒～30分钟，不改变普通用户期限。guard生成计划使用Type=notify、NotifyAccess=main、有限TimeoutStart和60秒RuntimeMax；本轮只生成/核查计划，不提交systemd。
+- `src/worker-staged.cjs`：独立owner私有IPC固定方法桥（acquire/snapshot/worker或controller stop/finish），绑定原guard PID/boot/start、UID和完整代号。拒绝任意unit、命令、模块、bootstrap及自身stop；变更请求有界幂等缓存，只读观测不耗尽该缓存，预算受原T+70秒与单调时钟约束。外部owner实际核实guard退出后才退役登记。
+- 分阶段guard必须先armed；待命不发送READY，事件只执行一次，通知及执行共用最多60秒预算并受原T+60秒约束，不续期。重复同事件共享结果，冲突事件、时钟回退、超时/延迟READY拒绝。guard自己的结果始终`guardExitVerified=false`。
+- `src/worker-instances.cjs`、`worker-instance-events.cjs`、`worker-lifecycle.cjs`：普通提前租约仍拒绝；新专用prepare返回品牌登记回执。admitted后普通prepare可以复核同一登记并恢复本代交接issuer，避免第二次创建生命周期目录失败。私有manager代理不传递启动许可。
+- `src/worker-systemd.cjs`：默认规则不变；显式guardSelfObservation仅允许完整登记身份正是当前guard、控制组完全相等时自读，任何自身stop仍在动作前拒绝；worker/controller与祖先/子组无此例外。
+- `scripts/worker-deployment-check.cjs`：runtimePolicy仅静态源码评审，标记S本机原型已获准，仍`runtimeMutationEnabled=false`、`deploymentReady=false`、`nativeStartImplemented=false`。不是授权开关或已部署探测。
+
+**验证范围：** 新增`test/worker-staged.test.cjs`及独立owner/guard fixture；launch增加S完整登记→实际loopback MCP→执行→停止、bootstrap panic拒绝、交接后新controller找回原jobId且只执行一次、原截止到期收尾。owner硬退出使用真实独立子进程与SIGKILL：无未知租约时停止本次fixture子进程，未知在途租约时保持未核实且不重放/不抢锁。native自读仍使用show/proc/cgroup替身；长待命使用虚拟时钟。修复原launch fixture的IPC导致worker RPC关闭后进程不退，以及controller自然完成退出行为，没有放宽生产停止核验。
+
+**尚未交付：** 实际sd_notify发送/Type属性核查、受限原生start、真实控制组/外层owner RuntimeMax及关闭验收、完整下一代guard/controller重新登记与admission、正式bridge/lb路由和生产回退。owner硬退出的本轮兜底只在fixture中用本次进程身份验证，不是生产native兜底；未知租约仍不自动接管，不承诺立即全组退出。新controller取回原job不等于完整受管下一代启动已完成。当前仍不能宣称普通MCP命令跨服务重启保活。
+
+**下一步优先级：** 先做受限原生notify/start/owner外层期限的代码级方案与替身回归，补齐完整下一代admission并保持原scope/截止；接着单独评审一次不公开的真实unit验收维护单；通过后才评审正式Jobs后端路由及公网验收。用户本轮授权不覆盖真实unit、持久服务、自启或新的公网窗口。
+
+**最终验证：** 针对性207/207（159.843秒）、全量562/562（462.634秒），exit0且失败/取消/跳过0。源码/权限前后不变，静态/关键测试语法/只读worker-plan/收尾通过；无unit、公网或业务变更。实际命令、原始日志及只读收尾统一记录在PROJECT_PLAN同名章节，不重复建立报告。
+
+### P2-C3-A8：长窗口生命周期评审（2026-10-26，方案待确认）
+
+**当前代码核查与实际证据**
+
+1. A7的普通manager门禁要求launch-status=admitted，`createInstanceProtocol.prepare()`却在生命周期登记之前调用普通`manager.acquire()`。将两者真实接起来会返回`WORKER_V2_STARTUP_INCOMPLETE`，不能把fixture的armed/ready当作完整守卫注册。新增真实三进程/RPC/绑定/prepare负例已复现；MCP没有开放，拒绝后只回收已绑定原代，无活动租约/生命周期文件残留。这个负例通过表示门禁正确拒绝，不表示循环已经修复。
+2. 新负例首先揭示A7 fixture授权摘要使用字符串deadline而真实backend使用毫秒数；已仅将fixture改为`Date.parse(deadline)`。未改变生产fingerprint/鉴权规则。早期未匹配到预期门禁的29/30已保留为摘要；修正后精确负例通过，最终日志以PROJECT_PLAN A8为准。
+3. A6默认原生driver禁止观察包含自身的组，而A5 manager取得租约时会观察三角色。直接在guard自身进程调用它会拒绝；正常的guard自我“组已清空”判断本来也不成立，最后必须由三组之外的owner核实。源码确定此冲突，本轮没有改动原生driver或冒称实机验证。
+4. 60秒守卫执行预算不能在长达30分钟的待命期耗掉。把RuntimeMax直接改成30分钟会改变终止预算，只扩大A7窗口则掩盖守卫缺席风险。A7仍限3～60秒实验上下文，普通lb时限不变。
+
+**推荐方案 S（待owner确认；本轮不实施这些生命周期改变）**
+
+保留worker/controller/guard三角色v2绑定，增加三组之外的独立本机owner。owner是本次运行的管理进程，不是AI模型或新的远程Shell。默认不安装持久服务、自启或linger，不启动隧道，不切换普通Jobs。
+
+| 组件/阶段 | 方案与边界 |
+|---|---|
+| owner | 原scope内管理生成名字、私有通道、状态和事件；原截止T不变，最多预留到T+70秒的清理观察余量。owner身份和组登记在独立、显式版本的私有描述中，不把owner混成第四个v2执行角色，不自动迁移旧owner文件。原生driver在owner中时仍不得停自身或观察自身清空。 |
+| guard待命 | 显式新模式使用Type=notify。进程先通过私有IPC报告armed，但此时不向systemd发送READY=1，不执行清理、不接AI任务。TimeoutStart按原剩余时间+最多5秒容错设置；不能无限等待或续期。它仍有真实PID/InvocationID，可供三角色绑定，不伪造尚未创建的guard身份。 |
+| guard执行 | 接受本代事件后仅一次进入执行并发送READY=1，最多60秒逻辑预算、RuntimeMax最多60秒、TimeoutStop最多5秒；禁止EXTEND_TIMEOUT_USEC。逻辑截止同时受原T+60秒约束，不因晚到事件刷新。外部owner独立计时，不把notify当作不可绕过的硬期限。 |
+| admission前登记 | launcher完成三角色身份核验后，仅签发本机品牌校验、绑定本代/原scope、有界且一次性的bootstrap只读许可，供专门prepare入口登记绑定/守卫。许可不出现在MCP参数/环境开关里；允许只读观测及固定注册文件写入，不允许run/stop/hand-off/修改授权/新实例登记。普通manager门禁不放宽。prepare完成且许可失效、无在途操作、登记摘要复核通过后才admit。 |
+| guard需要核验自身时 | 仅显式新模式允许“登记的guard完整身份正是当前进程、控制组恰好相等”的只读观测；不允许祖先/任意子组的例外，不推广到worker/controller。stop自身在调用任何动作前始终拒绝。执行守卫可观察/停止同代controller/worker，不能证明自己已退出。A6默认模式继续拒绝自身组。 |
+| owner通道 | 仅私有IPC/Unix socket；固定请求白名单、原runtime/boot/root inode/代号与事件ID绑定，有界输入/输出/时间、重复完成只读复核。不接受任意命令、unit名、配置路径、加载模块、续期或切后端。不是新的公网管理接口。 |
+| 守卫退出 | guard结果与guard进程退出是两份证据；owner在外部核查原PID/完整组为空后才记录guard退役及完整收尾。kept事件不等于整个任务终止，后续控制器/guard换代仍须新名字、原截止和已确认退役记录。 |
+
+systemd v245的启动等待与active RuntimeMax分别计时，notify还可能发送超时扩展。因此该模式只有在禁止扩展、外层owner单调时钟预算、原worker独立截止以及真实实验全部验证后才能交付（[v245服务手册源码](https://github.com/systemd/systemd/blob/v245/man/systemd.service.xml)）。上述5/60/70秒是拟验证上限，不保证不可中断I/O或设备断电时按墙钟瞬时结束；无法核验必须unverified。
+
+**异常矩阵与不能绕过的边界**
+
+| 触发 | 拟定动作与验证 |
+|---|---|
+| guard未armed/登记失败 | 控制器入口保持关闭；仅回收确认属于本次启动的原代；未知启动结果保留记录，不按名字盲stop。 |
+| bootstrap期间stop/panic | 先写绑定本代的终止标记，拒绝admit/保活许可；不能用只读bootstrap许可执行stop，由owner正常终止路径处理已绑定原代。 |
+| 控制器退出 | 触发一次事件；已有一次性维护许可和当前授权均核实才kept，否则终止。事件及权限仍复用A5，不新增远程保活开关。 |
+| 到期/撤权/急停 | 终止优先，不签新许可，不取新token恢复旧任务；独立worker截止与RuntimeMax继续生效。 |
+| owner退出且无未知租约 | guard通过IPC断开及原owner PID/boot/start复核触发终止事件；仅使用新模式受限自观测+原代manager路径，不能报告自己的退出已验证。 |
+| owner退出且留有未知/在途lease | 不接管、删除或重放，不按裸PID/名字兜底。返回未核实，原worker截止与unit期限继续兜底；不能承诺立即全组清理。该风险须在真实验收中保留，不以放宽租约消除。 |
+| guard退出/事件超时/notify缺失 | owner拒绝新任务或交接，通过原代终止路径处理；外部核实guard退出与组空。未知动作保持隔离；不重启/续期/重新公开。 |
+| 归属改变/同UID绕过 | 拒绝变更与接管，保留诊断。生成名和私有租约不是强同UID/root隔离。 |
+
+**建议下一阶段仅本机原型的具体范围**
+
+先在独立小型fixture中实现S：显式新模式、固定接口owner/guard子进程、只读bootstrap许可与注册、一次性待命→事件执行、外部guard退出证据；用注入时钟/manager验证长待命不消耗事件预算、bootstrap stop竞态、owner硬退出/未知lease、guard超时及不续期。再复用真实loopback MCP确认门禁前注册、门禁后命令、同jobId及停止；先不提供原生start driver/用户执行CLI。保持默认A6/A7和普通Jobs行为，现有3～60秒限制不悄悄取消。
+
+本机原型通过后再提出真实systemd新模式driver及一次本机维护执行单。S改变guard激活阶段、启动登记权限和自身观测规则，属于owner要求先讨论的生命周期/安全机制改动；不能从“执行下一步”推断已经同意此具体方案。确认仅覆盖本机原型，不授权安装/启停真实unit、公网、账号/linger/路由/DNS/SSH或业务/QA改动。
+
+A8最终验证：launch/deployment/guard-check三文件47/47（9.899秒）、静态/最终diff与实机只读worker-plan通过；服务/daemon inactive，相关unit/端口/fixture无残留。本轮未改生产生命周期、未重跑全量或进行实网/实际unit启动；上轮537/537仅历史基线。完整原始日志与快照索引在PROJECT_PLAN A8；方案S等待owner明确确认。

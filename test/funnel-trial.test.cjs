@@ -288,14 +288,17 @@ test('external window waits despite failed board HTTPS, supports a real independ
 async function loadWorkspace(config) { return (await require('../src/config.cjs').loadConfig(config))[0]; }
 
 test('external window expires at its original deadline and deletes the private credential file', async t => {
-  const f = await fixture(t); let file;
+  const f = await fixture(t); let file; const deadlines = [];
   const started = Date.now();
-  const result = await runTrial({ ack: EXTERNAL_ACK, mode: 'external-readonly', port: 0, hooks: f.hooks, windowMs: 6000,
-    onProgress: event => { if (event.event === 'external-ready') file = event.credentialFile; } });
+  // Include the real board's source scan and SDK startup without expiring before publication.
+  const result = await runTrial({ ack: EXTERNAL_ACK, mode: 'external-readonly', port: 0, hooks: f.hooks, windowMs: 16000,
+    onProgress: event => { deadlines.push(event.deadline); if (event.event === 'external-ready') file = event.credentialFile; } });
   assert.ok(file, JSON.stringify(result)); assert.equal(result.stopReason, 'expired');
   assert.equal(result.windowClosedCleanly, true, JSON.stringify(result)); assert.equal(result.success, false);
   assert.equal(result.credentialFileRemoved, true); await assert.rejects(fs.stat(file), { code: 'ENOENT' });
-  assert.ok(Date.now() - started < 10000); assert.equal(result.fixtureRemoved, true);
+  assert.equal(new Set(deadlines).size, 1);
+  assert.ok(Date.parse(deadlines[0]) >= started + 16000 && Date.parse(deadlines[0]) < started + 17000);
+  assert.ok(Date.now() - started < 20000); assert.equal(result.fixtureRemoved, true);
 });
 
 test('external window stops on local panic without changing process signal handlers', async t => {
@@ -524,5 +527,43 @@ test('thirty-minute CLI option still refuses missing external approval before an
   await assert.rejects(promisify(execFile)(process.execPath, [require.resolve('../scripts/funnel-trial.cjs'), '--external-readonly-30m'],
     { env: { ...process.env, LOCALBRIDGE_FUNNEL_EXTERNAL_ACK: '', LOCALBRIDGE_FUNNEL_TRIAL_ACK: ACK } }), error => {
       assert.equal(error.code, 1); assert.match(error.stderr, /TRIAL_START_REFUSED/); return true;
+    });
+});
+
+test('caller absolute trial deadline is canonical, future and never exceeds the selected window', () => {
+  const { trialDeadline } = require('../scripts/funnel-trial.cjs'), now = Date.UTC(2026, 9, 21);
+  assert.equal(trialDeadline(undefined, 480000, now), now + 480000);
+  assert.equal(trialDeadline(new Date(now + 60000).toISOString(), 480000, now), now + 60000);
+  for (const until of ['PRIVATE_BAD_DATE', 123, '2026-10-21T00:01:00Z', new Date(now + 480001).toISOString()])
+    assert.throws(() => trialDeadline(until, 480000, now), /DEADLINE_INVALID/);
+  assert.throws(() => trialDeadline(new Date(now).toISOString(), 480000, now), /DEADLINE_EXPIRED/);
+});
+
+test('expired caller deadline refuses before fixture, daemon queries or publication', async t => {
+  const f = await fixture(t);
+  await assert.rejects(runTrial({ ack: EXTERNAL_ACK, mode: 'external-readonly', hooks: f.hooks,
+    until: new Date(Date.now() - 1).toISOString() }), /DEADLINE_EXPIRED/);
+  assert.equal(f.calls, 0); assert.equal(f.children.length, 0);
+});
+
+test('external trial uses caller cutoff after preparation instead of resetting its nominal duration', async t => {
+  const f = await fixture(t), until = new Date(Date.now() + 20000).toISOString(), events = [], started = Date.now();
+  f.hooks.beforePublish = async () => new Promise(resolve => setTimeout(resolve, 200));
+  const result = await runTrial({ ack: EXTERNAL_ACK, mode: 'external-readonly', port: 0,
+    hooks: f.hooks, windowMs: 30000, until, onProgress: event => events.push(event) });
+  assert.equal(result.stopReason, 'expired'); assert.equal(result.windowClosedCleanly, true, JSON.stringify(result));
+  assert.ok(events.some(e => e.event === 'external-ready'));
+  assert.ok(events.every(e => e.deadline === until));
+  assert.equal((await inspectTrialJournal(result.lifecycleJournalFile)).deadline, until);
+  assert.ok(Date.now() - started < 21000, 'the nominal 30-second window must not replace the earlier caller cutoff');
+});
+
+test('trial CLI accepts explicit cutoff syntax but refuses expired cutoff and unknown flags without echoing input', async () => {
+  const execute = promisify(execFile), script = path.resolve(__dirname, '../scripts/funnel-trial.cjs');
+  assert.match((await execute(process.execPath, [script, '--help'])).stdout, /Optional --until ISO/);
+  for (const args of [['--external-readonly-15m', '--until', 'PRIVATE_BAD_DATE'], ['--external-readonly', '--unit', 'PRIVATE_TARGET']])
+    await assert.rejects(execute(process.execPath, [script, ...args], { env: { ...process.env,
+      LOCALBRIDGE_FUNNEL_EXTERNAL_ACK: EXTERNAL_ACK } }), e => {
+      assert.ok([1, 2].includes(e.code)); assert.doesNotMatch(e.stdout + e.stderr, /PRIVATE_BAD_DATE|PRIVATE_TARGET/); return true;
     });
 });

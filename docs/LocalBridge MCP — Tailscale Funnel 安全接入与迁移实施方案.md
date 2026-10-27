@@ -1,5 +1,364 @@
 # LocalBridge MCP — Tailscale Funnel 安全接入与迁移实施方案
 
+## C2-C：真实工程公网Coding与到期关闭验收完成（2026-10-22，独立外网关闭已确认）
+
+Owner反馈mcp-test1完成真实工程任务：读代码→版本补丁→沙箱构建/测试→计划/笔记更新。主机对比3份代码/构建文件与2份文档变更，核心hub/Flow保持；最终jobId 907e8cdb-c825-4e5f-a6b0-f885ab4603ff归档exit0/sandbox=true/未截断，真实日志Python12/12与CTest61/61，与报告一致。第一次CTest No tests were found不计通过，Agent修正为进入构建目录执行后恢复。是Host模拟逻辑回归，不是真实硬件或全量Python通过。
+
+原截止17:18:56.052，本机17:18:36.300按预留收尾自然关闭、unit退出0；旧新会话404、凭据/后端/作业/临时控制登记清除，规则再查询为空，daemon实例及普通服务状态保持。owner按独立外网关闭核验请求反馈“显示无法访问此页面”，关闭证据已补齐，确认本轮限定单工程/限时Coding及收尾通过。用户未提供精确访问时间，归档时间不冒充观察时间。lifecyclePassed=true而success/externalMcpVerified=false保持原报告；综合结果另存acceptance-summary.json，不改写此前待反馈快照，不外推为长期常驻或其他未测试能力通过。本次不重新开放入口。
+
+私有目录c2c-redeploy-7cc2eb25-83c8-499a-a67d-1689b54de23b保存client-feedback/job-evidence/review-summary、原始关闭报告及新增external-close-confirmation/acceptance-summary，700/600；综合记录包含源证据SHA-256。下一步为工程全量CPU与剩余Host覆盖，再推进日常入口体验，不重开相同只读合成试验、不自动公开原全部enabled工作区。详细当前状态以PROJECT_PLAN顶部为准。
+
+## C2-B2完成：真实工程Funnel控制器与lb联动（2026-10-22，仅本机）
+
+新增`coding-funnel-trial.cjs`与`coding-control.cjs`，原`coding-trial`提供signal给组合层，`lb status/url/stop/panic`连接私有通道。单个选定工程+强制沙箱，不使用原合成只读trial扩大权限；只读--check生成待审查临时unit方案，--run需要新窗口确认值/原截止/摘要和自己的受管unit属性核验。BindsTo/After固定daemon、无自动重启、控制组回收、最多30分钟；本轮没有执行方案或启动公网。
+
+- 当前daemon/配置/源码基线二次核对；实际发布前再次核验，停止普通业务，禁止并行管理。BindsTo有依赖启动语义，提交前必须确认daemon仍active且为同一实例，不能用它恢复已停止的daemon。
+- 核验本机SDK与沙箱后才启动自己的前台Funnel；原截止、撤权、stop/panic、依赖变化或安全归属错误统一收尾。只改写现有私有offer的文件句柄，停止后不重建路径；不删除真实工程/已修改文件。TLS校验关闭时拒绝。
+- Unix控制通道700/600，核验boot/启动标识，nonce认证。lb stop/panic等待清理结果；清理失败仍停止普通业务并返回失败，保留阻塞记录，禁止盲删。lb url仅取当前就绪工程地址，状态日志不输出凭据，不回退到其他工作区。
+- 验证15项新用例最终通过；最后集中32/32后补TLS用例，全量342/342（250.07秒）/静态检查通过。本机通道、MCP及沙箱真实执行，Funnel/systemd为替身。实际只读CLI --check在本板返回ready=true/changesApplied=false/authorizationGranted=false/publicAccess=false，生成方案未执行。
+- `lifecyclePassed`仅表示本机收尾；`success/externalMcpVerified`不自动认证客户端。尚未验证新的真实受管unit、真实项目公网写入/命令或外网关闭，不能用342项替代。
+
+下一项执行单：owner明确批准一次30分钟并准备客户端→定当轮绝对截止/重新--check→核对同一active daemon/摘要/空规则及业务停止→提交新生成plan→核验实际unit属性→私人终端lb url→ChatGPT读取工程任务卡开发→原截止内收尾→独立外网关闭。没有新批准不执行--run，不能重用本轮16:38:19的历史方案。本轮私有daemon实例和linger保持，未写普通业务配置；最终配置仅原两个业务条目，旧QA条目已不存在，本轮不重建。完整证据和失败历史见PROJECT_PLAN顶部。
+
+## C2-B1：真实工程控制器本机阶段（2026-10-22，未接公网）
+
+本机实现独立`scripts/coding-trial.cjs`，复用选定真实工程，只生成小型私有配置/取址文件，不复制工程。CLI仅--local-check/--help，随机127.0.0.1端口，确认值为本机专用；没有Funnel/systemd调用或公网模式，不读取普通业务配置。原合成只读trial、publicReadOnly配置Schema及已有认证规则保持。
+
+- 服务createApp新增可选codingGuard：拷贝固定id/root/token/原deadline，强制单工作区、write/commands开启、shell/desktop关闭；每次路由/工具调用拒绝不匹配的配置。AbortSignal或原截止失效后旧/新会话均被拒绝，Jobs.beforeSpawn再次检查窗口，防止异步准备后才启动过期命令。原publicGuard继续要求只读，codingGuard不能覆盖或放宽它。
+- 预检仅SDK身份/工具发现与实际沙箱printf，无工程写入。控制器100ms检测配置/root归属变化，固定截止最多30分钟并预留收尾；停止请求使guard同步关闭，并终止自己的作业。SIGTERM/SIGINT/SIGUSR1分别对应stop/stop/panic；收尾核验旧/新会话404、停止作业/后端，按inode/dev及私有父目录归属删除自己临时状态，绝不删除工程。中断不能回滚已进入文件操作的写入。
+- 私有固定state父目录内保留既有受限jobs归档及轮换审计，只有临时凭据目录删除；700目录/600文件。不会修改已有祖先目录模式：本板.local=700保护其下state=775的可达性，实际凭据锚点与子目录仍须700；没有私有祖先屏障、存在符号链接或不安全权限则拒绝。
+- 只完成本机阶段，**不代表Funnel业务写入/命令验收或生产部署**。下一步C2-B2需补受管临时unit/固定daemon新鲜归属、Funnel仅转发该后端、原截止、自己的stop/panic/撤权/依赖异常及清理路径。本机用替身覆盖后再确认一次30分钟实网窗口；不能手工绕过或直接复用合成只读脚本。工程任务卡已选定completion构建修复与生命周期测试，摄像头/NPU冻结保持。
+
+最终针对性10/10、全量327/327、静态检查通过；真实选定工程的CLI预检及SIGTERM收尾5/5，原文件/配置/服务实例保持。初始失败、修正与证据见PROJECT_PLAN最新段；不把loopback或替身结果当成真实公网调用。
+
+## C1-B最终：受管合成只读实网全流程通过（2026-10-22，入口已关闭）
+
+owner明确允许恢复并测试且可即时配合，本轮先核验/恢复同一私有身份（7.84秒，无重新登录/换身份），再使用受管临时unit执行单次15分钟上限窗口。原截止UTC01:10:34.883/北京时间09:10:34.883；08:55:45 external-ready，09:10:14.901按原截止预留20秒自动收尾，09:10:15.175关闭，09:10:15.924完成本机复核。停止原因expired，未续期、未人工提前停止；观察控制器实际14分42秒退出0。
+
+- **受管运行证据：** 临时lb-managed-funnel-cdec3b7b-cedb-464e-9cea-1edc867d48aa.service实际BindsTo/After关联固定私有daemon，Restart=no、KillMode=control-group、UMask=0077、Nice=10和剩余绝对运行上限核验通过；启动前源码/实例/摘要新鲜一致。外层临时观察者960秒上限，无持久安装。
+- **真实网页证据：** owner通过mcp-testing3实际6次调用完成connection_info、workspace_info、根目录、hello/missing/hello；全部只读权限、中文emoji、错误恢复和内容version一致。runtime/source/文件version与观察者loopback基线匹配；requestId c22b58e0-4fcf-470b-9b39-978f89601284在审计中找到read_file请求与拒绝记录。外层INVALID_ARGUMENT按客户端异常表示保存，不据此改变服务认证或领域ENOENT行为。
+- **实际自然到期/收尾：** 12/12检查通过，旧/新loopback会话404，credentialRevoked/credentialFileRemoved/backendClosed/fixtureRemoved/windowClosedCleanly/lifecycleJournalComplete=true、cleanup=verified。规则、租约、临时凭据/fixture/unit、实际cgroup已核验清理。journal closed-cleanly-recorded/not-running；其deadlineReached=false反映在原截止前预留收尾，不能当作续期或失败。
+- **独立外网证据：** owner已答复未连接Tailscale的独立外网无痕访问同一healthz“无法访问或不再返回健康JSON”，未为核验重开入口。本次三类证据齐全，acceptance-summary.overallPassed=true。
+
+程序externalMcpVerified=false/success=false及子unit退出1保持原约定；外层本机生命周期通过、owner真实网页报告和独立外网关闭分别归档，不把人工结果塞回程序SDK标志。审计归属仍not-attested，requestId关联只证明与本次记录匹配；native SDK的负向写入拒绝检查、观察者3次只读基线和owner 6次网页调用分开计数。
+
+最终仅私有daemon运行：PID4039、InvocationID c3cbd85c8dd44510bf0aeca619c0821b、boot 1ae53a3b-8c0b-4fe5-82b2-aed3adc0b72c。原节点/owner/socket/安全偏好/空规则及完整本机基线保持；业务MCP停止、6793/18793/18794关闭、QA停用、Linger=no，路由/DNS等可读取摘要保持。策略路由dump仍不支持，保留未核验。没有公开业务工程或修改其权限，没有daemon新中断、logout、生产部署或重跑317项自动化。本次临时插件地址已失效。
+
+证据目录development-checks/c1b-928d4145-e05b-4434-a269-33c3bdbc94cb（700，文件600）：metadata.json、stdout.json、stderr.log、client-feedback.json、external-close-confirmation.json、acceptance-summary.json；恢复记录stage6c1b-20261022-recovery.json及启动前拒绝另存。报告不含mcpUrl/令牌，历史失败/准备报告不覆盖。产品代码本轮未修改，文档diff/凭据检查及最终只读状态复核通过。
+
+下一项改为C2准备：明确真实工程、小任务和将公开的每个工作区权限，复用授权工程做读→改→沙箱运行/测试→只读Git差异；常规公开会暴露全部enabled工作区，不能自动将合成只读结论扩大至现有业务范围。B4-B无登录保活及生产长作业连续性仍单独评审，不再重复无变化的合成只读回合。下方“进行中/未公开/等待外网”为本轮历史阶段。
+
+
+## C1-B实际窗口进行中（2026-10-22，客户端通过，待到期关闭）
+
+owner明确批准恢复并测试且可即时配合后，核验原私有身份并手动恢复，7.84秒，同历史节点ID、当前boot/归属/socket、偏好/空规则和基线通过；不重新登录、不改业务/QA/网络/linger。受管只读窗口原截止UTC01:10:34.883/北京时间09:10:34.883，08:55:45 external-ready，预计09:10:14自然收尾。临时unit lb-managed-funnel-cdec3b7b-cedb-464e-9cea-1edc867d48aa.service的停止依赖、运行上限及安全属性实际核验通过；daemon PID4039/InvocationID c3cbd85c8dd44510bf0aeca619c0821b不进行新的中断。
+
+owner反馈mcp-testing3实际6次只读调用通过；runtimeInstanceId 1b5bf0ed-26d4-4c8b-9eae-d8877baab2af、sourceId sha256:82483f9ddf737119a99d091fc2eb654b00097194bbc5debbd907d2aa1fe05338、hello版本sha256:cd812e1d816c9fbabdafdf335c0c12c9579b05ed4d3550c3ac2e38b4fe358322与本机基线一致。权限全只读、目录两文件、中文emoji/内容版本一致，missing仅一次返回ENOENT，requestId c22b58e0-4fcf-470b-9b39-978f89601284，之后读取恢复；外层INVALID_ARGUMENT记录为客户端可见异常表示，不据此改写服务协议或削弱校验。
+
+反馈存为私有client-feedback.json，与程序externalMcpVerified=false分开；程序不自动认证人工结果。等待原deadline自然收尾、审计关联和独立外网关闭确认，当前不能宣布整体通过。私有证据目录development-checks/c1b-928d4145-e05b-4434-a269-33c3bdbc94cb，完整实际记录待收尾后补入；下方未公开为此前准备阶段。
+
+
+## C1-A：受管身份公网验收本机准备（2026-10-21，未开公网）
+
+已有原身份和Funnel试验数据通路可复用；本轮不为它新建daemon/账户/系统服务。补齐受管试验的临时unit方案和外层绝对截止后，旧Stage6控制器不直接作为新受管窗口启动器：它缺少此次固定daemon依赖方案，须新鲜预检和核对原截止，不运行其恢复daemon路径。
+
+### 实现与本机复用
+
+`scripts/managed-funnel-check.cjs`只提供--check/--help，组合managed-dependency检查与原checkTrial：当前daemon属于固定受管unit/进程/socket、owner匹配、同节点在线/安全偏好/空规则、原业务inactive与6793/18793/18794关闭；二次基线一致后生成临时unit命令数组，记录reviewDigest、源码和预检实例。它不会执行systemd-run、创建规则/租约/试验目录或授予公开权限。原MCP/daemon配置与权限不改。
+
+```bash
+LB_TAILSCALE="$HOME/.local/opt/tailscale-1.104.1/tailscale" \
+LB_TAILSCALE_SOCKET="$HOME/.local/state/localbridge-linux/tailscale-lab/tailscaled.sock" \
+node scripts/managed-funnel-check.cjs --check \
+  --origin https://localbridge-rk3588-lab.tail71b277.ts.net --minutes 15
+```
+
+可选--minutes为8/15/30，默认15仅为准备方案，旧trial默认8保持；可传--until规范UTC时间绑定已批准截止。计划剩余超过60秒且不超过所选上限，RuntimeMaxSec取剩余整秒，防止0被解释为无限。生成唯一lb-managed-funnel-UUID.service，BindsTo/After固定localbridge-tailscaled.service，Restart=no、KillMode=control-group、TimeoutStopSec=15、UMask=0077、Nice=10，TLS验证强制开启。代理从既有用户manager环境继承，不把代理URL/凭据复制进argv。
+
+现有trial CLI新增可选--until ISO，内部workspace.expiresAt、计时器、取址/阶段记录均采用原绝对截止；所选模式上限不变，过期时间在准备前拒绝。保留预留收尾、合成只读、loopback SDK先通过才发布、workspace撤销/归属安全错误即关、前台Funnel/自己的凭据撤销和清理。Board HTTPS故障仍只作外网模式诊断，不能自动认证客户端成功。
+
+**边界：** 生成的plan不是执行器，reviewDigest也不是自动授权。执行前由新窗口控制器重新核对快照/源码、相同daemon实例和原截止，禁止并行服务/规则管理。BindsTo包含依赖启动语义，因此只有daemon已active且新鲜归属核验通过时才能提交该方案；若它已停或变实例，拒绝提交，不通过提交依赖单元恢复它。时间过期重新生成方案仍须对应有效的新窗口授权，不能自动续期。生成方案后尚未真实启动受管公网unit，本轮不宣称依赖下的实网到期/断连已通过。
+
+### C1-B拟议下一次窗口（未获本轮公开授权）
+
+1. 明确新的15分钟单次公开范围，owner保持供电/在线/至少一个cat登录并准备网页客户端；只复用当前私有daemon，不中断它。Linger、原两个业务工作区及停用QA保持。无准备/授权不启动。
+2. 原截止在批准窗口开始时确定。新鲜运行--check --minutes 15 --until ISO，核对ready/候选实例/源码和方案依赖，原MCP与18794须关闭。启动前再次校验同一实例和快照，并避免并行管理；来源或归属漂移即停止。
+3. 只在授权后通过参数数组执行plan.command/args，不经shell字符串拼接，保存自己unit的MainPID/InvocationID/ControlGroup及实际BindsTo/After/RuntimeMaxUSec/Restart/KillMode。若属性不符，不发布或立即撤销自己的试验。不调用旧控制器的daemon恢复逻辑。
+4. 等待external-ready后在私人终端读取该事件给出的**本次确切600取址文件**中的mcpUrl，再粘贴到网页自定义MCP。不用浏览器直接打开MCP地址来验收，不猜文件名或通配符取历史token，不向对话/Git/日志输出地址。healthz只能证明HTTP可达。
+5. 客户端按下方提示词做少量只读调用。证据必须对应本次插件/runtime/source；外网模式的success=false/externalMcpVerified=false始终不能由人工反馈改写为自动SDK通过。子进程退出码1可能仅因外部结果未认证，必须读取最终生命周期字段、客户端结果和收尾证据，不能只看退出码。
+6. 默认让原截止自然收尾，若有安全错误或owner要求提前结束，核对unit归属后只给自己的主进程SIGTERM（本次停止）或SIGUSR1（本次panic），不调用全局Funnel reset、不停止daemon或其他服务。凭据先撤销、旧/新会话404、本机后端/端口关闭、自己规则/租约/取址文件/fixture清理，并从真实挂载层级核验临时控制组；结果不确定就记失败/保留归属证据，不盲删。
+7. 归档最终报告和原截止/实例，确认原daemon/业务/QA/网络/linger保持；owner用独立外网无痕确认同一healthz不再返回健康JSON。独立外网关闭尚未补齐则不宣布整体通过。B4-B真正logout、业务drop-in/公开、C2 coding仍各自独立。
+
+### 供ChatGPT网页Chat/Arena Agent复用的本轮提示词
+
+> 仅使用我指定的这一个LocalBridge MCP连接，先实际调用connection_info与workspace_info。工作区应为Synthetic managed Funnel acceptance，write/commands/shell/desktop全部false，commandMode=disabled，hostShellAllowed=false；有任何不符就停止并报告，禁止切换插件。记录本次runtimeInstanceId、sourceId及实际版本（sourceId是源码快照，不是Git SHA）。依次列根目录、读取hello.txt、读取不存在的missing.txt一次、再次读取hello.txt，比较内容和version，并核对中文及emoji。只读ENOENT是预期场景，记录实际可见的领域码、上层码、requestId及恢复结果；没有返回的字段写不可见，不猜测或反复重试取字段。禁止写入、命令、Git、其他路径或连接。结束后报告每项实际结果、未完成步骤和不含令牌的错误信息，停止插件调用，等待本机控制器按原期限收尾；不要主动重启/停止服务，不展示完整连接地址或令牌。
+
+首次添加失败时先保存原始无令牌错误，确认用的是本次新完整地址；单次有界重试不改变原截止，不切换历史插件。仅板端回访失败不能替代外部客户端结果；客户端正常调用未返回requestId时如实记录不可见。
+
+### 本轮证据与未验证
+
+首次全量为316/317，既有6秒自然到期测试在loopback首次initialize前已经到期并按规则清理，未生成取址文件，不能记通过。该测试预算涵盖真实源码扫描/启动，在本机竞争负载下不足。仅将本机用例窗口调为16秒，保留自然到期、取址删除、后端/fixture清理全部断言，并增加所有阶段deadline相同的断言；新外层截止用例也留足预检预算、继续验证早于名义窗口自然结束。生产8/15/30分钟上限、认证/权限及计时逻辑未因此修改。初始失败日志原样保留，最终结果另记。
+
+最终验证：针对性43/43通过（104.69秒）；`nice -n 10 node --test --test-concurrency=1 test/*.test.cjs`全量317/317通过（253.52秒，失败/跳过0）；`npm run check`、`git diff --check`通过。首次316/317失败及修正前后的日志分开保留，不覆盖首轮失败。前后两次真实只读受管预检均ready、reviewDigest和daemon实例一致，changesApplied=false/authorizationGranted=false；没有执行生成的启动方案。本机预检证据development-checks/stage6c1a-managed-review{,-final}.json为600，含待审查参数，不含MCP token；当前真实daemon/owner未变，无真实systemd受管公网unit启动或实网MCP调用。测试用Funnel/CLI替身，loopback是真实协议。策略路由dump仍无法核验。最终针对性/全量/静态日志为development-checks/stage6c1a-{target,full,check}-final.log；首轮日志保持原名，不与最终结果混淆。完整优先级见PROJECT_PLAN顶部。
+
+
+## B4-A只读登录/服务清点与B4-B评审单（2026-10-21，未启用linger）
+
+本轮无服务/系统/网络变更。实机systemd245，cat的Linger=no，logind D-Bus返回UserStopDelayUSec=10000000、KillUserProcesses=false；同时存在gdm-autologin/X11及sshd/tty两个active会话。enabled用户unit 10项、enabled-runtime 0项，当前运行service 39项、已加载timer 0项。音频/索引/path/密钥代理等与LocalBridge共用用户管理器，default.target直接Wants音频service和ubuntu-report.path；各unit仍受自己的依赖/条件约束。daemon/MCP为static、无drop-in及WantedBy/RequiredBy，当前只保留daemon PID17905运行，业务/QA和公网保持原关闭状态。
+
+[systemd v245 loginctl](https://raw.githubusercontent.com/systemd/systemd/v245/man/loginctl.xml)说明linger让用户管理器在启动时创建并在退出登录后保留；[v245 logind.conf](https://raw.githubusercontent.com/systemd/systemd/v245/man/logind.conf.xml)区分会话进程回收与user@服务生命周期、说明最后退出的延迟。实机有效延迟10秒不代表可靠保活时长，KillUserProcesses=false也不能证明用户unit不会被停止。此次只核查预期与快照，没有主动退出最后登录。
+
+### 方案选择（长期需求尚待owner选择）
+
+| 方案 | 适用条件与代价 | 当前是否执行 |
+|---|---|---|
+| 保持Linger=no、保留至少一个cat登录 | 可准备和执行有截止的C1测试，保持供电/在线及登录；桌面登录存在时退出一条SSH仍非最后退出。未提供真正无登录保活保证。 | 状态保持；作为C1设计的前置建议，不当作owner已作长期选择。 |
+| 批准后启用cat linger | 允许用户管理器跨全部logout保留，并可能改变其他enabled/激活用户单元的存活机会；原static手动LocalBridge unit和公开绝对截止保持。 | 未执行，B4-B另行明确范围。 |
+| 迁到系统级/root服务 | 会改变权限、安装与恢复边界，当前没有必要为本轮引入。 | 不实施。 |
+
+### B4-B未来本机验收单（需单独明确，最多10分钟）
+
+1. **前提与观察者：** owner确实需要无登录运行，安排无桌面/SSH任务的维护时段，确认愿意退出cat全部会话。先具备一个cat的session/user@管理器之外的已授权管理员观察通道；若只有当前cat的Codex/SSH，停止在准备阶段。观察者不得通过cat SSH检查而不断新建被测会话。任何新增临时管理员观察unit也需纳入具体确认，不创建账号、不安装持久系统服务。
+2. **新鲜基线：** 只读核验daemon进程/owner/私有socket、同节点/安全偏好/空规则，业务服务停止、工作区/两个unit/linger/网络可见基线及enabled服务清单。记录观察者绝对截止和可用回退路径，不启动MCP或Funnel。原值必须确认no，不能覆盖他人已经作出的设置。
+3. **唯一配置变更：** 在该次明确批准后才将cat linger设为yes；核对实际值和原服务策略保持，不enable服务、不改Restart/公开期限、不变更logind.conf或GDM。启用失败即收尾，不循环改设置。
+4. **真正logout：** 由owner正常退出cat的SSH和GNOME会话；不能由Agent kill/terminate-user、重启GDM或设备断电。观察者从系统logind读取cat Sessions，必须连续为空；观察至少超过实查10秒延迟加20秒余量，并多次记录user@1000 active和同一daemon PID/boot/ticks/InvocationID、owner/socket及空规则。若gdm自动重新登录/其他cat会话出现，记录未验证，不通过关闭自动登录强行制造条件。
+5. **恢复登录与结论：** 在原绝对截止内恢复cat正常登录，检查同节点/归属/空规则、原配置/权限/unit/可读取网络一致；不启动公网或重新提交作业。是否保留yes必须包含在原确认中，不能以验收成功替代长期决策。任何信息未知、进程已换实例或Sessions非空，都不能宣布同一实例无登录保活通过。
+6. **回退与证据：** 失败或owner选择回退时，先恢复cat登录和可用控制通道；有本次设置归属及原no基线才恢复no，避免从无会话状态直接关闭唯一控制通路。不自动stop其他用户服务、不删身份或未知文件、不调用全局reset。若新增自己的临时观测资源，仅按归属核验后回收。观察通道不可用时停止依赖它的logout步骤；不能把运行于被测cat管理器内的timer当作唯一回退保障。回退失败明确记录待人工处理，不能把测试窗口无限续期。
+
+无登录存活、设备重启恢复、命令/worker跨MCP重启、固定域名/公开期限分别验收；本轮不做这些实际变更。当前无公网入口，B4-B也保持仅本机，不需要外网配合。
+
+### 本轮证据及下一步
+
+私有600快照`development-checks/stage6b4a-readonly-inventory.json`保存实际会话、enabled/运行单元、有效logind值、前后daemon标记和基线不变结果；不含ExecStart/环境/凭据正文或远端IP。service/PID/源码/配置/manager环境/可读取路由/DNS/owner前后一致，策略路由dump仍未核验。本轮未改实现、没有重跑306项或真实启停；只读核查和diff检查通过。
+
+下一步C1-A先复核/完善现有受管合成只读验收的本机预检与启动/原截止/收尾路径，并给出可审查窗口命令和提示词，不自动公开。设计以保持登录为前置，长期保活选择待owner决定；B4-B可按需求另行批准，不阻塞无系统变更的本机准备。新的C1-B公网窗口、业务drop-in、真实项目公开分别确认。完整优先级见PROJECT_PLAN顶部。
+
+
+## Stage6-B3-B补丁后的真实复验通过（2026-10-21 15:14，无公网）
+
+本轮新的最多10分钟本机维护窗口：15:14:06–15:24:06，实际15:14:22完成，15.65秒，控制器unit退出0并回收。复用当前受管daemon和私有身份，重新预检绑定当前源码/实例/配置摘要，仅停止、启动真实daemon各一次。没有恢复旧boot身份的额外启动，也没有开公网、安装业务drop-in或改业务/QA/网络/linger。
+
+真实systemd+私有daemon+loopback MCP/SDK共13项通过。基线只读权限/中文/source检查通过；停止真实daemon使临时MCP随停、端口关闭、实际挂载层级子控制组清空；同身份daemon恢复后MCP仍停止，随后显式启动MCP复读通过。前后MCP runtime不同、source及文件版本内容一致。恢复只读就绪检查6次后成功，stopAttempts=1/startAttempts=1/restored=true、parentState=verified-active；没有再次启动或循环重启daemon。
+
+同节点ID、源码/配置/unit/manager环境/可读取网络基线保持，owner已绑定新daemon实例刷新；临时MCP/控制器unit/配置token/fixture与维护锁清理全部确认。最终PID17905、InvocationID=`cf109110460a44fc911d72c052693799`，业务MCP停止、6793/18793/18794关闭、QA停用、Linger=no、无Serve/Funnel规则。策略路由dump仍不支持，继续未核验；可读取摘要不能代替该项。
+
+私有600报告`development-checks/stage6b3b-r2-real-local.json`记录原截止、前后实例/摘要、SDK快照、13项检查、就绪次数、收尾和最终同节点/不变量保持。旧首轮失败报告原样保留，不能覆盖。本轮未改实现，不重复上一轮306/306和43/43自动化；本轮真实13项与服务/端口/锁/配置核查、diff检查通过。无真实公网、网页客户端、logout、长作业保活或业务coding验证，不把本机端到端结论扩大。
+
+下一步优先B4-A只读清点用户服务/登录，评审最后登录退出后的需求与影响，可明确选择暂保持登录且Linger=no；随后另行确认C1受管合成只读公网窗口。linger实际修改/退出全部登录、业务drop-in及真实工程公开分别确认，不自动接续部署。详细任务与限制见PROJECT_PLAN顶部。
+
+
+## Stage6-B3-B首次真实本机维护（2026-10-21，失败保留，daemon恢复已核验）
+
+本轮“执行下一步”按上一轮限定范围执行，无公网。北京时间14:59:48开始，原绝对截止15:09:48；实际主流程9.33秒。核验旧boot记录、无其他daemon/监听、私有state/socket及原unit模板一致后，只删除核验过的旧socket，启动原私有身份并刷新owner。新鲜预检通过后，用临时loopback合成只读MCP绑定真实daemon，真实停止/启动各一次。
+
+真实SDK基线、中文/权限检查通过；停止真实daemon后临时MCP停止、端口关闭、实际挂载层级子控制组清空，共7个已完成检查。恢复daemon后验收器报告`DEPENDENCY_MANAGED_RECOVERY_UNVERIFIED`，startAttempts=1/stopAttempts=1，owner未自动刷新，完整复读后半程未执行。临时unit/fixture/凭据清理已确认，不能将cleanup成功视为恢复通过。
+
+稍后只读owner检查确认同一节点在线、安全偏好与空规则均通过。15:00:56在原期限内绑定新鲜owner摘要/InvocationID刷新记录；没有再启停daemon。最终PID10905/InvocationID=`be1e9e75e01649c4874c4dbce2222a99`，同节点ID、owner/socket和完整预检通过，原配置/unit/可读取路由/DNS摘要保持，业务MCP/端口关闭、Linger=no、QA停用。策略路由dump仍不支持，继续保留未核验。
+
+### 确认的代码缺口与修复
+
+systemd active和Unix socket就绪并不保证Tailscale已完成后台上线；原维护器只检查一次，未等待节点就绪。事后状态符合该竞态，但首次owner错误码被泛化，不能把具体首次失败条件追溯为已证实。此次补充：只对`OWNER_NODE_UNVERIFIED`做有界只读轮询（单调预算15秒、最多16次，间隔1秒，查询仍受原有超时及维护绝对截止限制）；每轮核验同一unit/PID/InvocationID，其他安全异常立即失败。不会增加启动次数、延长维护窗口、自动公开或放宽身份/权限。报告新增`ownerReadiness.attempts/lastCode`，共享验收器保留原步骤`failureCode`。
+
+新增6项自动化回归，覆盖延迟就绪、终端安全错误不重试、固定等待预算、原绝对/单调期限、实例替换、收尾覆盖首错。结果以PROJECT_PLAN最新节和本节末尾为准。本轮未再次调用真实维护--run，补丁尚无真实daemon复验；下一次中断须新的明确最多10分钟窗口，不复用本次额度，也不直接进入公网。
+
+证据目录`~/.local/state/localbridge-linux/development-checks/`：`stage6b3b-real-local.json`保留原失败；`stage6b3b-postfailure-owner-review.json`、`stage6b3b-recovery-verification.json`、`stage6b3b-final-state.json`分别为事后只读、原窗口内owner交接和最终状态。临时控制器unit有600秒上限、控制组回收、Restart=no，已退出回收；报告不含令牌/完整MCP地址。维护与只读核验之外，原daemon/业务服务文件、身份文件路径、网络、linger及权限未改。
+
+验证完成：针对性43/43通过（6.17秒）；`nice -n 10 node --test --test-concurrency=1 test/*.test.cjs`全量306/306通过（173.64秒，失败/跳过0）；`npm run check`及`git diff --check`通过。修复后的真实daemon整轮复验未执行；本轮真实维护仍为失败记录，事后恢复核验通过。
+
+
+## Stage6-B3-A：真实daemon维护验收器本机开发完成（2026-10-21，未执行真实中断）
+
+新增`scripts/managed-dependency-check.cjs`及对应回归；复用`dependency-check.cjs`的临时只读fixture、SDK/文件检查和真实挂载层级cgroup检查，通过显式生命周期回调接入固定真实unit。默认合成CLI确认值不变，不会因新增模式转向真实daemon。`daemon-owner-check.cjs`新增默认无操作的提交前回调，让维护截止后不能写入新owner记录，原接口保持兼容。package静态检查已纳入新入口。
+
+### 已实现的边界和输出
+
+- `--check`只读，预检固定unit策略/内容、当前进程/归属、私有socket、同节点/偏好/空规则、业务MCP停止与6793/18793/18794关闭；绑定配置/unit/源码摘要、二进制标记、manager环境及可读取网络基线。未知状态拒绝。
+- `--run`另需专用确认值、`--expect-review`当次摘要及`--until`规范UTC绝对时间；最初剩余超过90秒、不超过10分钟，恢复前至少45秒；单调时钟预算防止系统时间回退延长窗口。实际停止/启动各最多一次。
+- 独占600维护锁防止本验收器并发；锁被替换则保留并报错。该锁不约束其他Funnel发布器，维护前必须确认无并发管理活动。原业务配置、QA权限、原服务文件及linger不改。
+- 恢复需同一身份、受管socket、同节点/偏好/空规则和未漂移输入，owner刷新前再次检查期限。恢复daemon后临时MCP仍停止；显式启动才复读，前后runtime应不同，source/文件版本内容相同。
+- `managedDaemon`恢复状态与`cleanupVerified`/`fixtureRemoved`分开；恢复不确定整体失败，不把临时目录清理成功当成daemon恢复。`productionUnitsChanged=false`仅表示unit文件未改，不表示无运行期中断。错误后最多执行原窗口内一次同unit恢复，不循环启动；过期/身份漂移可能保留停止状态供人工处理。
+
+具体只读命令及未来维护参数见[服务文档](BRIDGE_SERVICE.md)新增章节；操作前必须另行取得B3-B维护确认，文档中的接口不是授权。强杀/断电不能保证finally收尾；旧锁/残留只在归属核实后处理，不自动回收未知对象。
+
+### 本轮设备状态与证据范围
+
+早先active实例的真实只读预检曾通过，返回`DEPENDENCY_MANAGED_REVIEW_READY`，但之后源码变化且设备重启，旧摘要已经失效。续接实查boot为`ae135116-150b-4671-b9bc-81dc5a091559`，真实daemon和业务MCP均inactive/MainPID0，6793/18793/18794无监听、Linger=no。当前真实`--check`按预期返回`ready=false`、`changesApplied=false`、`authorizationGranted=false`、`DEPENDENCY_MANAGED_POLICY_UNVERIFIED`。没有启动daemon、刷新owner、删除旧socket或创建真实维护锁。不能把历史active基线写成当前状态。
+
+验证：`nice -n 10 node --test --test-concurrency=1 test/*.test.cjs`全量300/300通过（235.60秒，失败/跳过0）；针对性`test/managed-dependency-check.test.cjs test/dependency-check.test.cjs test/daemon-owner-check.test.cjs`37/37通过（7.63秒）。`npm run check`与`git diff --check`通过。全量运行期间仅改文档和一处注释，行为代码未再变更。默认合成脚本另以真实临时systemd+loopback SDK复验11项通过，自己的fixture和凭据清理已核验，真实daemon/业务MCP保持停止；当前真实只读预检拒绝已记录，不算真实维护通过。
+
+新维护模式的stop/start、恢复与错误路径使用替身；协议集成运行真实loopback MCP但systemd/daemon生命周期仍为模型。默认合成脚本的真实systemd验收另行计数；真实daemon中断、logout和公网均未执行。当前内核策略路由dump不支持，保留无法核验，不以摘要代替该项证明。
+
+私有持久证据位于`~/.local/state/localbridge-linux/development-checks/`（目录700、文件600）：`stage6b3a-target.log`、`stage6b3a-full.log`、`stage6b3a-check.log`、`stage6b3a-current-review.json`及`stage6b3a-synthetic-real-local-final.json`。第一次合成复验的封装器误将配置基线指向不存在的config.json，不能用那次空摘要证明工作区配置不变；已修正为实际workspaces.json并补做最终11项验收，以final证据为准。历史预检摘要不作为当前执行参数。
+
+### 下一步：单独确认B3-B维护窗口
+
+由于设备已经重启，B3-B确认范围须先加入核验/恢复同一私有身份、必要的旧socket处理和owner交接，再重新只读预检取摘要；不能复用此前B1单次授权或历史摘要。确认最多10分钟、无重要私有任务，范围仅真实daemon一次停止/同身份恢复、临时loopback只读MCP及收尾；不安装业务drop-in、不启用linger、不公开、不改网络或业务/QA。若恢复需要重新登录/身份改变或前置核查失败，停止并保留证据。
+
+通过后再评审B4退出登录策略（可选择暂保持登录、Linger=no），随后C1有界受管合成公网与C2选定真实项目小型coding任务。TF-14及生产worker另行追踪，不在本轮扩大范围。
+
+
+## 下一阶段计划：Stage6-B3真实daemon依赖维护（2026-10-21，仅规划）
+
+B1证明当前私有daemon可受管启动并刷新归属；B2证明临时systemd关系与loopback MCP的组合行为。剩余的直接缺口是：**实际daemon停下时，依赖它的临时MCP是否退出；原身份恢复后是否仍不自动公开，且能在刷新归属后显式恢复只读任务。** 不直接跳到生产drop-in或开启新公网。本次仅编写计划，不执行维护。
+
+### B3-A：先准备可评审的本机实现
+
+1. 复用dependency-check现有合成只读fixture、SDK读取、挂载层级/cgroup检查和归属保护。新增独立的受管维护入口/确认值，默认--run仍只控制合成依赖；拒绝任意unit名、任意配置/公网地址作为操作目标，固定localbridge-tailscaled.service。
+2. 预检当前boot、unit FragmentPath/内容摘要、MainPID/InvocationID、进程启动标记/精确argv/cgroup/实际socket持有者，原state/owner权限、同节点/偏好/空规则，无租约或未知进程。业务MCP必须已停止且无重要任务，原业务/QA及unit/网络可见状态保存为摘要。
+3. 准备一次性的绝对维护截止与有界步骤，重试不刷新期限。日志/报告保存在私有持久目录，不记录token、身份文件内容或任意命令输出。变更归属、未知unit状态、目录替换或无法核实清理时明确失败，不猜测成功、不杀历史PID。
+4. 隔离测试至少覆盖：未确认不产生启停、默认合成模式不变、固定目标/快照过期拒绝、业务活跃拒绝、同boot/PID复用及旧boot、恢复后owner刷新失败、规则/偏好漂移、依赖unit被替换、失败收尾与期限耗尽。此阶段不调用真实daemon的stop/start，不创建公网入口。
+
+交付为新增维护模式及相关回归、具体命令/输出契约/收尾设计和文档。实现完成后，重新核对当时设备状态，向owner提交B3-B范围；本段不充当执行授权。
+
+### B3-B：拟议真实本机维护验收（需另行明确确认，最多10分钟）
+
+- **开始条件：** 当前专用daemon归属可验证、同节点Running/Online、规则空，业务MCP不活跃，owner确认这段时间没有依赖私有daemon的重要任务。独立UUID临时只读MCP仅绑定loopback，使用BindsTo+After关联真实daemon；不安装/改写业务localbridge.service及其drop-in。
+- **基线：** 读取合成文件并保存runtime/source/version，确认write/commands/shell/desktop关闭。记录真实daemon及临时MCP的unit身份、原owner摘要、维护绝对截止。
+- **一次中断：** 新鲜归属核验后只停止明确批准的真实daemon一次。验证其退出、临时MCP跟随停止、原loopback端口关闭，以及真实挂载层级/子控制组清空。不操作网络服务、SSH或设备电源。
+- **恢复：** 只启动同一daemon unit一次，复用原state/身份。ExecStartPost完成私有socket检查后验证同节点/偏好/空规则，刷新本次新实例owner。需要登录、变更身份或发现未知规则时停止流程，不自行修复或更换节点。
+- **保持关闭：** 确认daemon恢复后临时MCP仍停止，无新Funnel规则；然后仅显式启动临时MCP，以新SDK会话复读同一文件。MCP新runtime应变化，source及file version/内容应保持。
+- **收尾：** 停止并核验本次临时MCP，清除自己的配置/token/目录。成功后仅保留真实私有daemon运行，业务/QA/原MCP unit/linger/网络可见状态保持。策略路由dump仍不支持时继续明确标记，不能充作内容未变的证明。
+
+**通过标准：** 上述基线、中断、跟随停止、恢复不自动启动、owner刷新、显式复读和收尾全部有证据。这个结果仍不证明公网连接、退出登录或生产命令跨重启保活。
+
+**失败标准与处置：** 任一步未确认就不继续公开或推进下一阶段，保留脱敏证据及“daemon当前运行/停止/未知”状态。真实daemon中断后的恢复只能是事先批准的同一unit/身份、有界的一次恢复，不循环重启，不自动启用Restart=always或无限公开。若恢复或权限核验失败，关闭自己临时MCP，保持公网关闭，不删除身份、不猜测清理完成；后续人工处理。启动前需把这一失败结果与恢复边界纳入维护确认。
+
+### 后续门槛与优先级
+
+B3通过后再评审B4：退出最后登录是否必须存活、是否接受linger对所有用户unit的影响、独立观察与回退。确实没有登录会话而daemon仍活跃才是证据；不能以“退出一个终端但桌面仍在”替代。继续保持无Install/无开机公开，启用linger也不意味着自动公开。
+
+若owner暂不要求最后登录退出后存活，可明确接受维护期间保持登录、Linger继续no，并将logout验收保留为未完成；不应为了这一可选能力阻塞C1/C2。随后C1使用独立批准的有期限合成只读公网窗口补受管生命周期证据，再进入C2：owner选择真实项目及明确公开范围，复用已有工作区，以小任务验证文件修改/沙箱运行/测试/只读Git和对话接续。常规服务会公开全部enabled工作区，必须逐个核对，不能默认只公开当前测试目录；不新增“每任务复制工程”要求。真实业务写入、宿主Shell、服务重启及Git提交/推送分别按已有授权边界执行，不由只读通过自动扩大。
+
+TF-14及生产worker/长任务跨重启另行追踪；不为无法复现的网络猜测改认证/TLS，也不把它们混入本次daemon依赖维护。仅文档规划，未重复跑280项测试，未实施新的系统/服务/公网操作。
+
+## Stage6-B2：合成依赖停止与恢复的真实本机验收（2026-10-21，无公网）
+
+按下一项本机任务实施。新增scripts/dependency-check.cjs及test/fixtures/dependency-service.cjs，前者显式确认后仅创建独立UUID的lb-dependency-/lb-mcp-临时用户unit；前者依赖进程无网络，后者运行真实runBridge(tunnel=false)、随机loopback端口、单一合成只读工作区/临时token。只读校验现有业务依赖模板严格包含BindsTo/After/Restart=no，映射至自己的依赖名；拒绝未知、重复或额外启动/Install指令，不加载或修改原业务drop-in。
+
+### 真实本机systemd/SDK结果
+
+实际运行exit0、11项检查通过，报告LOCAL_DEPENDENCY_CHECK_PASSED：
+
+1. 真实SDK initialize后读取connection_info/workspace_info/hello.txt；仅合成工作区，write/commands/shell/desktop=false，命令模式disabled、中文emoji内容正确。
+2. 本机停止自己已核对MainPID/InvocationID的合成依赖。systemd的BindsTo+After使MCP子unit退出，原端口关闭；检查实际cgroup挂载层级和子控制组无进程。
+3. 重新启动合成依赖，观测一个额外调度窗口后MCP仍inactive/原端口关闭。没有反向启动关系，Restart=no；该结果是有限测试场景，不承诺所有并发故障序列都已覆盖。
+4. 本机明确启动自己的MCP unit，SDK再次读取成功，runtimeInstanceId不同，文件version/内容一致。没有使用真实Funnel或调用宿主项目命令。
+5. 收尾停止并核验自己的全部临时unit、组与端口，配置/临时token/合成目录移除。每个unit额外RuntimeMaxSec=120、TimeoutStopSec=10、KillMode=control-group/Restart=no；控制器异常时不得把未知unit状态当inactive，归属变化则拒绝停止并报告清理未确认。
+
+外层真实前后快照确认：实际localbridge-tailscaled.service仍为同一MainPID/InvocationID，业务配置（含QA）、原MCP/daemon unit摘要及Linger均一致。没有停止真实daemon、安装持久测试unit、改业务drop-in、公开MCP或启用linger。私有持久证据development-checks/stage6b2-real-local.json及最终stage6b2-real-local-final.json（600），包含原基线前后与11项检查、cleanupVerified/fixtureRemoved=true，不含token。
+
+### cgroup证据修正
+
+板上/proc/self/cgroup显示混合层级，cgroup2/systemd挂载通常在/sys/fs/cgroup/unified及/sys/fs/cgroup/systemd。此前私有操作脚本直接查/sys/fs/cgroup/<ControlGroup>，可能因位置不对而看到“目录不存在”；该单项不能独立证明历史子进程已清空，不能回填成正确层级实测。原历史unit inactive/MainPID0、端口/凭据/规则和外网关闭证据各自保留。
+
+本轮新增解析/proc/self/mountinfo中的真实cgroup2与name=systemd挂载及mount-root映射，并逐一递归检查子组。只有已识别、仍挂载的层级中unit目录消失才判移除；未知挂载、读取异常或超过有界目录数均拒绝认证清空。新增hybrid/子树/未知层级固定回归，并已在实际临时unit停止后核验该逻辑。
+
+### 截止时间证据单独计数
+
+新增test/funnel.test.cjs回归，两个runBridge实例使用同一配置和原绝对publicUntil：首次显式stop后再启动，截止字段仍相同；原时间到期后真实loopback后端关闭、替身规则撤销，旧期限再次启动返回PUBLIC_DEADLINE_EXPIRED。Funnel API/子进程及公开路径预检沿用该文件既有替身，**不是本轮公网试验，也不是systemd下实际公开到期测试**。第一轮真实公网自然到期与CLI恢复的历史结果保持，但不能与这次本机依赖验收混为同一条端到端证据。
+
+### 测试及复用
+
+完整回归**280/280通过（211.73秒，失败/跳过0）**，包含前轮末次previous-boot PID修复。之后仅增强验收器的两项失败收尾：未知manager状态不当作inactive、被替换的fixture目录不删除，并补固定回归。最终针对性**25/25通过（9.06秒）**、静态/diff通过，最终代码的真实本机11项复验再次通过；未重复收尾增强后的整套套件。当前新增六项dependency测试和一项控制器重启/到期测试，不能把未跑的新增全量计为已通过。
+
+最终持久日志stage6b2-full.log、stage6b2-target-final.log、stage6b2-static.log；最终实测与基线证据stage6b2-real-local-final.json，原首次通过的stage6b2-real-local.json保留。最终再核查真实daemon规则为空，业务/QA/unit/daemon实例及linger仍一致。新增加的收尾替换场景是隔离故障注入，不冒充真实manager故障。
+
+```bash
+nice -n 10 node --test --test-concurrency=1 test/dependency-check.test.cjs test/funnel.test.cjs
+npm run check
+git diff --check
+```
+
+真实本机验收由已授权的本机维护者按需手动运行，不放入默认自动化套件，避免日常测试无意创建用户unit：
+
+```bash
+LOCALBRIDGE_DEPENDENCY_ACK=I_APPROVE_LOCAL_SYNTHETIC_DEPENDENCY_CHECK node scripts/dependency-check.cjs --run
+```
+
+该命令只做合成临时单元测试，不授予实际daemon停止/业务配置/公网权限；默认--help或缺少确认不启动单元。结果元数据标记deadlineEvidence为separate-controller-regression-test，不以局部本机成功宣称全部公开生命周期通过。后续实际daemon依赖、logout/linger、受管公网和生产切换仍分别评审。
+
+## Stage6-B1真实结果：私有daemon受管交接通过（2026-10-21 08:49，无公网）
+
+owner明确允许“仅本机受管交接”，08:47:19开始原最多10分钟维护授权。第一次08:48:47预检发现内核`ip rule show`/JSON dump返回Operation not supported，在保存基线、删socket、安装unit前停止，没有交接变更。定位后保留该项无法核验，在同一原窗口继续，没有扩大公开或续期。
+
+第二次08:49:24.892开始、08:49:36.948结束，**12.06秒，真实本机交接通过**。旧boot/无daemon/无监听及私有路径归属复核后，只删除这次确认的残留socket；仅安装600权限localbridge-tailscaled.service并daemon-reload/手动start。不安装MCP依赖drop-in、不enable、不启用linger、不启动MCP/Funnel、不重新登录、不改网络配置或业务/QA。
+
+| 验收项 | 实际结果 |
+|---|---|
+| unit归属/状态 | active/running，MainPID9596，InvocationID=1b7e7391cc6f4bafa403c82eccff5754，FragmentPath为新安装的本用户unit。 |
+| 运行边界 | Restart=no，KillMode=control-group，NoNewPrivileges=yes，TimeoutStartSec=20/Stop=15，UnitFileState=static，无Install。 |
+| ExecStartPost | 真实journal中的helper结果ready=true、changesApplied=true、code=SOCKET_PRIVATE_READY；表明核验后完成socket600收紧，不是仅模板解析。 |
+| 身份/节点/偏好 | 原state路径/私有身份复用，无up/login；Running/Online、原DNSName匹配，DNS接管/RouteAll/SSH/出口/广播路由均未启用。 |
+| 归属记录 | --check通过，绑定本次owner摘要/Invocation后--refresh成功；四字段/600权限兼容、reservationReleased=true，原funnel-trial-check再次通过。 |
+| 规则及本机后端 | Serve/Funnel规则为空，无遗留租约/临时owner文件；6793/18793/18794未监听，原业务MCP inactive。没有公网MCP调用或Funnel发布。 |
+| 保持项 | 原workspace配置（含业务/QA权限）及原MCP unit摘要不变，可读取的route/resolv基线一致，Linger仍no。 |
+| 限制 | 内核策略路由规则dump不支持，policyRulesVerified=false；不将“查询仍不支持”当作规则内容一致的证明。未执行网络配置命令，其余可见状态独立核验。 |
+
+成功后按授权**仅保留私有daemon运行及其手动unit**，身份不删除。当前有持久unit文件但无开机启用、无linger，不能据此承诺最后登录退出后的存活。MCP停止/到期与私有daemon生命周期继续分开；也没有安装依赖drop-in来宣称实际MCP跟随停止已经验收。
+
+私有证据：`~/.local/state/localbridge-linux/tailscale-lab/handover-824adcc1-464f-4615-bb2c-e7be9483a837/`，包含before/after、previous-owner、unit-started、owner-review/refreshed、final-readonly-review及result JSON（目录700、文件600）。首次环境预检失败独立保留在handover-2dc430b9-165b-4f4f-b3e9-fdf63a37ec56，不覆盖或伪装成功。私有执行脚本stage6b1-handover.py仅适用于本次原截止/原归属，不可作为后续通用安装器重跑。
+
+本轮自动化分层：持久日志全量274/274（215.07秒）；随后末次previous-boot PID边界修复的最终owner/socket19/19（2.43秒）；静态、diff和隔离systemd验证通过。最后增补的是**真实本机daemon/unit/owner验证**，不是新的公网MCP、独立外网SDK、退出登录、生产Shell/Git或长作业验收。未因文档更新重复全量。
+
+下一步先在本机合成实例设计/验证依赖停止、恢复不自动公开和原deadline；真实业务drop-in、linger/退出登录、受管公网与Stage6-C切换继续各自评审，不自动接续公开。用户常用只读检查和当前状态已写入BEGINNER_GUIDE。
+
+## Stage6-B1：启动准备与仅本机交接执行单（2026-10-21，实际操作待确认）
+
+本节收敛下一项实际维护范围。上轮完成owner检查/刷新后，本轮核查发现daemon unit只有UMask；而既有启动器在socket出现后另有chmod600，不能假设daemon不会显式改变socket权限。因此增加本机daemon-socket-ready.cjs，并在未安装的模板中配置ExecStartPost及TimeoutStartSec=20。
+
+### 已完成的本机工作
+
+- 启动helper只接受固定专用用户unit的MainPID与当前InvocationID，允许activating/start-post及active/running；复用boot/ticks/UID/exe/精确argv/cgroup和真实监听FD检查。先核对私有目录不与工作区重叠、原owner记录/二进制路径可信，再在最多10秒等待中检查进程；仅收紧该进程自己的socket到600，前后复查inode、持有者和实例。它不启停进程、开公网、刷新owner、登录或修改网络偏好。
+- 未安装daemon模板增加ExecStartPost，保留手动/Restart=no/无Install。板载systemd245隔离临时目录语法/依赖验证退出0；没有加载至用户管理器。startup helper作为systemd流程失败会阻止该unit启动成功，20秒启动时限兜底，不保证所有真实启动时序已验收。
+- 针对性18/18已通过（新增socket六项+owner十二项），覆盖延迟/缺失socket、错误unit/实例/cgroup/参数/持有者、私有目录或工作区重叠、symlink/非socket和幂等收紧；真实Unix socket但受管unit/进程用替身。不是实际daemon交接测试。
+- BEGINNER_GUIDE已按当前实现重写，修正旧v1权限、沙箱降级、URL选择和多工作区使用误导；没有执行指南中公开/加工作区示例。
+
+### 新启动周期与当前基线
+
+2026-10-21设备进入新boot，上轮/tmp全量日志已不存在，因此不能补造完成结果。当前localbridge.service inactive/MainPID0，受管daemon unit not-found，Linger=no，6793/18794无监听；同用户tailscaled数量0。旧owner属于previous-boot，身份state仍在，旧socket文件存在但/proc/net/unix监听行0，无Funnel租约文件。这些为只读快照；没有据历史PID杀进程或自行删除socket。当前不运行daemon，不能把历史空规则快照当作本次已在线查询为空。
+
+本轮全量回归使用私有持久日志development-checks/stage6b-startup-full-20261021.log，**274/274通过（215.07秒，失败/跳过0）**。随后针对重启发现的边界增加一项修复：old.bootId不等于当前候选boot时，旧进程已不可能存活，不再读取可能复用的历史PID。新测试把该PID设置为EACCES，验证刷新不追踪它；相同boot仍保留旧进程存活/不可核验的拒绝逻辑。最终owner+socket针对性**19/19通过（2.43秒）**，npm run check及git diff --check通过；未重跑该一行修复后的整套套件，不能称全量275通过。日志stage6b-startup-target-final-20261021.log和stage6b-startup-static-20261021.log同在私有development-checks。所有结果均是本机验证，不代替真实受管交接。
+
+```bash
+nice -n 10 node --test --test-concurrency=1 test/*.test.cjs
+nice -n 10 node --test --test-concurrency=1 test/daemon-owner-check.test.cjs test/daemon-socket-ready.test.cjs
+npm run check
+git diff --check
+```
+
+### 待确认的Stage6-B1：仅本机，最多10分钟维护
+
+1. 再核对当前boot/进程/旧记录及私有state/socket/配置摘要；确认业务MCP不活跃、端口关闭、同身份未被其他进程使用、unit文件不存在且原业务/QA权限不变。原daemon与用户manager的代理环境在重启前只读比对一致；实际执行前重新核对，不改代理、路由、DNS或SSH。
+2. 若发现新的活跃daemon或未知进程/规则/文件，停止执行并报告，不套用昨晚PID。当前无daemon时不发送任何信号；只有证明旧boot socket仍是这次归属、没有监听/持有者且路径未替换，才清理该残留socket，不删除state/身份/未知配置。
+3. 仅安装localbridge-tailscaled.service（600）到当前用户unit目录，模板hash核对一致；daemon-reload后手动启动。**本轮先不安装localbridge.service的Funnel依赖drop-in**，不改原MCP unit，不enable、不启用linger、不启动MCP或Funnel。沿原私有身份和1.104.1二进制，ExecStartPost核验并收紧socket。
+4. 有界等待同节点Running/Online；只读验证DNSName未变、偏好保持禁用DNS接管/路由/SSH/出口/广播路由、Serve/Funnel规则为空。需要重新登录、身份/节点名变化或出现未知规则则不继续公开，不自动修复权限/策略或更换身份。
+5. 用daemon-owner-check先--check，绑定当前owner摘要和unit InvocationID，再以已确认的本机刷新值执行--refresh。核验原四字段、600权限、原检查器通过、无租约/临时文件残留，MCP端口仍关闭，业务/QA/原unit/网络不变。
+6. 验收成功仅保留私有daemon及手动unit运行，保留状态身份，不在本轮开始公网或logout试验。失败时只在再次核实本次unit归属后停止该新unit，保留身份和脱敏证据；不自动恢复旧公网、重新登录或开第二个daemon。若需恢复原手动方式，另核对明确步骤后执行。
+
+这个确认涉及把原实验进程归属改为持久用户unit及恢复联网私有daemon，属于既定方案要求独立确认的维护阶段。文件、命令与回退边界已具体化；本轮“继续”用于完成本机准备，不自行扩大为生产/公网/linger。受管依赖停止/退出登录/生产仍是后续范围。
+
+## Stage6-B后续：归属交接工具本机开发完成（2026-10-20，未交接/未公开）
+
+本轮落实上一节部署前缺口。新增本机`scripts/daemon-owner-check.cjs`及针对性测试，静态检查纳入npm run check；不修改MCP接口、在线Funnel停止/发布机制或原systemd模板。使用方式集中在[服务使用文档](BRIDGE_SERVICE.md)顶部，避免重复维护命令。
+
+- --check在已有受管daemon上作只读快照，固定查询localbridge-tailscaled.service的MainPID/InvocationID/ControlGroup，复用原boot/startTicks/UID/exe/精确隔离参数核验；另用真实/proc/net/unix及/proc/PID/fd证明其持有监听socket，拒绝仅同名/同路径。旧归属记录必须私有、四字段有效、可核验；缺失/未知格式不自动修复。原进程仍存活或无法核验时拒绝。
+- --refresh在上述检查上增加明确本机确认、前次owner摘要和unit实例绑定；独占原Funnel租约后重复查询空规则/同节点/偏好及进程/文件一致性，写600临时记录并同步、原子rename及目录同步。保留四字段，原试验检查器可直接读取。没有Tailscale up/down/reset/off、进程信号、unit安装/启动、linger或授权公网操作。
+- 与现有Funnel publisher的实际租约拒绝路径已用本机测试验证。未知租约、替换的owner文件、替换的租约/临时路径不被盲删；可能出现changesApplied=true但ready=false（更新后目录同步/租约清理未确认），报告不伪装完整成功。工具针对可信本机维护者协作，不承诺抵御同UID恶意程序或消除所有快照后变化。
+- 本机集成覆盖真实Unix监听socket的FD归属；受管unit与daemon状态使用隔离替身，不安装真实服务或调用真实公网。当前实际手动daemon只执行只读拒绝验证，结果OWNER_MANAGED_PROCESS_UNVERIFIED、changesApplied=false、原owner摘要不变，实际原进程持有socket；不把这次预期拒绝计为成功交接。
+
+本轮新增针对性12/12通过（1.42秒）；全量串行**268/268通过（206.51秒，失败/跳过0）**，npm run check及git diff --check通过。测试前可用内存约6.7GiB、低负载，串行nice10运行。全量包含原Funnel/MCP/文件/命令/Git/归档与新归属测试；实际受管unit/daemon交接、退出登录与公网不在本轮验证范围。
+
+```bash
+nice -n 10 node --test --test-concurrency=1 test/daemon-owner-check.test.cjs
+nice -n 10 node --test --test-concurrency=1 test/*.test.cjs
+npm run check
+git diff --check
+```
+
+第一轮针对性测试中的一条断言原先预期通用错误，实际实现正确返回更具体的OWNER_PRIVATE_FILE_INVALID，已修正断言；未削弱权限检查。新工具默认没有远程入口，刷新仅在后续获准维护窗口使用。
+
+下一步从“开发归属刷新”调整为评审具体受管交接：只在批准后暂停MCP/核验空规则、按归属停止原daemon、安装手动unit/drop-in、复用原身份启动、刷新owner并只读验收；这轮可先不公开、不启用linger。之后再独立评审受管合成公网、依赖停止、退出最后登录与生产切换，不能把本机完成当作自动部署许可。
+
 ## Stage6-B：运行归属、退出登录与维护方案（2026-10-20，本机交付，未部署）
 
 Stage6-A的自然到期及同域名CLI恢复/ChatGPT复读/外网关闭已完成。此阶段先交付可评审的具体方案和未安装示例，不把一次短期验收直接升级为长期公开。模板仅用于下一次授权后的部署准备，不执行复制、daemon-reload、enable/start、linger或公网操作。
@@ -23,7 +382,7 @@ Stage6-A的自然到期及同域名CLI恢复/ChatGPT复读/外网关闭已完成
 1. 确认维护时间、受影响工作区和允许中断的任务。要求Agent停止提交写入/命令；活跃MCP先用`lb maintenance`读取作业快照，safeAtCheck并不锁住新提交，因此需要人工协调。服务不活跃时该命令会返回unknown，不据此强行重启；另核实残留进程/独立worker，不伪报“全部无任务”。
 2. 保存配置/unit/网络摘要与当前权限、daemon归属和状态标记，不复制或展示身份密钥。先关闭自己MCP并核实空Funnel规则、端口、控制组与独立外网关闭；发现未知规则或清理失败则停止切换，保留证据。
 3. 核验后交接原私有daemon：确认原进程归属且没有其他使用者，受控停止；确认退出才允许新unit使用原state/socket。不能kill历史PID、盲删socket、自动up/login/reset，身份文件保持。此步骤会影响现有私有daemon，必须在后续授权窗口进行。
-4. 在明确授权后安装daemon unit及Funnel drop-in（600），daemon-reload并手动启动daemon。验证Running/同DNSName、偏好不改DNS/路由/SSH/出口、无公开规则、文件与socket权限；重新生成经归属核验的daemon-owner记录，再用现有只读检查器核验。**模板尚不提供自动交接或刷新owner记录的执行器，这是部署前剩余开发项。**
+4. 在明确授权后安装daemon unit及Funnel drop-in（600），daemon-reload并手动启动daemon。验证Running/同DNSName、偏好不改DNS/路由/SSH/出口、无公开规则、文件与socket权限；重新生成经归属核验的daemon-owner记录，再用现有只读检查器核验。**后续本机工具已补齐owner记录预检/刷新，见顶部章节；模板及该工具仍不自动停止原daemon或安装/启动unit，真实交接未执行。**
 5. 如另行批准linger，记录原值后修改，并在新受控只读窗口用退出最后登录/重连验证；测试控制器必须独立于退出的SSH进程。当前未执行真正退出登录，也不以模板语法验证冒充存活验收。
 6. 先在合成只读配置验证受管daemon停止/MCP依赖关闭、同身份再启动不自动公开、原deadline不刷新、到期/急停与外网关闭。验证满足后才评审Stage6-C真实工程切换，列出每个将公开的工作区及原权限，QA继续停用。
 7. 生产切换须单独维护窗口与明确授权；初次采用显式有限期限，固定hostname保持但token轮换会改变完整地址。ChatGPT/Arena若需要重新initialize按客户端提示处理，不保证所有会话或进行中的工具调用无损。
@@ -49,7 +408,7 @@ git diff --check
 
 测试前检查设备load低于1、可用内存约6.7GiB，串行低优先级运行；没有调用线上命令或真实公网。现有Funnel/MCP/命令/文件/归档/Git/权限回归均纳入本机套件。本轮模板没有服务启动测试，不能据此判真实退出登录或依赖停止已通过。按owner要求保存累计Funnel代码和本轮方案的本地Git里程碑，不推送；常见完整MCP bearer URL、Tailscale密钥和私钥字面量检查无发现，私有运行目录不入库。
 
-下一步优先本机开发“归属交接与owner记录刷新”的预检/拒绝路径，涉及真实停止daemon、持久unit安装、linger和公网受管测试时，再按上述具体范围请求授权。当前方案不授权部署。
+本节提出的owner记录预检/刷新已在顶部后续章节完成本机实现。真实停止daemon、持久unit安装、linger和公网受管测试仍按上述具体范围另行授权，不能因本机工具完成自动部署。
 
 ## 30分钟授权窗口：同域名CLI重连与ChatGPT复读通过（2026-10-20 20:23–20:37）
 

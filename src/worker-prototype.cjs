@@ -1,5 +1,5 @@
 'use strict';
-// Explicitly local-only prototype. Not imported by server/bridge, not a system service.
+// Explicitly local-only prototype. Never selected by the normal server/bridge entrypoints.
 const fs = require('node:fs/promises');
 const path = require('node:path');
 const http = require('node:http');
@@ -12,6 +12,11 @@ const { AuditLog } = require('./audit.cjs');
 const agent = require('./agent.cjs');
 const { outputSchema } = require('./tool-schemas.cjs');
 const MARKER = 'isolated-worker-v1';
+async function processIdentity(pid = process.pid) {
+  const stat = await fs.readFile('/proc/' + pid + '/stat', 'utf8');
+  const fields = stat.slice(stat.lastIndexOf(')') + 2).trim().split(/\s+/);
+  return { pid, bootId: (await fs.readFile('/proc/sys/kernel/random/boot_id', 'utf8')).trim(), startTime: fields[19], state: fields[0] };
+}
 const jobId = z.string().min(1).max(80);
 const schemas = {
   info: z.object({}).strict(), list: z.object({}).strict(),
@@ -34,7 +39,10 @@ async function loadPrototype(file) {
   if (list.length !== 1 || list[0].publicReadOnly || list[0].shell || list[0].desktop) throw new Error('PROTOTYPE_SANDBOX_ONLY');
   return { workspace: list[0], deadline };
 }
-async function startPrototype(configPath) {
+async function startPrototype(configPath, { runtimeInstanceId = crypto.randomUUID(), verifyStartup, checkExecution } = {}) {
+  if (checkExecution !== undefined && typeof checkExecution !== 'function') throw new Error('PROTOTYPE_EXECUTION_CHECK_INVALID');
+  if (verifyStartup !== undefined && typeof verifyStartup !== 'function') throw new Error('PROTOTYPE_STARTUP_CHECK_INVALID');
+  if (!z.string().uuid().safeParse(runtimeInstanceId).success) throw new Error('PROTOTYPE_RUNTIME_ID_INVALID');
   if (process.platform !== 'linux' || process.getuid() === 0) throw new Error('PROTOTYPE_NON_ROOT_LINUX_REQUIRED');
   configPath = path.resolve(configPath);
   const directory = path.dirname(configPath), st = await fs.lstat(directory);
@@ -48,17 +56,24 @@ async function startPrototype(configPath) {
   const audit = new AuditLog(path.join(directory, 'worker-audit.jsonl'));
   await audit.checkLocation([workspace.root]);
   const archive = new JobArchive(path.join(directory, 'jobs')); archive.initialize([workspace.root]);
-  const runtimeInstanceId = crypto.randomUUID();
+  const identity = await processIdentity(), rootIdentity = await fs.stat(workspace.root);
+  if (verifyStartup) await verifyStartup({ workspace, deadline, rootIdentity, runtimeInstanceId });
   let stopping = false, stopPromise, checking = false, inFlight = 0;
+  const assertExecution = () => {
+    if (checkExecution) { try { if (checkExecution() !== true) throw new Error('DENIED'); } catch { throw new Error('PERMISSION_DENIED'); } }
+  };
   const jobs = new Jobs((event, job) => {
     audit.record({ event, workspaceId: job.workspaceId, jobId: job.id,
       outcome: job.done ? job.reason || 'exit_' + job.exitCode : null }).catch(() => {});
   }, { archive, runtimeInstanceId, privateStateDirectories: [directory], snapshotValidator: s => outputSchema('get_command_output').safeParse(s).success,
-    beforeSpawn: () => { if (stopping || Date.now() >= deadline) throw new Error('PERMISSION_DENIED'); } });
+    beforeSpawn: () => { if (stopping || Date.now() >= deadline) throw new Error('PERMISSION_DENIED'); assertExecution(); } });
   const active = async () => {
     if (stopping || Date.now() >= deadline) throw new Error('PERMISSION_DENIED');
+    assertExecution();
     const current = await loadPrototype(configPath), w = current.workspace;
-    if (current.deadline !== deadline || !w.enabled || !w.commands || w.id !== workspace.id || w.root !== workspace.root || w.token !== workspace.token)
+    const rootNow = await fs.stat(w.root);
+    if (current.deadline !== deadline || !w.enabled || !w.commands || w.id !== workspace.id || w.root !== workspace.root || w.token !== workspace.token || w.write !== workspace.write ||
+        rootNow.dev !== rootIdentity.dev || rootNow.ino !== rootIdentity.ino)
       throw new Error('PERMISSION_DENIED');
     return w;
   };
@@ -83,8 +98,10 @@ async function startPrototype(configPath) {
         await audit.record({ event: 'worker.requested', workspaceId: current.id, tool: 'worker_' + action, requestId });
         await jobs.prepare(current);
         let result;
-        if (action === 'info') result = { prototype: MARKER, runtimeInstanceId, deadline: new Date(deadline).toISOString(), processSurvivesControllerDisconnect: true,
-          processSurvivesDeviceRestart: false, automaticReplay: false, commandMode: 'sandbox' };
+        if (action === 'info') result = { prototype: MARKER, runtimeInstanceId, workspaceId: workspace.id, root: workspace.root,
+          processIdentity: identity, deadline: new Date(deadline).toISOString(), processSurvivesControllerDisconnect: true,
+          processSurvivesDeviceRestart: false, automaticReplay: false, commandMode: 'sandbox',
+          resultArchive: { available: archive.available, limits: archive.limits, metaReserve: archive.metaReserve } };
         if (action === 'run') result = await jobs.run(current, args.data.command, args.data);
         if (action === 'output') result = await jobs.getOutput(current, args.data.jobId, args.data);
         if (action === 'cancel') result = jobs.cancel(current.id, args.data.jobId, current.root);
@@ -107,11 +124,17 @@ async function startPrototype(configPath) {
     if (stopPromise) return stopPromise;
     stopping = true; clearInterval(timer); jobs.killAll(reason);
     stopPromise = (async () => {
-      await jobs.waitIdle();
+      const idle = await jobs.waitIdle();
       server.closeIdleConnections();
       await new Promise(resolve => server.close(resolve));
       if (!jobs.hasRunning()) archive.close();
       await audit.record({ event: 'worker.stopped', outcome: reason }).catch(() => {});
+      if (!idle || jobs.hasRunning()) throw new Error('WORKER_STOP_UNVERIFIED');
+      // A receipt plus independently checked process exit is required; the RPC ACK alone is insufficient.
+      const receipt = { prototype: MARKER, runtimeInstanceId, processIdentity: identity, workspaceId: workspace.id,
+        deadline: new Date(deadline).toISOString(), reason, jobsIdle: true, jobs: jobs.list(workspace.id, workspace.root).map(job => ({
+          jobId: job.jobId, completed: job.completed, status: job.status, exitCode: job.exitCode, signal: job.signal, reason: job.reason })) };
+      await fs.writeFile(path.join(directory, 'worker-stopped.json'), JSON.stringify(receipt), { mode: 0o600, flag: 'wx' });
     })();
     return stopPromise;
   };
@@ -122,7 +145,7 @@ async function startPrototype(configPath) {
       if (checking || stopping) return; checking = true;
       try {
         if (Date.now() >= deadline) { void stop('expired').catch(() => {}); return; }
-        if (jobs.hasRunning()) { try { await active(); } catch { void stop('revoked').catch(() => {}); } }
+        try { await active(); } catch { void stop('revoked').catch(() => {}); return; }
         archive.cleanup();
       } catch { void stop('archive_unavailable').catch(() => {}); }
       finally { checking = false; }
@@ -134,40 +157,63 @@ async function startPrototype(configPath) {
 }
 
 class WorkerClient {
-  constructor(socketPath, token) { this.socketPath = socketPath; this.token = token; }
+  constructor(socketPath, token, { requestTimeoutMs = 15000 } = {}) {
+    if (!Number.isInteger(requestTimeoutMs) || requestTimeoutMs < 100 || requestTimeoutMs > 15000)
+      throw new Error('WORKER_CLIENT_TIMEOUT_INVALID');
+    this.socketPath = socketPath; this.token = token; this.requestTimeoutMs = requestTimeoutMs;
+  }
   call(action, args = {}) {
     const data = JSON.stringify({ action, arguments: args });
     return new Promise((resolve, reject) => {
+      let request, response, timer, settled = false;
+      const effectful = ['run', 'cancel', 'stop'].includes(action);
+      const finish = (error, result) => {
+        if (settled) return;
+        settled = true; clearTimeout(timer);
+        if (error) { response?.destroy(); request?.destroy(); reject(error); }
+        else resolve(result);
+      };
       const fail = code => {
         const error = new Error(code); error.code = code;
-        error.actionMayHaveCompleted = ['run', 'cancel', 'stop'].includes(action); reject(error);
+        error.actionMayHaveCompleted = effectful; finish(error);
       };
-      const request = http.request({ socketPath: this.socketPath, path: '/rpc', method: 'POST', agent: false,
-        headers: { Authorization: 'Bearer ' + this.token, 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(data) } }, response => {
+      // Total request budget, including trickling responses; never cancel/replay the job.
+      timer = setTimeout(() => fail('WORKER_TIMEOUT_UNCERTAIN'), this.requestTimeoutMs);
+      try {
+        request = http.request({ socketPath: this.socketPath, path: '/rpc', method: 'POST', agent: false,
+        headers: { Authorization: 'Bearer ' + this.token, 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(data) } }, incoming => {
+        response = incoming;
         let size = 0; const chunks = [];
-        response.on('data', chunk => { size += chunk.length; if (size > 2 * 1024 * 1024) response.destroy(); else chunks.push(chunk); });
+        response.on('data', chunk => { size += chunk.length; if (size > 2 * 1024 * 1024) fail('WORKER_RESPONSE_UNCERTAIN'); else chunks.push(chunk); });
         response.on('error', () => fail('WORKER_RESPONSE_UNCERTAIN'));
         response.on('end', () => {
+          if (settled) return;
           try {
             const body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
-            if (body.error || response.statusCode !== 200) {
-              const error = new Error(body.error?.code || 'WORKER_ERROR'); error.code = error.message;
-              error.actionMayHaveCompleted = body.error?.actionMayHaveCompleted ?? false; error.details = body.error?.details;
-              return reject(error);
+            if (body?.error && typeof body.error.code === 'string') {
+              const domain = body.error, error = new Error(domain.code); error.code = domain.code;
+              error.actionMayHaveCompleted = typeof domain.actionMayHaveCompleted === 'boolean'
+                ? domain.actionMayHaveCompleted : effectful && domain.code !== 'NOT_FOUND';
+              for (const name of ['category', 'recovery']) if (typeof domain[name] === 'string') error[name] = domain[name];
+              if (typeof domain.retryable === 'boolean') error.retryable = domain.retryable;
+              const requestId = body.requestId ?? domain.requestId;
+              if (typeof requestId === 'string') error.requestId = requestId;
+              error.details = domain.details;
+              return finish(error);
             }
-            if (!body.result || typeof body.result !== 'object') return fail('WORKER_RESPONSE_UNCERTAIN');
-            resolve(body.result);
+            if (response.statusCode !== 200 || !body?.result || typeof body.result !== 'object') return fail('WORKER_RESPONSE_UNCERTAIN');
+            finish(null, body.result);
           } catch { fail('WORKER_RESPONSE_UNCERTAIN'); }
         });
       });
-      request.setTimeout(15000, () => request.destroy());
-      request.on('error', () => fail('WORKER_CONNECTION_UNCERTAIN'));
-      request.end(data);
+        request.on('error', () => fail('WORKER_CONNECTION_UNCERTAIN'));
+        request.end(data);
+      } catch { fail('WORKER_CONNECTION_UNCERTAIN'); }
     });
   }
 }
 if (require.main === module) startPrototype(process.argv[2]).then(worker => {
   console.log(JSON.stringify({ ready: true, prototype: MARKER, runtimeInstanceId: worker.runtimeInstanceId }));
-  for (const signal of ['SIGTERM', 'SIGINT']) process.once(signal, () => worker.stop().finally(() => process.exit(0)));
+  for (const signal of ['SIGTERM', 'SIGINT']) process.once(signal, () => worker.stop().then(() => process.exit(0), () => process.exit(1)));
 }).catch(() => { console.error('WORKER_PROTOTYPE_START_REFUSED'); process.exitCode = 1; });
-module.exports = { startPrototype, WorkerClient, MARKER };
+module.exports = { startPrototype, WorkerClient, MARKER, loadPrototype, processIdentity };

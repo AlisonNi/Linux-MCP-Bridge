@@ -81,14 +81,15 @@ async function runBridge({ configPath = process.env.LOCALBRIDGE_CONFIG_PATH, aud
     await tunnel.prepare(); // Read-only; does not create a lease or a public rule.
     if (publicUntil && Date.parse(publicUntil) <= Date.now()) throw new Error('PUBLIC_DEADLINE_EXPIRED');
   }
-  const instance = await start({ configPath, auditPath, port });
+  let deadline = null;
+  const instance = await start({ configPath, auditPath, port, getServiceDeadline: () => deadline ? Date.parse(deadline) : null });
   const status = { state: 'running', version: require('../package.json').version, pid: process.pid, startedAt: new Date().toISOString(), port: instance.port, public: wantTunnel,
     workspaces: { enabled: enabled.length, write: enabled.filter(w => w.write).length,
       commands: enabled.filter(w => commandPolicy(w).enabled).length, shell: enabled.filter(w => commandPolicy(w).host).length,
       desktop: enabled.filter(w => w.desktop).length },
     tunnel: { state: wantTunnel ? 'starting' : 'off', mode: wantTunnel ? mode : null } };
   status.publicPolicy = !wantTunnel ? 'local' : lifetime === 0 ? 'until-stopped' : 'deadline';
-  const deadline = wantTunnel && lifetime > 0 ? publicUntil || new Date(Date.now() + lifetime).toISOString() : null;
+  deadline = wantTunnel && lifetime > 0 ? publicUntil || new Date(Date.now() + lifetime).toISOString() : null;
   if (deadline) status.publicUntil = deadline;
   let flushing = Promise.resolve();
   const flush = () => (flushing = flushing.then(() => writeStatus(statusPath, status)).catch(() => {}));

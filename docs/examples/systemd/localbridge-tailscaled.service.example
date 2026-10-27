@@ -9,6 +9,8 @@ StartLimitBurst=3
 [Service]
 Type=simple
 ExecStart=%h/.local/opt/tailscale-1.104.1/tailscaled --tun=userspace-networking --statedir=%h/.local/state/localbridge-linux/tailscale-lab --state=%h/.local/state/localbridge-linux/tailscale-lab/tailscaled.state --socket=%h/.local/state/localbridge-linux/tailscale-lab/tailscaled.sock --port=0 --no-logs-no-support --syspolicy-file=
+ExecStartPost=%h/.local/opt/node-v24.21.0-linux-arm64/bin/node %h/mcp/LocalBridge-Linux-RK3588/scripts/daemon-socket-ready.cjs --pid $MAINPID --socket %h/.local/state/localbridge-linux/tailscale-lab/tailscaled.sock --daemon %h/.local/opt/tailscale-1.104.1/tailscaled
+TimeoutStartSec=20
 UMask=0077
 NoNewPrivileges=yes
 KillMode=control-group
