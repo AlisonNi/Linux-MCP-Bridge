@@ -1,10 +1,12 @@
 # LocalBridge Linux / RK3588 项目总计划与交接手册
 
+**2026-10-29 完成：专用 tailscaled 残留 socket 就绪检查修复。** 采用方向1，ExecStartPost 不再凭文件存在判定就绪，持续等待本次受管 PID 持有监听 socket；保留私有作用域、二进制、bootId/startTicks、InvocationID/cgroup、持有者和600权限校验，不删除文件。无内核登记的残留/缺失路径超时报 SOCKET_NOT_READY，仍有登记但未核实持有者时报 SOCKET_HOLDER_UNVERIFIED。新增4项隔离回归，含真实子进程SIGKILL残留、移除/重建间隙、未知监听者保留和干净启动；针对性10/10、五文件相关57/57、npm run check及git diff --check通过。BEGINNER_GUIDE同步移除手工rm建议。本机仅只读核验：原daemon PID10753 active/running、static，socket 600且由MainPID持有，BackendState=Running、Self.Online=true、DNSName符合*.ts.net；按任务禁止真实daemon启停约束，未做真实unit强杀/重启验收，未开公网、改linger或自动提交。
+
 ## 2026-10-22 当前主线：完善LocalBridge自身，停止推进验收工程业务开发
 
 Owner明确纠正：继续完善的是本仓库LocalBridge MCP，不能把外部视觉工程的Host测试和业务研发当作本项目待办。此前C2真实工程只用于验证MCP完整开发链；C2-D旁支已停止，本轮不再修改`/home/cat/Projs/yolo/`。下方保留历史事实，不将其Python/CTest数量计入LocalBridge质量基线。
 
-**2026-10-27 最新：C3-A17已修复同scope两角色绑定的共享变更锁组合问题，本机最终回归进行中；registering门禁未扩大，见C3-A17。** 默认普通MCP仍使用Jobs；没有启停真实服务、公网或自启配置。A8“待确认”保留为当时的历史状态。
+**2026-10-29 最新：C3-A36已完成IR1实际登记接入的版本/绑定/失败矩阵设计，尚未接入gate或改变真实角色行为。核查发现v3请求、scope、coordinator和gate均固定旧策略，仅传布尔值会造成策略标识与行为不一致；候选采用显式v4请求和独立策略标识、严格格式分支，并绑定同一操作的两个角色及登记证明。旧默认模式不改，新增读取规则仍须具体确认后实现。既有IR1状态/ledger/诊断基线145/145（6.534秒）；原500ms成本独立追踪，不把设计当作修复。未启停真实unit或开公网，本次Git仅保存规划/评审及已完成的新手指南，既有代码改动保留未提交。** 各旧轮次结果仅代表对应历史。
 
 **C3-A10最新增量：** 已完成共享原生策略生成与显式分阶段guard属性核验；最终验证记录见下方C3-A10。实际native start/通知发送及原生验收尚未交付。
 
@@ -435,6 +437,700 @@ C3-A应先解决的具体接线边界：①guard作为独立新进程时，如�
 2. 完成运行时后再做一次受限、真实本机合成unit验收：按原期限创建/登记/回退、原jobId维护接续、stop/panic/到期/撤权/硬退出；需具体维护范围确认，不随“继续”启停真实服务。
 3. 本机验收通过后，将正式执行后端统一接入普通bridge/lb，再分别验证Cloudflare Quick/Named和Funnel的连接/停止行为。最后讨论日常常驻/最后登录存活与公网窗口，不抢先做隧道使用体验旁支。
 
+### C3-A36：IR1实际登记接入方案PR1（2026-10-29，仅设计、基线与Git文档保存）
+
+**任务完成边界：** 按A35下一项要求，核查真实角色启动、scope、gate、coordinator、bootstrap证明与事件读取，给出以下具体接入方案及验收矩阵。未修改生产/测试代码，未将IR1传入gate，没有新命令/工具/远程参数或真实unit/公网操作。本节是待确认方案，不描述成可用功能；原A35“仅本机reader原型”授权不自动扩大为真实子角色策略变更。
+
+**核查结论与选择：**
+
+| 当前源码位置 | 事实与接入要求 |
+|---|---|
+| `worker-native-control.cjs` | submitter只接受`registration-readonly-v1`；请求version3、严格键集合；子角色只在version3创建gate，info也固定报告旧策略。不能仅给gate传true而仍宣称旧策略。 |
+| `worker-submission.cjs` | 两处registrationView/paused reader检查均固定version3及旧策略；不能只修改入口校验，否则中途仍拒绝或误解释请求。 |
+| `worker-registration-gate.cjs` | 每次serial操作新建共享budget，多个view共用，finally清理；是IR1额度正确归属位置。新增模式必须来自已核实的spec，不来自prepare/finish正文、环境或远程MCP参数。 |
+| `worker-control-registration.cjs` | coordinator先检查两角色spec/info/requestHash，再发布共享登记记录、逐角色prepare、原子发布registering、bootstrap、finish、commit；须在任何共享登记记录或prepare前拒绝混合模式，并在后续继续复核。 |
+| `worker-bootstrap.cjs` / `worker-event-readiness.cjs` | 证明链依赖原registrationId、完整record比较和proofHash，不能仅在info增加标签，就声称新模式已被证明绑定；事件检查也不能泛化接受未知版本。 |
+| `worker-native-startup.cjs` | 当前直接选择旧策略，不提供外部IR1开关；候选只增加本机API显式选项，普通lb/bridge/Jobs保持原样。 |
+
+**PR1候选具体方案（待owner确认）：**
+
+1. **严格模式表，不改变旧常量含义。** 旧v1/v2控制请求保持原功能；旧登记请求`version=3, registrationPolicy=registration-readonly-v1`继续严格模式。新增且仅新增`version=4, registrationPolicy=registration-readonly-ir1-v1`组合，在真实controller/guard的paused登记reader选择IR1。`v3+新标识`、`v4+旧标识`、未知值、额外键一律拒绝，不用`version>=3`泛化接纳。引入小型无副作用共享格式模块供入口/scope/gate/coordinator读取同一固定表，不允许运行时注册策略或任意回调扩展。
+2. **只由本机owner选择，一次运行一致。** 启动API默认仍生成v3旧模式；显式选择新固定策略才生成两份v4角色请求，不能通过CLI环境、MCP、prepare/finish正文或发现旧失败自动切换。请求保持原owner/context/launch/generation/unit/dispatch与requestHash绑定；两个角色模式不一致、info策略与已核实spec不同、请求被改写或socket/进程身份变化，都在共享登记/prepare前拒绝，后续阶段继续保留原复核。没有新账号、持久unit或自动启动。
+3. **新登记记录显式绑定请求。** 旧模式保持现有登记记录v1不变；新模式采用严格v2记录，在旧字段上加`registrationPolicy`和`controlRequestHashes={controller,guard}`，值须精确匹配两个已核实v4 spec的原requestHash。gate准备时及每次paused scope复核均检查新record与本角色原spec、原上下文/代号/截止，coordinator检查两个hash和同一模式；不因新字段而减掉原检查。不能将单角色的nonce或一张info响应当作双角色模式证据。
+4. **证明链须完整绑定新record。** 新模式bootstrap-issued/complete采用严格v2格式，在原字段上加入`registrationRequestHash=hash(完整新record)`，complete沿用issued并包含原真实bootstrap摘要；scope完整比较和lease关联不省略。新commit采用严格v2，除原registrationId/proofHash/finished外带同一个registrationRequestHash；info最终检查仍包含原进程/socket/requestHash和新策略。gate及只读event-review明确按新/旧固定格式分别验证；旧证明、未知版本或跨模式proof/commit不能混用。ledger格式、执行lease字段与原opaque permit不扩大权限；版本更新不是额外的manager操作许可。
+5. **IR1只在原paused操作生效。** 只有通过上述新请求/记录核验的gate，才在原serial中创建`identityRecheck=true`的reader；每个原操作额外stat最多一次，state一次/ledger一次、状态16次和全部读前/读后scope检查保持。finished/registered/普通读取继续原严格路径；不复用前一次操作的budget，也不让新reader重置当前操作额度。ledger/lease不使用IR1，不扩大任何授权；新模式成功仍admissionClosed=true、READY=false、deploymentReady=false。
+6. **失败保留不确定状态，不自动救活。** 未发任何请求的格式/混合模式失败，不创建登记记录或提交动作；一旦任一prepare/submission可能已接收而ACK丢失，保留unknown和原证据，不重发、不切回旧模式、不删除lease、不抢占unit。已暂停角色按原截止和原stop路径关闭；controller/guard/owner崩溃、撤权、root/身份变化及到期保持原拒绝。回退必须在确认原操作结束后，以新的独立代号由owner显式启动旧模式，不能改写旧record或沿用旧permit。
+7. **成本与部署分开。** 500ms用例保留原时间和断言，新模式额外I/O可能更慢，不能用它掩盖旧guard ACK前到期。新/旧模式分别采同一固定timing和拒绝码，不缓存授权或以性能为由减检查。第一实施范围仅本机真实Node子进程/私有RPC与注入manager；不调用真实systemd-run/stop，不接普通MCP/Jobs，不开公网、不改业务/QA/账号/linger。
+
+**实施验收矩阵（尚未执行新模式，不计作通过）：**
+
+| 场景 | 要求 |
+|---|---|
+| v1/v2、默认v3、v4显式选择 | 默认提交及全部旧格式保持；只有显式v4可生成新策略记录。旧reader竞态仍拒绝，无额外stat。 |
+| 非法版本/策略组合、额外字段、v3伪造IR1参数 | submitter、子角色入口、scope、gate与coordinator均拒绝；不发送prepare，不靠一处宽松枚举绕过。 |
+| 两角色模式混合、info与spec不符、requestHash/进程/socket变化 | 共享记录/prepare前拒绝；后续阶段注入变化同样拒绝，无部分就绪或自动降级。 |
+| 真实子角色在NAMED/CURRENT的原子发布交错 | 新模式按IR1复核后完整重读，原操作额度不增加；用有界测试夹具控制实际子角色观察顺序，不能只测父进程replica冒充子角色成功。 |
+| 额外stat属性异常、旧fd仍有链接、重复发布、跨reader预算 | 沿用A35全部负例并增加gate内部多个view场景；任何一次操作无第二次额外stat、无第三次state open，原16次与busy/队列保持。 |
+| 新record两个hash/策略被改写，proof/commit跨模式或跨代重放 | 每阶段验证完整record及原身份；旧v1证明不能完成v4，未知版本拒绝；不产生shared commit。 |
+| prepare/finish ACK丢失、owner/角色崩溃、撤权/到期 | 原未知状态与收尾语义保持，不重发/抢锁/回退/刷新期限。 |
+| 完成登记后的事件/READY/MCP权限 | 新旧模式均只读核验，不提供事件执行许可、READY或MCP admission；普通Jobs仍独立。 |
+| 500ms及全部相关回归 | 保留每次失败与阶段耗时，区分模式；不延长窗口、不重跑刷绿，不把单项通过当整体稳定。 |
+
+**本轮实际验证：** 设备负载约0.10、可用内存约6.71GiB、SoC33.307°C，`nice -n 10 /home/cat/.local/opt/node-v24.21.0-linux-arm64/bin/node --test --test-concurrency=1 test/worker-registration-state.test.cjs test/worker-registration-ledger.test.cjs test/worker-control-diagnostics.test.cjs`基线 **145/145，exit0，6.534秒，取消/跳过0**；源码/权限前后一致，相关临时状态fixture清理。git diff --check通过，拟提交三文档未发现完整bearer URL或Tailscale key模式。没有执行新策略集成或全仓全量，也没有启停真实服务、公网、权限及外部工程操作；不能用本轮基线覆盖A35相关240/241或原500ms失败。
+
+私有证据：`~/.local/state/localbridge-linux/development-checks/registration-policy-review-299e019f-c252-4748-a85a-6e60cb4b3fef/`（700/600），baseline.log/json保存实际命令/结果/耗时，source-before/after与summary记录源码权限/文档快照。
+
+**Git保存范围：** 本次仅提交`PROJECT_PLAN.md`、本评审文档和已完成纯新手重写的`BEGINNER_GUIDE.md`，包括这些文件此前尚未保存的相关记录；先检查暂存范围和凭据模式，不使用git add全仓。既有多批worker/socket代码、测试、package和其他文档保留在工作树，未把未经整组验证的混合代码打包为可部署版本。文档描述的工作树功能不代表该文档提交已经包含对应源文件；后续需独立整理依赖完整的代码提交，不声称全部工程已保存。
+
+**下一C3-A37：** PR1涉及真实角色策略、登记格式和证明链变化，属于此前约定需讨论的安全/生命周期修改；获得上面明确范围的确认后，先实现共享固定格式与默认兼容回归，再接两角色本机测试及完整登记，按实际失败逐项记录。不启用生产后端或公网；若评审希望先缩小方案，宁可保留IR1仅reader可选，也不在旧策略下偷偷启用它。
+
+### C3-A35：IR1默认关闭本机reader原型（2026-10-29，已获具体授权）
+
+**授权与交付范围：** owner确认C3-A34方案，仅本机原型与回归。本轮只改状态reader、固定诊断白名单及对应测试，未将选项传入gate或真实控制角色，未改MCP/lb/bridge/Jobs、ledger/lease或unit配置。普通入口仍使用原执行路径，本轮不是正式保活上线。
+
+**实现：** `src/worker-registration-state.cjs`增加严格布尔的`identityRecheck=false`。仅在NAMED/CURRENT已通过原属性检查、但命名路径dev/ino与最近有效fd.stat不同时才进入候选分支。默认false按原STATE_FILE/IDENTITY拒绝，无额外文件I/O。显式true时检查原共享WeakMap预算：状态重开已用或额外复核已试过就拒绝；在首次await前标记已尝试，换reader不能刷新标记。
+
+候选分支先validate/registry.check，再对**原句柄**最多stat一次：类型/UID/600/容量、原dev/ino必须保持，nlink必须确为0；仍有链接、属性异常或IO错误均拒绝。复核后再次validate/registry.check，成功才让原finally关闭旧句柄、丢弃buffer并经既有state重开许可进入原循环。重开后完整验证新文件和原scope/JSON/launch/代号/阶段，未确认前不更新latest/forward。关闭失败不重试/吞掉，也不继续重开。state一次、ledger一次/合计两次、状态16次与原时钟/期限保持，无新时间预算、缓存授权或命令重放。
+
+`src/worker-control-diagnostics.cjs`仅增加NAMED_RECHECK/CURRENT_RECHECK两个固定观察点及既有固定属性/IDENTITY枚举；保留512字节/单条/旧格式解析和原错误code/message，不输出路径、实际身份或异常文本。选项仅进程内调用，无远程参数、状态路径或配置入口。
+
+**验证设计与范围：** 修改前先新增两个真实文件rename交错用例，均按原NAMED/CURRENT的IDENTITY失败，保存0/2红测试；随后实现并补额外stat属性/EIO、旧inode仍有链接、复核前后撤权/退出paused/到期/验证失败、状态额度已用、跨reader标记共享、重开后JSON/launch/阶段回退/权限/符号或硬链接/再次发布、16次上限、ledger额度独立、busy、命名属性不进入复核及关闭错误。故障属性/验证回调由受控替身注入，文件替换用真实临时文件；不冒充真实系统撤权、真实unit或公网测试。原A33两个实际协调器/观察gate用例仍选择默认旧模式，不把它们当作IR1端到端接入证据。
+
+**测试与收尾（Node24，nice10串行）：**
+
+| 验证 | 实际结果 |
+|---|---|
+| 修改前新增两项竞态 | **0/2，exit1，0.456秒**，分别原NAMED/CURRENT的STATE_FILE/IDENTITY；预期红测试日志完整保留。 |
+| 首批三文件单元 | **134/134，exit0，4.890秒**，状态/ledger/固定诊断；之后补11项入口属性及关闭失败边界。 |
+| 最终八文件相关 | **240/241，exit1，336.885秒**，取消/跳过0；新增61项全部通过，旧SLR1/SLR2/真实协调器默认模式/事件/原生启动边界保留。未重跑刷绿，不是全仓全量。 |
+| 唯一失败 | 原short absolute pause的500ms窗口在guard ACK前到期：controller ACK245ms后余248ms，guard请求251ms后余-7ms，ECONNRESET、两角色CLOCK_BUDGET。controller服务器240.543ms（paused200.424ms），guard关闭前230.773ms（paused已耗168.623ms，ACK0）。这一路径未启用IR1；同类历史到期仍未解决，不据此断言本轮修复或引入了其全部原因。本轮DIAG1 timeout通过，不覆盖历史失败。 |
+| 静态/源码 | npm run check、两个修改测试node --check、git diff --check通过；每轮源码/权限前后一致；与A34比较仅两个生产模块、两个测试文件改变，无权限改变。 |
+| 只读状态/收尾 | 普通MCP inactive/MainPID0；原Tailscale daemon active/PID10753保持；三lab unit未安装、v2列表空，6793/18793/18794无监听，Linger=no；无本轮fixture/worker入口进程残留。服务首次快照在相关回归运行期间取得，不称作测试前全部服务停用。未启动/停止真实unit、开放公网或改业务/QA/网络。 |
+
+测试前设备负载0.17、可用内存约6.22GiB、SoC33.307°C；只运行本机小型临时文件、真实Node/私有Unix RPC，systemd/proc/cgroup由既有fixture注入，不冒充真实unit或公网验收。实际新增IR1只在本机reader测试显式选择；实际协调器/子角色仍是默认旧模式，IR1完整开发任务接入未验证。
+
+复验单元命令：`nice -n 10 node --test --test-concurrency=1 test/worker-registration-state.test.cjs test/worker-control-diagnostics.test.cjs test/worker-registration-ledger.test.cjs`。最终相关：`nice -n 10 node --test --test-concurrency=1 test/worker-registration-timing.test.cjs test/worker-registration-state.test.cjs test/worker-registration-ledger.test.cjs test/worker-control-diagnostics.test.cjs test/worker-control-registration.test.cjs test/worker-registration-boundary.test.cjs test/worker-event-readiness.test.cjs test/worker-native-startup.test.cjs`。Node实际路径`/home/cat/.local/opt/node-v24.21.0-linux-arm64/bin/node`，修改前用`--test-name-pattern='IR1:'`选择状态文件中的最初两个用例；最终新增用例更多，不把当前重新执行当作修改前红测试。
+
+私有证据：`~/.local/state/localbridge-linux/development-checks/registration-identity-prototype-393e4252-128c-4cab-8537-0f0358d6cdac/`（700/600），red/targeted/related原始日志与实际命令/退出码/耗时/源码权限快照、static.log、服务只读快照、postcheck及最终summary。用户使用文档已说明原型默认关闭、没有新启动/登录步骤、正式保活未上线及500ms限制。
+
+**下一P0（C3-A36）：** 先按本轮实际失败分类；IR1仍不接gate。设计如何将显式模式绑定到真实paused登记的可信原操作、如何保持原策略版本和跨进程一致性，以及实际协调器/子角色发布交错验收矩阵，说明旧默认路径/失败收尾/撤权/原截止。接入属于新的运行行为，按具体方案另行评审后实施，不能因本机reader通过就静默启用。500ms paused成本单独追踪，IR1追加I/O不能宣传成性能修复；历史lost-ACK前置失败不追认同因，真实unit/公网和正式后端切换仍后置。
+
+### C3-A34：正常发布竞态的有界复核方案IR1（2026-10-29，仅设计与基线核验）
+
+**本轮完成：** 按A33计划核查状态reader、共享budget、ledger和gate调用关系，完成下列实施方案与验收矩阵，未修改生产或测试源码。原A33唯一失败是DIAG1在500ms guard ACK前到期（CLOCK_BUDGET），不是已证明的STATE_FILE竞态；两项分别跟踪，不用增加恢复次数或延长期限掩盖握手成本。历史lost-finish-ACK前置原因仍待自然失败记录，不追认同因。
+
+**IR1候选实施边界（待确认）：**
+
+1. **先限本机、默认关闭。** 下一C3-A35只在`createPausedStateReader`增加显式进程内选项`identityRecheck=false`及原WeakMap预算中的一次性标记。只接受布尔值，不接受远程参数或新路径；调用方不传则保留全部A33行为。普通gate/真实角色不传此选项，不改MCP、lb、bridge、Jobs或原生unit策略。该原型通过后才另评审gate接入，不能把原型当作正式保活。
+2. **触发须是纯IDENTITY不匹配。** 仅NAMED或CURRENT的命名文件已通过普通文件/原UID/600/容量/单链接检查，且对应旧fd的最近stat全部有效、链接数为1，但dev/ino不同，才可候选复核。属性异常、lstat/open/read错误、JSON/阶段/身份异常均不进入此分支。ledger和lease不适用。
+3. **每个原操作最多一个额外fd.stat。** 次数由原registry绑定的进程内budget共享，跨reader对象共享，在首次await之前标记已尝试；新建reader不能刷新额度。若标记已用或状态文件重开额度已用，保持原STATE_FILE/IDENTITY拒绝，不追加I/O、不借用ledger额度。此额度是观察次数，不是新增重开许可。
+4. **复核对象是原打开句柄。** 先执行原validate与registry.check；最多对同一个fd再stat一次，完整核查类型、UID、600、容量及与先前fd一致的dev/ino。链接数必须实际为0才有资格恢复；仍为1、异常链接数、属性/身份变化、stat抛错都拒绝。不根据命名文件自身或新buffer推测旧fd失链，不循环stat、不sleep、不把缺失路径当作成功。
+5. **有资格恢复仍须重新验证。** fd复核成功后再次执行原validate与registry.check，成功才丢弃旧buffer/句柄，经既有state重开许可进入原循环；不提前更新latest/forward。保留finally关闭，关闭错误不吞掉或重试；下一次open仍用O_NOFOLLOW，重新读JSON并完整核查原scope、launch/generation、授权、目录与阶段单调。新文件内容不符、权限错误或再次替换仍拒绝。观察到nlink=0只说明旧文件失链，不能证明写入者可信。
+6. **既有额度和时间不变。** 状态最多重开一次、ledger最多一次/合计两次、状态尝试最多16次；新增标记不重置上述预算。原paused/原owner单调时钟/绝对截止保持，无新时间预算、延期、授权缓存、命令重放或READY/admission。额外I/O有成本，可能降低500ms成功率；“最多一次调用”不等于内核I/O必定在固定毫秒内完成，不能宣传为实时保证。
+7. **诊断有界、分支默认严格。** 若实施，补两个固定观察点NAMED_RECHECK/CURRENT_RECHECK及固定属性/IDENTITY类别，不输出路径、inode、UID值或异常文本；未启用模式的原code/message、point/check与解析兼容保持。一次复核失败结束当前操作，无自动回退、再登记或重试。该方案不解决同账号绕过管理入口的操作，也不提供跨任务硬隔离。
+
+**实施后必须通过的矩阵（本轮为设计，不是新增测试通过声明）：**
+
+| 场景 | 必须验证的结果 |
+|---|---|
+| 默认模式、选项类型错误 | 原57项状态测试语义不变；默认NAMED/CURRENT冲突仍拒绝且无额外stat，非法选项拒绝。 |
+| 两个真实rename交错，显式IR1 | 各最多一次额外fd.stat；原fd确实失链才可消耗原state额度；完整重读成功；旧buffer不返回，READY/admission仍关闭。 |
+| 路径指向别处但旧fd仍有链接（保留旧文件/硬链接） | 即使命名文件属性有效也拒绝；无重开、不接纳陌生inode。 |
+| 原fd复核属性异常/UID/模式/容量/类型/链接数/身份变化/EIO | 立即拒绝，旧句柄关闭，无恢复重放；记录只含固定分类。 |
+| 命名路径异常或原读取错误 | 不进入额外stat分支；符号链接、硬链接、删除、错误属性等保持原拒绝。 |
+| 复核前后撤权、退出paused、owner/root/代号变化、过期或时钟异常 | 原验证拒绝，无新open、无授权缓存或stale latest返回。 |
+| 重开后恶意JSON/新launch/阶段回退/异常权限/再次发布 | 重走完整核验并拒绝；再次发布不能取得第三次open，原forward不能回退。 |
+| 跨reader及状态/ledger交错、16次耗尽、并发调用 | 新标记共享、不可复制/挪registry；每文件和总额度保持；原busy/串行规则不变，无第17次open。 |
+| 新详情解析与真实协调器复现 | 白名单/512字节/单记录保持；测试区分父观察gate与真实角色、替身systemd与真实Node，不冒充公网。 |
+| 原DIAG1 500ms与相关八文件 | 不改窗口/断言，保留每次真实失败与timing；不刷绿、不以单项通过宣布稳定性修复。 |
+
+**本轮实际验证：** 设备负载约0.73、可用内存约6.75GiB、SoC33.307°C后，仅运行`nice -n 10 /home/cat/.local/opt/node-v24.21.0-linux-arm64/bin/node --test --test-concurrency=1 test/worker-registration-state.test.cjs test/worker-control-diagnostics.test.cjs`，**67/67，exit0，3.592秒，取消/跳过0**。仅本机小型临时文件与单元回归，无真实unit启停或公网MCP测试；src/scripts/test内容和权限前后一致。本轮没有重复执行未改代码的全仓回归，不能用67/67覆盖A33的179/180。
+
+私有证据：`~/.local/state/localbridge-linux/development-checks/registration-identity-review-a064b8e4-7aca-4bb3-95bd-c2390060c8eb/`（700/600），baseline.log/json保存实际命令、退出码、耗时及源码权限快照；最终summary保存文档摘要与清理核对。沿用现有开发文档，无新增重复报告。
+
+**下一P0（C3-A35）：** 请求确认IR1的默认关闭本机原型范围，获准后先补上述reader/诊断自动化测试，再实现一次复核及共享预算，保持gate未接入；最后按实际结果更新本节后续记录。需要确认的原因是它把限定位置的立即拒绝改为一次有界复核，是安全恢复边界变化；历史SLR2授权不包含此额外stat。未确认前不实施、不扩大旧授权。500ms成本优化、gate接入、E1/真实unit/公网仍为后续独立任务。
+
+### C3-A33：STATE_FILE固定校验点与正常发布交错复现（2026-10-29，仅本机）
+
+**目标与实际修改：** 上轮只有STATE_FILE，不能区分权限异常、链接数异常和正常原子发布的观察冲突。本轮仅补诊断及可重复场景，不改变接受/拒绝边界。`src/worker-registration-state.cjs`保留原错误code/message、检查顺序、读前/读后身份校验和文件I/O次数，在原失败位置附加冻结的固定`stateFile={point,check}`：BEFORE/AFTER/FINAL、BUFFER、NAMED/CURRENT；检查类别仅TYPE/UID/MODE/SIZE/LINKS，以及两个命名路径位置的IDENTITY。实际路径、inode、UID值、内容和凭据不进入记录。
+
+`src/worker-control-diagnostics.cjs`保留reason=STATE_FILE和旧五字段记录解析，新增严格白名单的可选第六字段；512字节上限、单条记录及未知字段拒绝保持。非法组合、额外字段和抛错getter不能转成任意输出。诊断只报告原拒绝，不授权重读或继续。原登记acquire前置失败测试另附现有固定diagnostic/refusal/timing上下文，不改原断言或等待规则。
+
+**根因候选已复现：** 文件发布采用原子rename。读取端先取得旧文件的stat，若协调器恰在下一次命名路径lstat前发布新文件，旧stat仍显示单链接，而路径已经指向新inode，原规则必然拒绝。两个固定单元场景分别卡在第二次/最终stat返回后；两个集成场景由真正协调器执行原starting→registering发布，真实子进程仍走原握手，额外父进程gate按受控交错观察到NAMED/IDENTITY或CURRENT/IDENTITY，state打开仅一次、未登记，协调器自身完成verified且READY/admission仍false。该观察gate用于复现，不冒充实际子进程自然命中或公网稳定性证明。
+
+这证明正常发布也能触发该拒绝路径，**不证明C3-A32历史STATE_FILE必为此原因**，当时缺少point/check。跨进程自然发生的拒绝仍须靠新记录核对。当前不追加stat、不把路径不匹配视为可恢复，不增加每文件一次/合计两次的恢复额度或16次状态读取上限，不延长500ms及角色截止。
+
+**新增固定回归：** 状态读取增加28项：三个fd位置×五类属性、两个命名路径位置×五类属性、两个真实发布交错及BUFFER增长超限；属性故障使用限定stat/lstat替身，发布场景用真实文件替换，二者分开描述。故障均保持拒绝且不消耗恢复许可，原SLR1/SLR2测试保持。诊断增加2项覆盖旧记录兼容、合法可选详情、冻结/边界和恶意输入；另增加上述2项真实协调器发布复现。生产修改仅状态reader与诊断parser/reporter两个模块，不新增工具或修改普通Jobs。
+
+**验证结果（Node24，nice10串行）：**
+
+| 验证 | 实际结果与边界 |
+|---|---|
+| 定向状态/诊断/登记 | **72/72，exit0，28.405秒**；新增32项及旧恢复/恶意替换、lost-finish-ACK、错误ID前置回归通过。 |
+| 八文件相关 | **179/180，exit1，365.612秒**；取消/跳过0；新增32项全部通过，原short absolute pause、lost-finish-ACK和错误登记ID本轮通过，不据此宣称历史偶发已根治。 |
+| 唯一失败 | 原DIAG1 timeout在guard prepare ACK前500ms截止，ECONNRESET；guard客户端244ms后余-6ms，两角色CLOCK_BUDGET。controller服务器235.461ms（paused173.767ms），guard到关闭237.128ms（paused已耗189.262ms，ACK为0）。这是原短窗口成本问题，未出现STATE_FILE详情，不能归为本轮发布竞态；不延长原期限或重跑刷绿。 |
+| 静态/源码 | npm run check、三个修改测试的node --check、git diff --check通过；两轮源码及权限前后一致；相比A32仅两个生产模块、三个测试文件改变。 |
+| 只读收尾 | 与本轮预检一致：普通MCP/daemon均inactive/MainPID0，三lab unit未安装，v2列表空，6793/18793/18794无监听、无相关fixture/default lab状态，Linger=no。未恢复或停止服务，未修改业务/QA、网络或外部工程。 |
+
+本轮未执行全仓全量，也无真实systemd启动/停止或公网MCP验收；实际Node/私有控制Unix RPC与注入管理视图的范围分开记录。定向命令：`nice -n 10 node --test --test-concurrency=1 --test-name-pattern='SLR1:|SLR2:|A33:|control diagnostics:|registration diagnostics:|lost second|wrong-registration-id' test/worker-registration-state.test.cjs test/worker-control-diagnostics.test.cjs test/worker-control-registration.test.cjs`。相关命令：`nice -n 10 node --test --test-concurrency=1 test/worker-registration-timing.test.cjs test/worker-registration-state.test.cjs test/worker-registration-ledger.test.cjs test/worker-control-diagnostics.test.cjs test/worker-control-registration.test.cjs test/worker-registration-boundary.test.cjs test/worker-event-readiness.test.cjs test/worker-native-startup.test.cjs`。实际Node为`/home/cat/.local/opt/node-v24.21.0-linux-arm64/bin/node`。
+
+私有证据：`~/.local/state/localbridge-linux/development-checks/registration-state-file-points-c85225b7-a04f-4a14-b3ba-c7cdd6d07b5b/`（700/600），targeted/related原始日志、命令/耗时/退出码/源码权限快照、预检/收尾、与A32差异及最终摘要。状态观察冲突已定位，恢复方案尚未实施；500ms成本和历史lost-ACK前置原因继续保留，不能宣称登记稳定性已通过。
+
+**下一P0（C3-A34）：** 先按本轮相关回归中的实际失败分类。对已确定的stat→lstat正常发布窗口，形成具体的有界观察方案，明确是否仅在NAMED/CURRENT的IDENTITY不匹配后重新检查原fd、如何拒绝属性异常/未知替换、如何沿用共享恢复额度/原截止并防止重复发布无限恢复；只做设计和负例矩阵，不自动落地额外读取或放宽拒绝。它涉及安全机制，须按具体方案讨论后实施。500ms paused成本、历史lost-ACK前置失败继续独立追踪；原断言、权限/身份核验保持，E1/READY、真实unit及公网/后端切换仍后置。
+
+### C3-A32：真实角色prepare分段采证（2026-10-29，仅本机）
+
+**目标与范围：** 解决500ms握手只有客户端总耗时、无法区分排队与核验阶段的盲点。本轮先补只读诊断，不把采样当作性能修复，不延长原窗口、跳过poll/身份核验或增加恢复额度。普通Jobs/业务服务不切换。
+
+**实际实现：** 新增`src/worker-registration-timing.cjs`，每个真实角色最多保留首次已鉴权prepare尝试的一条固定stderr记录（LB_REGISTRATION_TIMING）。仅含controller/guard、固定阶段body/queue/bound/record/paused/ack、单调微秒耗时、结束阶段列表、response-finished/refused/closed；单阶段及总耗时饱和60秒，解析最大768字节，没有PID、绝对时刻、路径、身份、请求内容或凭据。未知/超长/不一致记录拒绝，未知事件忽略。ended表示观察到该阶段正常返回；refused/closed时phase与phaseUs保留中止时的部分工作，不冒充已完成。
+
+`src/worker-registration-gate.cjs`仅在原prepare串行入口、boundCheck、登记记录核验、首次paused check前后调用同步best-effort事件，不增加await、不读取外部时钟作为授权依据，不修改原tail/队列8、busy/once、状态尝试16或SLR2每文件一次额度。poll和finish不产生额外阶段。`src/worker-native-control.cjs`在首次已鉴权prepare的body、原200响应finish及原拒绝/stop路径采证；其它请求不提前完成该trace。unauth/Origin/旧策略/参数校验及HTTP返回值保持。服务端response-finished只证明本机HTTP写入完成，不证明客户端收到ACK；测试另保留客户端RPC elapsedUs，不将二者混同。诊断中途故障不提供任何就绪/命令/续期授权。
+
+**固定测试：** 新增timing单元测试覆盖完整阶段、queue/paused中途关闭、未知输入、早期response不能冒充ACK、时钟回退/饱和/抛错、写入抛错、严格解析及4KiB collector边界。两个真实fixture回归分别对比本机客户端RPC和真实子进程记录、验证诊断回调抛错后原prepare仍核验且身份变更仍拒绝。fixture独立解析固定timing/refusal记录，均只保留一条、总输入4KiB，原解析限制不放宽。原500ms用例保持全部原断言和650ms观察，不因失败重新延长或刷绿；收尾在角色关闭后收集最终记录，缺失值保留null。
+
+**首批证据：** 定向18/19（15.519秒），唯一失败是原short absolute pause；新单元/实际子进程/回调抛错均通过，另一个原500ms timeout通过。失败样本controller服务器205.528ms，其中paused166.487ms；guard排队0.258ms、bound45.825ms、record8.565ms，在paused又耗194.076ms时由原到期关闭（phase=paused、ended至record、ack=0），客户端guard269ms后余-6ms、ECONNRESET，两角色CLOCK_BUDGET。该partial paused耗时不是其全部完成成本。正常登记客户端controller/guard为256.517/240.911ms，服务器253.193/237.024ms，paused分别196.065/199.021ms，queue0.201/0.163ms。单轮已观察到主要等待在完整paused核验，不能笼统解释为排队，也不能推导所有设备/负载的统计占比。
+
+首批正常测试的refusalsAfterCleanup中guard/registered/LEDGER_DATA来自收尾后采集，不能与握手时的成功响应混为一谈；任何诊断都不代替原coordinator/权限断言。
+
+**诊断自身故障复核与修正：** 单独子进程仅关闭它自己的已初始化stderr，原默认stream.write路径退出1且未继续，证明只有同步try/catch不足以隔离异步输出错误；带stream callback仍退出1，使用一次fd异步写入并消费错误回调的候选退出0且继续。原始探针metadata已保留。首轮相关回归完成后，默认writer已改为一次fs.write(2, line, callback)，捕获同步异常并消费异步错误，不使用全局stderr错误监听、不等待drain、不重试，也不显式为日志延长原期限或等待日志收尾。新增独立子进程关闭已初始化stderr后仍继续的回归，未关闭宿主输出或在线服务。它保证这条输出故障不改变控制决策，日志仍为best-effort；若未取得完整记录则保留null，不能为等日志延期。
+
+**验证结果与剩余（Node24，nice10串行）：**
+
+| 运行 | 实际结果 |
+|---|---|
+| 初始单元 | 7/7，仅工具输出记录，不冒充独立持久日志；同一组已包含后续targeted/related日志。 |
+| 首批定向 | **18/19，exit1，15.519秒**；唯一原short absolute pause握手到期。7项timing、原安全诊断、实际角色阶段采证及观察者抛错用例通过，原DIAG1 timeout本次通过。 |
+| 首轮12文件相关 | **223/224，exit1，418.773秒**，取消/跳过0；旧v1/v2绑定、两种层级、原生入口与大部分登记/恢复/Jobs边界通过。唯一lost second finish-registration ACK的lost计数0而非1，说明没有达到原预期的模拟丢包分支或此前原调用已失败；当次缺少阶段上下文，不能归因网络、500ms、STATE_FILE或新诊断。 |
+| 输出句柄探针 | 子进程自身已初始化stderr关闭后，默认stream writer与带callback stream writer均exit1/未继续；候选fd writer exit0/继续。仅metadata存probe JSON，未修改宿主stderr。 |
+| 输出修正后四文件核心 | **82/85，exit1，262.088秒**，取消/跳过0；新增全部8项timing单元（含默认writer关闭stderr后继续）、2项真实fixture、安全诊断、旧native入口通过，正常登记及失第二个finish ACK场景本次通过。未复现旧失败不等于已修复；本轮没有重跑整组刷绿。 |
+| 最终失败1 | wrong-registration-id lock用例在注入错误ID前的acquire前置失败，controller/poll/paused明确STATE_FILE，guard无拒绝；未到测试原定错误ID断言。尚无具体属性/命名路径校验点，不能认定是恢复额度不足、同一旧问题或新诊断引入。 |
+| 最终失败2/3 | 原short pause与DIAG1 timeout在guard ACK前原截止到期，ECONNRESET、两角色CLOCK_BUDGET。short guard排队0.376ms、bound50.704ms、paused已耗172.297ms即关闭；DIAG1 guard排队0.179ms、bound47.796ms、paused已耗117.479ms关闭。部分阶段耗时不等于完成成本；原500ms和原断言保持。 |
+| 静态/源码 | npm run check、修改测试与三个fixture语法、最终git diff --check通过。每次运行源码/权限前后一致，最终修正后源码保持；新源/测试644。 |
+| 只读收尾 | 原MCP active/PID5383、daemon active/PID3796、6793原监听，与预检一致；18793/18794无监听，三lab unit未安装、v2列表空、无相关fixture或核实worker入口进程残留，Linger=no。SoC34.230°C、可用内存约6.53GiB。预检已active，不记成空闲通过。 |
+
+为后续可重复定位，lost断言已附加固定diagnostic/prepared/finished/refusal/timing上下文，原判定与调用不改。最终正常登记样本服务器controller/guard266.140/256.896ms，其中paused192.917/185.729ms，queue0.204/0.206ms；客户端270.894/260.739ms。以上仅本轮有限样本，不推导统计性能、零采样开销或所有负载下500ms保证。采样不增加await/授权条件/新时间预算，但仍有少量计时与一次日志提交成本。
+
+复验首轮范围：`nice -n 10 node --test --test-concurrency=1 test/worker-native-control.test.cjs test/worker-control-binding.test.cjs test/worker-registration-timing.test.cjs test/worker-prototype.test.cjs test/worker-instances.test.cjs test/worker-registration-state.test.cjs test/worker-registration-ledger.test.cjs test/worker-control-diagnostics.test.cjs test/worker-control-registration.test.cjs test/worker-registration-boundary.test.cjs test/worker-event-readiness.test.cjs test/worker-native-startup.test.cjs`。输出修正后最终核心：`nice -n 10 node --test --test-concurrency=1 test/worker-registration-timing.test.cjs test/worker-control-diagnostics.test.cjs test/worker-control-registration.test.cjs test/worker-native-control.test.cjs`。定向选择 `--test-name-pattern='registration timing:|control diagnostics:|registration diagnostics:|A32:|short absolute pause|reports timeout refusal'`，前三个相关文件。原断言全部保留，不用单项成功覆盖223/224或82/85。
+
+**交付结论：有界分段采证和新日志输出故障隔离已实现，完整登记稳定性尚未通过。** 原500ms成本未优化；STATE_FILE与前轮lost-ACK前置分别保留待核查。没有真实unit、公网或正式后端验收，原MCP启动命令/工具Schema与普通Jobs保持。
+
+私有证据：`~/.local/state/localbridge-linux/development-checks/registration-handshake-timing-17120941-2774-42ea-8a9e-39d0ee8b0f5b/`，700/600；targeted含18/19、related含223/224、final含82/85原始日志/命令/耗时/退出码/源码权限快照；timing-samples.json提取阶段记录，其中也包括预期超限负例，不将全部pause-failure观察当作回归失败。另有输出探针、静态检查、只读预检/收尾、进程清点、源码比较及summary。新采证为实际Node/私有控制Unix RPC，相关既有测试含本机Jobs/MCP集成；systemd/proc/cgroup管理视图为注入替身，不描述成真实unit/公网通过。预检普通MCP/PID5383和daemon/PID3796已active，6793原监听；不启停/重载或修改其配置，业务/QA/账号/linger保持。
+
+**下一P0（C3-A33）：** 优先把已捕获的STATE_FILE区分到固定的读取/属性/链接数/容量/命名路径inode匹配校验点，用正常发布与旧句柄的受控交错复现，保留恶意替换负例；同时收取lost-finish-ACK原前置失败的新增上下文，不将两者强行合并。先只诊断/复现，不自动把路径不匹配改为恢复；若证据指向新增重读或改变拒绝边界，形成具体方案再评审。随后围绕paused核验（A28已实测5状态/2ledger、73目录检查、47私有读取）评估独立只读I/O等待的有限并行；保留所有原读前/读后、身份/权限/根目录/授权与时钟检查，不缓存授权、不减少检查或恢复限额。先证明拒绝边界和原进程/文件发布竞态不退化，再报告实际端到端变化；阶段耗时不是额外时间预算。涉及校验语义/握手顺序/跨进程生命周期调整则另行具体评审，E1/真实unit与公网切换仍后置。
+
+### C3-A31：协调器重叠拒绝与底层错误分类（2026-10-29，仅本机）
+
+**复核结论：** A30“并行协调器”失败只留下bootstrap-prepare/VERIFICATION_OR_OPERATION_REJECTED，无法确认具体底层原因。本轮源码确认同一原生driver的operation只允许一个操作；原协调器在全部native检查之后才发布磁盘登记声明，另一协调器仍可能处于更早的native-inspect，干扰先行方的bootstrap manager.acquire。manager原本将内部异常统一替换为ACQUIRE_UNVERIFIED，协调器又丢弃该代码，导致根因不可见。
+
+**修复前受控证据：** 先仅补诊断，用同一scope、原coordinator与真实manager.acquire，在父进程测试的注入native查询内有界持有后来的协调器读取。先行方两个prepare ACK成功后，bootstrap-prepare明确返回`cause=ACQUIRE_UNVERIFIED / operationCause=SYSTEMD_BUSY`，耗1169ms；另一方最后在registration-claim因EXCLUSIVE_CLAIM拒绝，prepare只执行一次。磁盘活动租约保留、没有commit、READY/admission均false。该定向6/6通过，其中负例成功复现“两方都未登记”的同类症状；实际Node/Unix RPC未替换，但systemd/proc/cgroup仍为注入替身。它证明一条可发生的错误路径，**不能据此追认A30那次缺少底层分类的失败就是同一原因，也不能排除其他路径**。
+
+**实际代码：**
+
+- `src/worker-control-diagnostics.cjs`复用原控制拒绝白名单，并新增协调器专用固定cause分类；不复制message、stack、路径、令牌、任意error.code或嵌套异常。`diagnostic.cause`与`operationCause`是附加字段，原reason/step/role保留；未知值或抛错getter降为OTHER。只有已知acquire包装能携带固定枚举的内部分类，getter只读取一次；原stderr记录格式/枚举与parser行为不扩展。
+- `src/worker-instances.cjs`保持原ACQUIRE_UNVERIFIED错误消息/代码及失败保留租约行为，只为acquire内部检查失败附加已脱敏operationCause。不重新执行、解锁或接管，不改变普通manager租约规则。
+- `src/worker-control-registration.cjs`用模块私有WeakSet登记当前registry与driver对象。在第一次异步I/O前同步拒绝共享任一对象的重叠register，返回scope/coordinator-claim/COORDINATOR_BUSY；被拒绝方不检查native、不prepare、不写入结果、不排队或重试，也不能释放先行方的标记。持有方在返回或失败的finally释放自身本机标记。磁盘独占声明、原角色/双时钟/截止和不确定状态仍是原规则，本机标记不是授权、磁盘租约或跨进程锁；不同对象/进程及绕开协调器的直接driver操作不在该互斥范围，仍依靠原driver与磁盘机制拒绝不确定结果。
+
+**相关回归追加发现与修复：** 初次八文件回归159/160（235.137秒），唯一失败是原DIAG2的controller已poll/paused拒绝，但reason=OTHER，未按预期细分为PRIVATE_CONFIG_ATTRIBUTES。两项原500ms用例、并行协调器及manager安全边界本次都通过；不能用本轮成功推导所有负载下500ms保证。源码显示严格registry.read配置与后续loadPrototype是两次独立读取，二者之间chmod可能由后者发现；后者的属性拒绝此前没有code/结构化分类。
+
+新增固定竞态回归在父进程严格读取返回后将临时prototype.json改为644，再执行原gate核验。修复前0/1，3.012秒，明确复现PROTOTYPE_CONFIG_INVALID却被分类OTHER；保留红灯日志gap。随后仅修改`src/worker-prototype.cjs`原类型/属性/大小拒绝的错误元数据：原消息保持，附固定code及CONFIG/TYPE、ATTRIBUTES、SIZE，不更改原接受条件或重试。原控制诊断白名单识别这一代码及既有私有属性类别；JSON/业务等其他错误不猜作属性错误。新增竞态与原DIAG2的断言不放宽，修复后最终定向10/10（23.504秒）。该受控路径解释一类OTHER症状；不把未知历史OTHER全部追认为相同原因。
+
+**固定回归：** 两项纯诊断测试检查已知/未知分类、私有文件属性分类、恶意getter及变化getter不泄密；两个集成正例分别使用“同registry不同真实driver”和“不同真实registry对象共享driver”，要求竞争请求在I/O前拒绝而先行方verified，仅prepare一次，后来新协调器也不能重放已完成登记。保留原同时register的恰有一个verified断言。另保留独立直接driver读取占用的严格负例：必须仍是ACQUIRE_UNVERIFIED/SYSTEMD_BUSY、活动租约与execution保留、无commit/READY/admission，不能用本机互斥宣称已隔离任意同账号操作。
+
+**最终验证（Node24，nice10串行）：**
+
+| 运行 | 实际结果 |
+|---|---|
+| 修复前诊断/受控症状 | **6/6，20.328秒**；定向中的负例复现双协调器互相影响，不能记成正常登记成功。targeted日志保留两方分类。 |
+| 互斥修复后定向 | **8/8，17.270秒**；原竞争、共享registry/共享driver两个正例及独立driver忙负例通过。 |
+| 初次八文件回归 | **159/160，exit1，235.137秒**；唯一DIAG2分类为OTHER，原500ms、两种native startup/event及manager边界通过。不能被后续通过覆盖。 |
+| DIAG2受控回归修复前 | **0/1，exit1，3.012秒**；严格读取后chmod，明确复现PROTOTYPE_CONFIG_INVALID→OTHER。gap原始日志保留。 |
+| 最终定向 | **10/10，exit0，23.504秒**；原DIAG2和新配置竞态、协调器互斥及失败分类均通过。 |
+| 最终九文件回归 | **168/168，exit0，215.280秒**，无取消/跳过；增加原型基础测试后，实际控制器退出/同job接续、沙箱认证与撤权、原租约/截止/身份、两种native startup、event只读、SLR2/RR1及原500ms场景均通过。 |
+| 静态与源码 | prototype修改后重新npm run check、两个修改测试node --check及最终git diff --check通过。各次运行源码/权限前后一致；生产相对A30仅control-diagnostics/control-registration/instances/prototype四个文件变化，最终源码保持稳定，修改源与测试均644。 |
+| 只读收尾 | 原MCP仍active/PID5383，daemon仍active/PID3796，状态/PID与预检一致；6793保持原监听，18793/18794无监听；三lab unit未安装、v2列表空、无相关fixture或核实worker入口进程残留。Linger=no、SoC34.230°C、可用内存约6.47GiB。未把原服务active记成空闲通过。 |
+
+复验命令：`nice -n 10 node --test --test-concurrency=1 test/worker-prototype.test.cjs test/worker-instances.test.cjs test/worker-registration-state.test.cjs test/worker-registration-ledger.test.cjs test/worker-control-diagnostics.test.cjs test/worker-control-registration.test.cjs test/worker-registration-boundary.test.cjs test/worker-event-readiness.test.cjs test/worker-native-startup.test.cjs`。最终定向对control-diagnostics/control-registration两文件选择 `--test-name-pattern='A31:|registration diagnostics:|competing local coordinators|private-error records|timeout records|DIAG2:'`。完整命令及各版本源码摘要存私有证据。
+
+私有证据：`~/.local/state/localbridge-linux/development-checks/registration-coordinator-diagnostics-c89eb0d4-033f-42c1-9f21-4770fcf86f06/`（700/600），targeted保留修复前诊断/受控症状，fixed为互斥修复后定向，related为首轮159/160，gap为配置竞态修复前0/1，verified为最终定向10/10，final为最终九文件168/168；各有原始日志、命令、退出码、耗时及源码/权限前后摘要，并保留preflight/final-static/postcheck/源码比较/进程清点/summary。未修改外部工程或创建工程副本，未Git提交。
+
+**运行边界：** 本轮预检发现普通MCP与私有daemon已经active，6793已监听，Linger=no；预检脚本的expectedIdle=false如实保留，不把它记成空闲通过。它们不是本轮启动的；不启停或重载、不更改网络/业务/QA/账号/linger，不开放新的公网窗口。仅运行nice10串行的独立本机fixture。普通Jobs未切换，也没有READY/admission或正式保活部署。
+
+**下一P0（C3-A32）：** 本轮最终回归无失败，但500ms历史前置到期还没有完整成本分解。对真实角色prepare的排队、boundCheck、paused check与ACK分别做固定枚举/有界单调耗时采证，严格避免输出路径、token或状态内容；验证采证本身不改变截止、接受条件或排队顺序。使用原失败场景与正常登记作对照，不以单次replica提速或本轮通过代替稳定性保证，不刷绿覆盖失败。保留500ms、角色期限、poll、全部身份/权限核验和SLR2额度，不缓存授权或重跑动作。若出现其他协调器失败，先依据新增cause/operationCause独立复现；原A30失败的历史因果仍标待确认。涉及跨进程串行化或改变握手/生命周期时先评审，E1/真实unit/公网切换仍后置。
+
+### C3-A30：登记独立读取分组并行（2026-10-28，仅本机）
+
+**范围与根因：** A29的500ms登记握手可能在两个角色均ACK前到期。完整核验有大量相互独立的文件I/O；本轮优化等待顺序，不删检查、不缓存授权，也不调整窗口。先用原A28 profile取得改动前样本：一次gate检查213ms，stateOpens=5、ledgerOpens=2、registryChecks=73、registryReads=47、ownerReads=11。样本只覆盖父进程replica gate，不包含真实子进程排队和整轮握手，不能当作服务延迟保证。
+
+**实际实现：** `src/worker-registration-gate.cjs`增加模块私有readGroup，以Promise.allSettled等待固定只读组全部完成，再按原参数顺序传播首个读取错误。仅在原paused作用域复核中分三类并行：owner/角色请求/登记请求三项；每个进程的identity和UID两项；根目录lstat和realpath两项。两个进程仍逐个检查，各组仍逐组执行，单组最多三个顶层读取。每个registry.read仍执行原目录核验；prototype的私有读取与loadPrototype保持先后依赖，所有身份、UID、inode、JSON、授权指纹、原双时钟及读前/读后条件均保留。不在失败后留下未收尾的组内读取；若多个读取失败，返回原参数顺序中的第一个。无新工具、配置、文件副本或持久状态。
+
+SLR2的每文件一次/合计两次、状态尝试16、队列8、lease严格拒绝、默认Jobs及READY/admission门禁保持。正常读取的检查计数应与改动前相同；原短路失败分支现在可能完成同组其他只读核验后才拒绝，但不接受任何不满足原条件的快照，不执行写入或重试。
+
+**针对性测试：** `test/worker-control-registration.test.cjs`增加两项真实私有fixture测试：用有界信号验证独立scope读取确实重叠；在分组中的角色请求注入错误并延迟同组登记读取，要求返回原错误前该读取已结束、未registered/commit。仅测试父进程设置钩子并finally恢复，不把钩子注入真实角色。首批33/34的唯一失败来自新测试错误注入到了分组前的原串行策略预检，未触及待测路径；修正为第二次角色请求后，最终定向34/34，原始失败日志保留，不修改生产逻辑绕过测试。
+
+**实际验证与限制：**
+
+| 检查 | 实际结果 |
+|---|---|
+| 改前基线 | 1/1，5.126秒；gate 213ms、计数5/2/73/47/11。 |
+| 首批定向 | 33/34，26.313秒；失败为新增测试注入点错误，日志保留。改后gate样本160ms。 |
+| 修正测试后的定向 | **34/34，exit0，26.279秒**；scope并行、组内失败收尾、原恢复/拒绝边界及正常发布相撞通过；gate样本169ms。 |
+| 七文件相关回归 | **129/132，exit1，340.628秒**，无取消/跳过；两种native startup、event只读与权限/身份/根目录变更、每文件额度及原lease边界通过。gate样本142ms，检查计数仍完全相同，不是统计性能保证。 |
+| 失败1：short absolute pause | controller ACK耗256ms，guard请求前余221ms、耗226ms后余-6ms，ECONNRESET；两角色timer/paused/CLOCK_BUDGET。尚未达到用例原本要求的成功暂停后观察关闭阶段。 |
+| 失败2：DIAG1 timeout | guard耗259ms后余-5ms、ECONNRESET；两角色timer/paused/CLOCK_BUDGET。同属500ms握手前置到期，不削弱原断言或延长窗口。 |
+| 失败3：competing coordinators | 两结果均unverified，原断言要求恰有一个verified。领先方两个prepare ACK后在bootstrap-prepare阶段拒绝（1321ms）；另一方native-inspect阶段拒绝（251ms）。没有READY/admission放行，但完整登记任务未成功；原记录不含底层拒绝分类，不能归因500ms、SLR2额度或本轮并行化，也不能排除退化。 |
+| 协调器诊断复测 | 仅给原断言前增加固定的f.refusals记录，不改调用、期限或判定；单次 **1/1，7.001秒**，拒绝分类均null。未复现前次失败，保留为待定位，不能用复测覆盖129/132。 |
+| 静态/收尾 | npm run check、修改测试的node --check及最终git diff --check通过。MCP与私有daemon inactive/MainPID0、三lab unit未安装、v2列表空；6793/18793/18794无监听、fixture/已核实worker进程无残留、Linger=no。SoC33.307°C，可用内存约6.72GiB。 |
+
+完整相关回归在诊断日志增量前完成，随后只增补协调器固定分类并运行其原场景，不重跑整组或将单项成功并入整组通过数。每次测试源码/权限前后一致，生产文件相对改前仅`src/worker-registration-gate.cjs`变化。保留已有工作树，未Git提交。
+
+复验（Node24，nice10串行）：`nice -n 10 node --test --test-concurrency=1 test/worker-registration-state.test.cjs test/worker-registration-ledger.test.cjs test/worker-control-diagnostics.test.cjs test/worker-control-registration.test.cjs test/worker-registration-boundary.test.cjs test/worker-event-readiness.test.cjs test/worker-native-startup.test.cjs`。最终定向对state/control-registration两个文件选择 `--test-name-pattern='A30:|A28 profile:|SLR1:|SLR2:|SLR2 collision:|one finish request'`；协调器诊断仅选择 `--test-name-pattern='competing local coordinators'`。
+
+私有证据：`~/.local/state/localbridge-linux/development-checks/registration-read-parallel-f04ddbb6-53fc-47f3-b4f3-6eae04b0c0f4/`，700/600。baseline、targeted（首批失败）、corrected（最终定向）与related分别保留日志、命令、耗时、退出码、源码及权限摘要。仅本机文件系统/Node子进程/Unix RPC，systemd/proc/cgroup管理行为使用注入替身；没有真实unit、daemon或公网动作，不代表正式跨MCP重启保活后端完成，也不改变普通lb使用方式。
+
+**下一P0（C3-A31）：** 先对并行协调器bootstrap-prepare失败补充底层固定分类和受控复现，验证单一获胜者与另一方拒绝的原不变量；证据不足时不放宽门禁。随后分解真实角色prepare的排队、boundCheck与paused check耗时，采用固定枚举/有界数值采证，不输出私有路径、凭据或状态内容。不凭replica单次提速推导握手成功率；不延长窗口、跳过poll、缓存授权或增加恢复次数。后续如需调整角色握手顺序或生命周期，先提出具体方案讨论。E1/READY、真实unit与公网切换仍后置。
+
+### C3-A29/SLR2：状态与ledger分别限一次恢复（2026-10-28，仅本机）
+
+**授权与实际修改：** owner明确同意C3-A28中SLR2的具体边界，仅本机实现与回归。`src/worker-registration-state.cjs`将操作预算的单一消费者改为私有Set，claim仍只接受固定state/ledger枚举；每类首次消费后记入集合，再次请求返回本类已消费标识，集合最多两个元素。仍绑定真实registry的WeakMap，不向JSON/工具参数暴露，也不新增持久化状态或配置迁移。不同reader、scope/owner/RR1内部view沿用同一个预算；整个串行操作退出时才销毁，不每次inspect重置。
+
+其余生产代码未修改：状态总尝试16、gate队列8、原双时钟与角色grant/登记截止、所有读前/读后身份/权限/根目录/文件属性/JSON/阶段核验保持；lease、普通Registry.read、独立RR1、旧绑定、prepare前、finished/registered走原严格路径。只新增每操作另一个固定文件的首次恢复额度，不允许任一文件第二次恢复，也不把合计2当成可任意用于同一ledger的两次额度。旧SHARED_REOPEN_LIMIT解析保留历史兼容，不再把合法的另一文件首次消费当成额度冲突。
+
+**测试改动：** 状态读取器用例将两个顺序的跨文件拒绝更新为已批准的各恢复一次，并在两个额度用完后用新reader再次尝试两类文件，均必须在旧句柄打开一次后拒绝。新增任一文件第二次失链时即使另一额度空闲也拒绝，以及第三种文件枚举/伪造种类不能消费预算；保留16次/撤权/过期/旧属性/新文件坏JSON/phase回退/跨registry/普通严格读取的原用例。原RR1单finish内部多view的再次ledger失链用例不改宽松，仍要求LEDGER_REOPEN_LIMIT、无额外打开/commit。
+
+原A28受控相撞场景改为SLR2正向集成：使用原coordinator状态发布、真实bootstrap/acquire的ledger active发布；replica核验应成功，正常coordinator也必须verified。测试内仅让active发布后等replica完成，再继续正常finish，以隔离本次批准的“状态一次+ledger一次”场景，避免把另一次ledger complete发布混入该单个复现；该编排不进入生产或真实控制子进程。实际三角色不加暂停/替换入口，正常无编排的启动/登记仍由相关回归检查。profile仅增加固定internal-verified事件，不输出私密字段；所有hook和等待finally清理。
+
+**首批验证：** 定向31/31，exit0，13.624秒。29项读取器用例、1项原finish多view负例、1项正常发布相撞正例通过；相撞replica与原coordinator都verified，stateOpens=7、ledgerOpens=3、状态尝试未超过16，只有每文件各一次为恢复，其余为正常验证读取。额外的状态读取包含ledger重开前后的原作用域复核，并非7次恢复。七文件相关回归完成，结果如下。
+
+| 验证 | 实际结果与范围 |
+|---|---|
+| 初批定向 | **31/31，exit0，13.624秒**；29项状态读取器、1项原finish多view负例及1项正常发布相撞正例。源码/权限前后一致。 |
+| 七文件相关回归 | **129/130，exit1，337.634秒**；无取消/跳过，源码/权限前后一致。跨文件两种顺序、同文件再次拒绝、16次cap、旧严格读取、原权限/身份/根目录/过期、RR1多view、两种native startup及event只读review均通过。本轮未观察到旧的SHARED_REOPEN_LIMIT自然前置失败；不据单轮推导统计成功率或所有时序均已覆盖。 |
+| 唯一失败 | `DIAG1: original control reports timeout refusal once while preserving closed admission`：仍是500ms暂停前置未取得全部ACK；guard耗263ms后剩-5ms，ECONNRESET，两角色均timer/paused/CLOCK_BUDGET。没有执行到该用例原本期待的“先成功暂停再观察timeout”断言，不能算通过或称权限超时失效。保留原500ms和原断言，不单独重跑到绿覆盖此失败。 |
+| 同样500ms的另一用例 | short absolute pause本轮controller207ms、guard269ms，最后余12ms成功完成握手并验证到期关闭。这只再次表明接近截止的时延波动，不能认定短窗口成本问题修复。 |
+| 静态与收尾 | npm run check、三个相关测试/fixture语法及最终git diff --check通过。MCP/daemon inactive/MainPID0、三lab unit未安装、v2列表空、6793/18793/18794无监听、相关fixture/worker入口进程无残留、Linger=no。SoC34.230°C、MemAvailable约6.69GiB；全程nice10串行，无硬件/并发压测。 |
+
+复验（Node24）：`nice -n 10 node --test --test-concurrency=1 test/worker-registration-state.test.cjs test/worker-registration-ledger.test.cjs test/worker-control-diagnostics.test.cjs test/worker-control-registration.test.cjs test/worker-registration-boundary.test.cjs test/worker-event-readiness.test.cjs test/worker-native-startup.test.cjs`。定向选择 `--test-name-pattern='SLR1:|SLR2:|SLR2 collision:|one finish request'`，对应状态读取器与登记两个文件；不能用31/31覆盖129/130的整组失败。
+
+私有证据：`~/.local/state/localbridge-linux/development-checks/registration-per-file-budget-0772ce44-d5c4-4579-b42e-6c5ee67dfcd4/`，700/600，targeted为31/31，related为129/130，含原始命令/日志/耗时/退出码、源码/权限前后摘要、静态与只读收尾。生产代码相对C3-A28仅预算helper一处变化，保留工作树，未Git提交。主要文件：`src/worker-registration-state.cjs`、`test/worker-registration-state.test.cjs`、`test/worker-control-registration.test.cjs`、profile测试fixture及三份开发/使用文档。
+
+**交付结论：SLR2已实现并验证本轮已复现的跨文件冲突可继续；整体回归仍有1项失败，未宣布全部验收通过或正式保活后端交付。**
+
+**交付范围：** 本机私有文件系统/实际Node固定入口/Unix RPC，systemd/proc/cgroup是注入替身；不等于真实unit或公网验收。本轮不启停真实服务/daemon、开放公网、修改业务/QA、账号/linger或普通Jobs后端，不发送READY/admission，不延长500ms测试或任何原授权期限。已发现的短窗口成本问题保留，不用一次通过宣称所有历史失败根治。
+
+**下一P0：C3-A30，登记核验成本与短窗口握手优化。** 以A28的5次状态/2次ledger、73次目录核验、47次私有读取和真实500ms握手记录为基线，定位队列等待与重复I/O；优先评估有限并行的独立只读I/O，并保持所有原读前/读后检查与条件。禁止授权缓存、减少身份/权限校验、跳过poll、延长窗口或新增恢复次数。先验证改动前后拒绝边界及采证完整性，再报告实际耗时变化；不预先承诺所有负载下500ms都能成功。若本轮出现其它失败，按其固定分类优先复现，不把它们笼统归入性能问题。E1和真实unit/公网切换仍后置。
+
+### C3-A28：正常发布相撞复现与短窗口采证（2026-10-28，仅本机）
+
+**本轮范围：** 生产代码、预算/期限/权限/lease规则全部未改。新增测试父进程专用 `test/fixtures/worker-registration-profile.cjs`，以AsyncLocalStorage区分被测gate与正常owner操作；固定state/ledger/owner等计数，计数饱和65535、事件最多12、耗时最多60000ms，不输出文件路径/JSON/令牌/PID/代号。私有读/目录检查仍调用原函数；全局fs钩子仅本测试进程安装并finally恢复，实际角色子进程不继承。信号等候每次最多1500ms，只为编排测试，不修改原登记的截止或RPC时限。
+
+**实际修改与定位结果：**
+
+1. 登记测试新增“未变化的一次gate检查”计数基线及“正常协调器状态发布+acquire ledger发布撞上一个gate操作”的受控复现。后者使用原createControlRegistration/publish及真实bootstrap、manager.acquire/Registry.save，**不手写或伪造ledger、不伪造permit、不跳过manager检查**。固定在测试内replica打开旧状态/ledger句柄后，让正常owner完成对应rename；状态先消费唯一额度，ledger在打开一次后返回WORKER_PAUSED_LEDGER_SHARED_REOPEN_LIMIT。原协调器和真实角色仍按原流程执行，可能自己成功或拒绝；replica的受控拒绝不是自然子进程故障。保留原身份/期限与READY/admission=false。
+2. 基线计数实测：一次replica gate.check状态打开5次、ledger打开2次、registry.check 73次、registry.read 47次、owner读取11次，首批样本约174ms。owner读取包括scope的1次及10次完整作用域验证；回调自身已去除C3-A27那次冗余前置调用，仍存在由读前/读后和多次状态观测造成的检查成本。计数只针对该测试gate core，不包含原控制入口的额外角色预算回调；不是所有硬件/负载条件下的延迟保证。新profile另外单列gateElapsedMs，避免把整个coordinator完成时间当成一次gate成本。
+3. 现有pause测试助手可观察每角色请求/ACK/失败的单调耗时、距原截止剩余量及安全固定拒绝记录。每次原请求仍只调用一次，无sleep/retry或窗口延长；500ms原用例保留原断言。首批失败样本：controller请求时剩484ms，ACK耗333ms，guard请求时剩149ms，153ms后ECONNRESET、剩-5ms；两角色均已报告timer/paused/CLOCK_BUDGET。**本次失败已确认是原绝对预算到期，不是证据不足时猜测公网/隧道断连**。相关回归也得到controller188ms+guard168ms完成、仍余135ms的成功样本，说明存在时延波动；不把成功重跑当成根治。
+4. native startup两个正向断言增加原入口有界固定诊断。首批systemd-v1启动失败在三角色bound后的registration，controller/poll/paused明确SHARED_REOPEN_LIMIT；unified-v2本次通过。旧日志的两个无分类失败不能据此追溯为完全相同原因。历史绑定前置已有安全断言，保持它而不加等待/自动重试。
+
+**正常写入是否可删：** owner在两个prepare-registration ACK后必须发布starting→registering，bootstrap入口需要它；manager.acquire必须记录execution active，finish必须记录complete后才能释放lease。这些是不同的有效状态，不是相同JSON重复发布。实测受控复现中，正常coordinator可verified，而replica因两类必要发布在同一检查中相撞被拒绝。仅删“冗余写入”不能消除这条已证实冲突；检查提速只能缩短相撞窗口，不能证明不会再次相撞。
+
+**方案比较与建议（仅设计，未实施）：**
+
+| 方案 | 可以解决什么 | 局限与决策 |
+|---|---|---|
+| 维持合计1次，仅提速 | 不改预算；通过减少重复工作可能改善500ms握手 | 无法从逻辑上消除必要的跨文件发布相撞。不能删除原身份/授权核验或缓存授权来提速，不能用延长测试窗口掩盖。先保留作为当前行为，不再宣称它足以稳定登记。 |
+| 合计任意2次 | 可以接受某些双发布 | 会允许同一ledger两次恢复，扩大原RR1单文件边界；不推荐。 |
+| **SLR2：两个固定文件各1次，合计最多2次** | 保留原ledger最多1次，并允许合法状态最多1次，覆盖本次跨文件冲突 | 建议下一最小本机改动，**待明确确认**。同一ledger再次变化仍拒绝，不能保证所有登记失败或500ms握手都解决。 |
+| 新增跨进程发布屏障/拆分ledger文件 | 可进一步约束并发写入窗口 | 新协议、崩溃/超时状态及持久格式变化成本大；现阶段不采用此架构改造，也不把整个poll停掉。 |
+
+**C3-A29/SLR2当时拟实施的具体边界（现已获明确批准，实施见上节）：**
+
+- 只调整已有v3登记paused操作的进程内预算：两个固定枚举state/ledger分别记录是否已重开。同一串行操作内各最多1、合计最多2；跨scope/owner/RR1内部view共享，不因新建reader重置，不扩展到其他文件。普通Registry.read、独立RR1、旧绑定、prepare前、finished/registered和lease严格路径不变。
+- 保留状态读取尝试总上限16、队列上限8、原双时钟/原角色grant/最多15s登记时限；每次新旧文件属性和完整原作用域读前/读后验证保持，不缓存或跳过授权，不加sleep/backoff、任务/permit/lease重放、READY或admission。
+- 旧nlink=0仍必须在UID/mode/文件类型/长度合格后观察到；旧句柄关闭丢弃，新句柄完整O_NOFOLLOW/前后fstat/路径dev+ino/JSON/固定字段/合法单向phase核验。JSON克隆、跨registry关联或普通scope不能选中恢复。
+- 任一固定文件第二次失链仍立即拒绝，即使另一个文件额度尚未消费；缺失、半写、坏属性、身份/授权/根目录/登记/截止变化均不恢复；仅路径不符却没观察到零链接也不恢复。旧SHARED_REOPEN_LIMIT诊断解析保留历史兼容，不把它当成自动重试建议。
+- 必须补状态→ledger与ledger→状态均成功、同文件两次仍拒绝、两文件各一次后第三次拒绝、内部多view不重置、16次cap和所有撤权/过期/phase/原模式回归，再跑原入口集成。受控相撞场景应由拒绝变成内部核查可继续，仍不允许MCP/READY/admission；500ms用例不延长，不预先承诺因此通过。
+- 只本机实现与隔离回归；无真实unit/daemon/公网/生产后端或业务/QA/账号/linger变更。它改变“合计一次”的已批准恢复边界，**必须得到具体确认后才开发**；“继续/下一项”只授权分析和可控测试，不能自动视为预算放宽授权。
+
+**本轮测试记录：** 首批定向3/5，exit1，27.313秒；两个新计数/相撞测试通过、unified-v2通过，500ms原用例和systemd-v1正向登记失败，已取得上述分类。随后修正测试事件的记录时点（拒绝在promise拒绝时记，而非等coordinator结束后），增加单独gateElapsedMs。两文件相关**62/63，exit1，231.196秒**；唯一失败为另一项500ms的DIAG1 timeout用例，在暂停前置即ECONNRESET。两项新计数/相撞用例及两种native正向场景通过，原500ms short pause在此轮188ms+168ms完成；不能把成功覆盖首批失败。
+
+为避免其它pause失败继续缺少步骤证据，测试助手新增最多一条固定失败观察，并在已有fixture收尾后打印安全诊断；原异常继续抛出，不加等待/重试、不改变成功断言。最后定向**3/6，exit1，27.435秒**：两项新A28测试及native systemd-v1通过；short pause、DIAG1 timeout两项500ms握手前置失败，native unified-v2正向登记失败。源码/权限各轮前后一致，无取消/跳过；生产源码在本轮始终未变。
+
+最后一轮short pause在controller首个请求耗493ms后失败，剩余-13ms，原timer/paused/CLOCK_BUDGET已取得；DIAG1 timeout的guard失败时余-83ms，controller已CLOCK_BUDGET，guard记录registration-request/inactive/REGISTRATION_CHECK，返回BARRIER_REFUSED。说明第二项也没有成功获得两角色暂停ACK，不能误标为完成了“已暂停后的timeout断言”；guard具体失败if仍没有单独细分码，结合源码可推断与过期请求未进入paused相符，不能反向追溯所有旧失败。
+
+最后native unified-v2失败明确controller/poll/paused/SHARED_REOPEN_LIMIT；首批systemd-v1同类别失败和本次相反层级成功，说明不是只影响某一种cgroup层级。旧两项没有分类的日志仍不补造。
+
+| 本轮确认的量化证据 | 结果与限制 |
+|---|---|
+| 未变化的replica gate | 三轮均stateOpens=5、ledgerOpens=2、registryChecks=73、registryReads=47、ownerReads=11；初批总观察174ms，相关gateElapsedMs=109ms，最后gateElapsedMs=131ms。非专用性能基准，不计算平均/分位或宣称耗时已优化。 |
+| 正常写方的受控跨文件冲突 | 两个新增测试在相关及最后各通过；最后state-open629ms、state-published631ms、ledger-open682ms、ledger-active-published683ms、shared-refusal684ms。单独gate耗63ms，coordinatorStatus=verified，replicaRefusal=SHARED_REOPEN_LIMIT；总观察1872ms不等于gate时长。正常writer通过、被编排读方失败，因果边界明确。 |
+| 原控制入口自然前置失败 | 最后unified-v2 controller的SHARED_REOPEN_LIMIT，以及首批systemd-v1同分类；与受控replica证据分开，不把测试父进程的注入说成控制子进程内注入。 |
+| 500ms故障 | 存在controller就到期、也存在controller先ACK而guard到期的样本，同时有两角色ACK成功样本。确定原截止可在握手完成前触发，整体成本/波动尚待优化，不再笼统归为网络不稳。 |
+| 静态与收尾 | npm run check、三项测试/新fixture语法与最终git diff --check通过；原MCP/daemon inactive/MainPID0，三lab unit未安装、v2列表空、相关端口/fixture/入口进程无残留，Linger=no；SoC33.307°C，MemAvailable约6.71GiB。 |
+
+复验（Node24）：相关两文件 `nice -n 10 node --test --test-concurrency=1 test/worker-control-registration.test.cjs test/worker-native-startup.test.cjs`。仅新固定复现使用 `--test-name-pattern='A28 '` 选择登记测试。最后六项定向命令：`nice -n 10 node --test --test-concurrency=1 --test-name-pattern='A28 |short absolute pause|empty registry reaches genuine registration|DIAG1: original control reports timeout' test/worker-control-registration.test.cjs test/worker-native-startup.test.cjs`。本轮仅测试/采证/方案修改，未重复全量，也不以新测试成功覆盖旧失败。
+
+私有证据：`~/.local/state/localbridge-linux/development-checks/registration-publish-analysis-773e3d7b-5abb-4cb1-94c7-6710971803d8/`，700/600，targeted为首批3/5，related为62/63（最后加pause失败收尾诊断之前），final为最后3/6；均含原始日志、命令/时间/耗时/退出码、源码/权限前后摘要，另有静态、只读收尾及最终源码对账。新fixture644，既有工作树保留，未Git提交。原子发布编排和计数仅测试父进程，systemd/proc/cgroup为注入替身；真实Node/Unix RPC不等于真实unit或公网。当前没有实现SLR2或改变SLR1；普通MCP工具与Jobs保持原样。
+
+**历史下一P0（已获明确批准并进入C3-A29实现）：C3-A29/SLR2评审后实施。** 优先处理已有明确、可重复证据的跨文件额度冲突；500ms握手成本作为紧随其后的性能事项，仍保留原硬截止。若不批准新预算，则保留当前严格拒绝、不上线，并继续仅做成本分析；E1/READY/admission与真实unit/公网验收继续后置。
+
+### C3-A27/SLR1：暂停期启动状态有界重读（2026-10-28，仅本机）
+
+**授权与实际实现：** owner已明确同意C3-A26/SLR1方案，仅本机实现与回归。本轮新增 `src/worker-registration-state.cjs`：固定launch-status.json读取器及进程内WeakMap关联预算，不能用JSON克隆、其他registry或普通scope启用；每个gate串行操作状态与ledger合计一次重开，状态读取尝试最多16次，第17次在open前拒绝。只对属性合格后已观察nlink=0的旧句柄关闭并丢弃；不接受旧JSON。新句柄进行O_NOFOLLOW/UID/600/普通文件/单链接/长度、JSON完整原字段及合法phase、前后fstat/命名路径dev/ino核验。新文件缺失/属性错误/I/O/坏JSON/新字段/launch或代号变化均拒绝，不重试。
+
+`worker-registration-gate.cjs` 将无状态快照依赖的身份/原授权/原双时钟/登记记录检查分离，供状态读前后验证，避免递归。scope状态读取及RR1回调都使用同一状态读取器和预算；同一操作退出即销毁，不跨内部view重置。内部后续核验已看到合法registering时，view使用最近完成核验的快照，不能以原scope的starting快照覆盖前进状态；跨读取/跨已完成view阶段回退仍拒绝。
+
+`worker-registration-ledger.cjs` 仅在显式传入真实共享预算时消费共同额度，原独立RR1读取保留原一次重开边界；`worker-submission.cjs`仅允许原v3登记角色/真实registry关联读取器，gate精确phase===paused才传入。prepare前、finished/registered、旧绑定模式、普通Registry.read/manager/MCP/Jobs及lease保持原路径。`worker-control-diagnostics.cjs`增加固定STATE_REOPEN_LIMIT、STATE_READ_LIMIT、STATE_FILE、STATE_DATA、STATE_OBSERVATION及SHARED_REOPEN_LIMIT原因，不输出路径/内容/原异常。新源文件加入npm run check，644权限。
+
+**验证范围：** 新 `test/worker-registration-state.test.cjs` 覆盖同JSON/合法前进的单次重开、再次替换、两文件两个顺序共同额度、16次上限、阶段回退、坏新文件与未知字段、撤权/离开paused/过期、旧句柄坏属性、读后/最终验证后替换、伪造或跨registry关联、路径不符未观察零链接及I/O异常。UID用例仅替身stat，不改真实账号或所有者。登记集成将A25/A26旧“相撞即拒绝”两场景更新为已批准的单次恢复，并分别覆盖scope首次状态读取及RR1回调读取，均保持原登记记录、无bootstrap/commit和无admission；旧phase注入迁移到父进程文件句柄读钩子，因为普通Registry.read已不再是暂停状态读取入口。原历史失败不改写。
+
+**初步结果与开发中调整：** 先前35/35定向通过（在追加路径不符及I/O两项单位测试之前）。首轮七文件121/125，exit1，260.560秒：foreign-execution用例在acquire前置失败，controller/poll/paused报告LEDGER_REOPEN_LIMIT；event review的lease与authorization两用例在startup/registration前置失败，也报告LEDGER_REOPEN_LIMIT；short absolute pause在500ms窗口中socket hang up/ECONNRESET。目标故障尚未注入，不能把它们当作已执行目标断言失败或断言安全控制被绕过。
+
+原单一LEDGER_REOPEN_LIMIT诊断无法区分ledger自身再次失链和状态读取已经消费共同额度，不能从上述旧记录倒推出是哪一种。本轮增加固定SHARED_REOPEN_LIMIT，仅区分两文件共同额度的先前消费者类型，不输出身份/路径、也不增加重开。另发现RR1状态验证回调先完整核验作用域，再调用已在读前/读后做相同核验的状态读取器；去掉这一重复的前置调用，仍由状态读取器执行每次读前和读后完整核验，不缓存原授权或延长500ms测试窗口。最后版本七文件回归结果为**116/125，exit1，304.473秒**，无取消/跳过；源码及权限前后一致。单轮失败数量不能作为统计上的退化率比较，但整体回归确实未通过，不能认定功能稳定或历史偶发拒绝已根治。
+
+| 最后版本结果 | 具体证据与结论 |
+|---|---|
+| SLR1及诊断相关定向场景 | **37项全部通过，包含在最后125项中**：26项状态读取器单位测试、6项诊断、3项暂停gate恢复集成、2项正常前进/回退基线。状态和ledger共同额度两个顺序、第17次拒绝、普通strict读取、lease原规则、RR1同请求多view预算均有通过证据。不是单独额外跑了37项，也不是125/125。 |
+| 明确共同额度冲突：6项失败 | mutation lock、root replacement、worker shorter original grant，以及event review的systemd-v1/stop/event场景，在原登记前置即未通过，原控制入口报告poll/paused/SHARED_REOPEN_LIMIT。这些用例尚未注入目标变更，证明正常发布期间两类文件都可能需要重开；**合计一次的已批准边界与这种正常时序有冲突**。不能称为目标安全断言失效，也不能自行将额度放大。 |
+| 未取得具体分类：2项失败 | native startup的systemd-v1与unified-v2正向用例，三角色已bound，但registration未通过；该断言只打印startup结果，不能由相邻记录推断同为SHARED_REOPEN_LIMIT。保留为未分类登记前置拒绝。 |
+| 短窗口：1项失败 | short absolute pause在500ms窗口产生socket hang up/ECONNRESET，两轮均发生；当前日志不足以确认具体断点。读前/读后的完整作用域验证增加了正常路径成本，不能排除短时限适用性退化；不延长测试窗口或删除断言掩盖它。 |
+| 静态与收尾 | 最终npm run check、三个相关测试语法及git diff --check通过。原MCP与私有daemon inactive/MainPID0，三lab unit未安装，v2列表空，6793/18793/18794无监听，相关fixture及入口子进程无残留；Linger=no，SoC33.307°C、MemAvailable约6.72GiB。 |
+
+**交付状态：原型实现完成，完整登记稳定性验收未通过。** 不接入普通后端或安排新的公网窗口。正常MCP仍用原Jobs；不能把“特定失链场景能恢复”表述为“完整任务成功率已改善”。当前实现保留既定一次/16次上限；下一步应先解决时序与成本，再讨论是否需要修改安全边界，不扩大次数来凑通过。
+
+复验（Node24）：`nice -n 10 node --test --test-concurrency=1 test/worker-registration-state.test.cjs test/worker-registration-ledger.test.cjs test/worker-control-diagnostics.test.cjs test/worker-control-registration.test.cjs test/worker-registration-boundary.test.cjs test/worker-event-readiness.test.cjs test/worker-native-startup.test.cjs`。如只复测特定恢复/边界，使用 `--test-name-pattern='SLR1:|SLR1 integration:|A26 baseline:|control diagnostics:'` 选择状态读取器、登记和诊断三个测试文件，不能用该定向结果覆盖整组失败。
+
+私有证据：`~/.local/state/localbridge-linux/development-checks/registration-state-recovery-34fa34eb-918b-4795-8df1-de46c4c4518a/`，目录700/文件600。targeted为35/35（追加两项边界与最后诊断调整前），related为首轮121/125，final为最后116/125；均保存原始日志/命令/耗时/退出码及源码、权限前后快照，另有最终静态与只读收尾。早期22/22仅是开发时工具输出，不冒充该目录有原始日志。新源/测试644，保留已有工作树，无Git提交。测试是本机私有文件系统、真实Node入口/Unix RPC、注入systemd/proc/cgroup环境，故障钩子仅父进程；不宣称真实unit或公网通过。没有安装依赖、启停真实服务/daemon、公网、业务/QA或账号/linger变更，也没有放行READY/admission。最终结果与剩余失败如上表，记录为验收未通过。
+
+**历史下一P0（C3-A28现已完成复现/方案与采证）：正常发布时序与读取成本的最小复现及方案。** 优先复现一个原gate操作中starting→registering与ledger发布各消费额度的真实正常时序，明确哪些前置写入必要、哪些验证重复及500ms握手具体在哪步终止；补原固定入口的有界、固定分类证据和只在测试中的读取/核验次数统计。先比较减少冗余发布/降低相同检查成本与调整预算模型，不自行给每文件独立额度、增加次数、延长时限或给lease例外。对两项缺分类的native startup和历史绑定前置拒绝补安全断言采证。形成具体方案后，涉及恢复边界变更再讨论；E1和READY/admission继续排在可靠性之后，普通命令跨MCP重启保活尚未交付。
+
+### C3-A26：启动状态发布/读取一致性评审准备（2026-10-28，仅本机）
+
+**已完成的任务范围：** 复核写入者、读取者和原截止，新增3项现行行为基线测试，形成下述方案与验收矩阵。本轮没有实现状态重读或改变任何生产拒绝规则。C3-A25的77/79失败及最后15/15均保留为历史实测，不能因本轮准备方案而标记为已修复。
+
+**源码依据与因果边界：**
+
+1. `src/worker-control-registration.cjs` 的register依次取得controller/guard的prepare-registration ACK，然后以私有临时文件写入、fsync、rename、目录fsync替换launch-status.json，将starting发布为registering，再创建bootstrap并执行prepare。该发布是已核实的正常写入者；C3-A25固定诊断只记录检查点，没有记录具体写入方，因此不能仅凭旧日志断言失败那一刻唯一写方就是它。
+2. `src/worker-native-control.cjs`仍每100ms执行内部核查。登记暂停只禁止对外状态响应，不停止身份/授权/截止检查。`worker-registration-gate.cjs`的view通过nativeLaunchScope读取状态；其RR1回调validatePausedRead也另行严格读取状态，故“仅给nativeLaunchScope加一个重读”会漏掉回调里的同一竞态。
+3. `Registry.read`在open后fstat校验单链接；rename可能已将旧inode变为nlink=0，虽然路径下的新JSON有效、甚至仅改变允许的phase。RR1仅覆盖ledger，不能救回启动状态读取。默认Registry.read也没有保证读取结束后的路径/句柄一致性；本方案若新增读取器必须明确后置核验，不能声称目前所有时序都已检测或允许。
+4. gate已按操作串行，避免旧的并发phase误判；但该队列不锁住另一个owner进程的原子发布，故继续扩大队列或单纯减慢poll不是根治。当前证据指向启动状态失链这一条真实拒绝路径；绑定前置失败和其他历史拒绝仍不能统一归因。
+
+**备选方案比较：**
+
+| 方案 | 实际价值 | 风险与决策 |
+|---|---|---|
+| 保持严格拒绝，只增加诊断 | 最小改动，现有行为明确 | 合法阶段发布仍可能关闭登记；作为本轮默认，不作为最终可靠性修复。 |
+| 减少/移动状态发布，或暂停poll直至写完 | 删除完全相同的冗余发布可缩小竞态窗口 | starting→registering本次发布不是冗余。删除/前移它会改变bootstrap入场条件；停止poll还影响身份/撤权/期限核查。增加跨进程发布屏障需新协议与超时状态，成本高于局部读取器。本轮不采纳此架构改动。 |
+| SLR1：仅登记paused期的固定状态读取器 | 保留原子发布，遇到一个已核实失链句柄时丢弃并读取当前文件，针对当前已证实路径 | 会改变“失链立即退出”语义，须明确批准后才实施；建议作为下一最小本机原型。它不是通用重试，也不保证所有登记失败消失。 |
+
+**建议下一实施方案SLR1（待确认，以下均为设计而非已实现）：**
+
+- **作用域：** 只在原有v3 registration-readonly-v1登记gate内部，严格判断`state.phase === 'paused'`。不能使用涵盖finished的公开paused getter作为条件。所有对外状态仍拒绝，owner/角色PID+boot+start、root dev/ino、原授权和原双时钟截止均固定。prepare前、finished、registered、旧绑定模式、普通registry/manager/MCP/Jobs均维持原严格读取；不新增用户命令、远程开关、READY或admission。
+- **接入点：** 固定launch-status.json专用读取器，以进程内不可序列化关联绑定真实registry和本次操作；同时供nativeLaunchScope的状态读取和validatePausedRead使用。将无快照依赖的owner/角色/根目录/配置/原请求/时钟核验与状态核验分开，避免“读状态→验证状态→再读状态”递归；不得绕过RR1在重开前后的原授权核查。JSON伪造、跨registry读取器或普通scope不能选中例外。
+- **总额度：** 每个有界串行gate操作，ledger与launch-status**合计最多一次重开**，不是每文件/每次inspect各一次。现有RR1独立普通路径保持其原额度；SLR1启用的同一次操作若状态已重开，后续ledger再失链必须拒绝，反之亦然。额度在整个操作退出时销毁；不跨内部view重置，不回放prepare/finish、命令或租约，不加sleep/backoff，不重新计算或延长原截止。需要增加操作内的共享预算，但不能让可伪造参数启用普通读取例外。 另设同一操作内暂停状态读取尝试硬上限16（包括失败打开和重开，不是16次恢复）；按当前调用图，一个普通view有1次scope状态读取及两次ledger观测各2次状态验证，共5次，finish的两个paused view共10次，ledger失链时额外验证也计入16。实施时补计数断言并复核实际调用图，超过上限拒绝；不能为新增递归调用放大此上限。
+- **触发条件：** 只允许已打开的固定文件句柄在属性合格后确认nlink=0。旧句柄必须关闭丢弃，不能接受其JSON；UID/mode/类型/大小/符号链接/硬链接不合格、ENOENT、I/O异常、坏JSON、上下文变化或仅路径身份不符均拒绝，不触发重开。第二次不确定仍拒绝，不删除任何未知对象。
+- **新句柄完整复核：** O_NOFOLLOW、普通文件、当前UID、精确600、单链接、最多65536字节且实际读取限65537；前后fstat及命名路径dev/ino核对，结合读前/读后的原owner、角色进程、授权、根目录、登记请求及原双时钟检查。接受的语义只能是初始完整状态字段不变，phase为starting或registering；不能仅检查三个代号而忽略其他字段。最终使用最近一次核验完成的状态快照，不能在内部验证已看到registering后以早先starting快照覆盖前进状态；完成view后的阶段锁存必须保持单向。实现时需以正常前进/旧快照/回退交错测试核实，不能机械把每次回调读到registering都当成新view而误拒早先快照。
+- **退出与诊断：** stop/dispose、原截止、撤权、身份变化、共享预算耗尽均按原关闭语义；固定分类，不带原路径/内容/token/异常。关闭自身文件句柄不等于终止命令或释放lease；不得从重读结果推断任务已完成。
+
+**处理及验收矩阵（SLR1目标，未批准/未实现）：**
+
+| 情形 | 预期处理 |
+|---|---|
+| 正常starting→registering，读前已发布完成 | 按原规则核验通过，仅保持拒绝对外响应；不产生bootstrap/commit或放行。 |
+| 同一JSON或合法前进在open后替换，旧句柄失链且合计额度未用 | 丢弃旧句柄，至多重开一次；新文件和完整原作用域均核验通过才继续内部核查。 |
+| 已完成view看见registering后又读到starting | 拒绝；不能把真正回退当成合法原子发布。内部旧快照另做时序测试，不靠重试掩盖。 |
+| launchId、任一代身份、其他原状态字段或未知新字段改变 | 拒绝，即使新文件权限正确。 |
+| owner/root/角色身份/配置授权/登记记录/原截止变化、到期或时钟回退 | 拒绝，不重开恢复、不重算时限。 |
+| 状态及ledger各遇一次失链，或任一文件再次失链 | 拒绝，总额1；专门覆盖同一finish的多个内部view。 |
+| 新文件缺失/符号链接/多链接/错误UID或mode/超大/半写JSON/路径替换 | 拒绝，不再读第三次；同账号原地篡改不是本方案新增隔离保证。 |
+| lease失链、半写lease、未知lease、绑定前置拒绝 | 沿用原处理，不给lease重读或接管例外，不能宣称本方案能修好这些路径。 |
+| finished/registered、prepare之前、普通Registry.read或伪造关联 | 严格原路径，拒绝选择SLR1。 |
+
+**本轮可执行核查：** 登记测试新增A26 baseline三项：正常前进完成后仍paused且两角色/info拒绝；正常前进恰在open后发布仍被现有代码拒绝为PRIVATE_LAUNCH_STATE_LINKS；已完成前进view之后仅父进程注入旧phase观察仍拒绝为REGISTRATION_CHECK。复用真实私有文件系统/Node入口与Unix RPC，故障钩子只在父进程；不是已部署SLR1、真实systemd或公网验证。实际结果与复验方式如下。
+
+| 本轮验证 | 实际结果 |
+|---|---|
+| 三项A26现行基线 | **3/3，exit0，13.334秒**；生产源码未变，证明的是当前接受/拒绝边界，不是SLR1通过。 |
+| 相关回归 | **24/24，exit0，76.684秒**；无失败/取消/跳过，含三项新基线、三项A25复现、六项RR1集成、四项原控制子进程故障、两个层级bootstrap、阶段交错及五项诊断兼容。systemd/proc/cgroup为注入替身。源码/权限前后一致。 |
+| 静态检查 | npm run check、登记测试node --check、最终git diff --check均exit0。只新增测试和方案，不需重复全量；历史77/79失败不被改写。 |
+| 设备与收尾 | 测前低负载、内存充裕，nice10串行；收尾普通MCP/daemon inactive/MainPID0，三lab unit未安装、v2列表空、相关端口/临时fixture/入口进程无残留，Linger=no，SoC33.307°C，MemAvailable约6.71GiB。未触及硬件、真实服务、公网、业务/QA。 |
+
+复验基线（Node24）：`nice -n 10 node --test --test-concurrency=1 --test-name-pattern='A26 baseline:' test/worker-control-registration.test.cjs`。相关回归：`nice -n 10 node --test --test-concurrency=1 --test-name-pattern='A26 baseline:|A25 reproduction:|RR1 integration:|DIAG1:|DIAG2:|overlapping background checks|genuine bootstrap completes|control diagnostics:' test/worker-control-registration.test.cjs test/worker-control-diagnostics.test.cjs`。
+
+私有证据：`~/.local/state/localbridge-linux/development-checks/registration-consistency-design-a38ca0e1-f541-43ba-a4a2-05cf88d80d9f/`，700/600，含baseline/related日志与命令/时长/退出码、源码和权限前后快照、静态与收尾。主要修改：`test/worker-control-registration.test.cjs`新增三项并为既有检查助手增加可选预期phase，默认starting保持；`PROJECT_PLAN.md`及`docs/DUAL_AGENT_REVIEW_2026-10-15.md`记录方案和边界。保留既有工作树，未Git提交。
+
+**历史下一P0（现已获批准并进入C3-A27实施）：C3-A27/SLR1。** 本节具体方案获得确认后，仅实现与本机回归，先覆盖共享预算及所有状态读取点，再接入原控制入口的隔离测试；不启停真实unit、daemon、公网或业务/QA，不改账号/linger。若方案未确认，保持当前拒绝，不因“下一项/继续”自行实施新的恢复例外。E1事件通道仍待明确授权，正式跨MCP重启保活、READY/admission和普通后端接入均未交付。
+
+### C3-A25：登记暂停最小故障复现（2026-10-28，仅本机）
+
+**范围与实际修改：** 仅修改 `test/worker-control-registration.test.cjs`，新增3项可重复测试，并强化已有单次finish请求的错误分类断言。复用真实私有文件系统、临时worker/controller/guard子进程及Unix RPC夹具；新故障钩子只在测试父进程替换fs.open，不进入控制子进程、不进入生产源码。没有改变生产读取/恢复/期限/租约行为。
+
+| 场景与证据层 | 已验证行为 | 结论限制 |
+|---|---|---|
+| 进程内暂停gate：open后以完全相同JSON原子替换launch-status | 旧句柄nlink=0，打开仅1次，WORKER_V2_PRIVATE_STATE_INVALID及PRIVATE_LAUNCH_STATE_LINKS；新路径内容逐字节一致 | 说明当前严格读取能拒绝此竞态；不证明历史控制进程恰好遇到它，也未给予状态文件RR1例外。 |
+| 进程内finish：同一次请求的第1、4次ledger打开时分别替换 | WORKER_PAUSED_LEDGER_REOPEN_LIMIT及LEDGER_REOPEN_LIMIT；仅4次打开，无第5次，没有跨内部view重置预算 | 多次观测共享一次重开额度，第二次不确定即拒绝属于现行边界。没有扩大重试。 |
+| 进程内暂停gate：已打开的半写lease被unlink或以相同半写内容替换 | 两项均观察旧句柄nlink=0，只开1次；WORKER_NATIVE_SCOPE_CHANGED及ENTRY_SCOPE，无privateState元数据 | pausedLease是独立读取路径，不经过Registry.read，不能将其误报为PRIVATE_LEASE_LINKS；旧句柄失链也不能当成ENOENT。 |
+| 原控制子进程：未知mutation lease、登记标识变化、登记超时、配置mode变化 | 继续验证原入口各自报告REGISTRATION_LEASE、REGISTRATION_SCOPE、CLOCK_BUDGET、PRIVATE_CONFIG_ATTRIBUTES并关闭，保留原拒绝与无commit边界 | 属于本机真实Node入口/注入systemd环境测试；与前三类父进程故障注入分开，不冒充真实systemd或历史自然失败。 |
+
+新用例同时核对原登记记录（含原截止）不变、phase仍starting、gate仍paused、bootstrap-issued/complete与共享commit未产生、原worker身份仍可查询。lease删除后确实不存在，替换后仍保留半写原内容；测试没有自行接管/清除未知租约。分类记录经生产脱敏reporter/严格parser验证，但前三类不是子进程实际stderr记录。主动拒绝本身不构成功能退化；本轮自然失败已取得guard/paused/PRIVATE_LAUNCH_STATE_LINKS对应证据；不能据此追溯所有历史失败。
+
+**原因说明：** Linux原子rename更换的是“路径指向哪个文件”，已经open的句柄仍指向旧inode。旧文件没有目录链接时nlink=0；新文件内容相同不等于旧句柄仍具有可信归属。因此本轮固定复现并验证拒绝，不自动把权限安全检查改为重试。lease失链、启动状态失链和ledger再次失链的恢复条件不同，不能统一套用一次重读。
+
+**实际回归与新发现：**
+
+- 初批定向 **8/8**，exit0，29.461秒；含3项新增、1项强化及4项真实控制子进程诊断。
+- 四文件相关 **77/79**，exit1，180.326秒，无取消/跳过，源码/权限前后一致。失败一：`authorization replacement after verified registration`在真正执行权限替换之前，前置register已unverified；安全日志明确guard在poll/paused因PRIVATE_LAUNCH_STATE_LINKS退出，bootstrap-prepare失败。该测试执行早于本轮新增fs.open注入和原RR1注入，故这是原流程自然出现的本轮证据，不是受控注入结果。说明启动状态单链接检查确实能成为当前登记失败路径；尚不能仅凭它确认全部历史失败或唯一写方。
+- 失败二：`a tagged preparation lease still cannot stop any original role`在fixture的绑定前置即unverified，尚未执行目标lease动作。原断言未附分类，无法从这次记录补回原因。已为fixture绑定断言补充固定绑定状态与经过白名单解析的控制诊断，不输出原异常或凭据，不增加等待/重试。
+- 最后断言改进后的定向 **15/15**，exit0，37.842秒；包含3项新复现、共享预算、4项子进程故障、2项失败用例及5项诊断兼容。源码/权限前后一致，无取消/跳过。两项失败场景此轮通过，**不覆盖77/79的整组失败，也不认定已修复**。
+- npm run check、最终登记测试语法及git diff --check通过。生产源码本轮未变，没有重复全量或进行公网/真实systemd验收。
+- 只读收尾：普通MCP/私有daemon均inactive/MainPID0，三lab unit未安装、v2 unit列表空、6793/18793/18794无监听、相关临时fixture目录与入口子进程无残留，Linger=no；SoC33.307°C、可用内存约6.74GiB。串行nice10，没有启停真实服务、硬件或公网动作。
+
+复验命令（Node24）：`nice -n 10 node --test --test-concurrency=1 test/worker-control-registration.test.cjs test/worker-registration-ledger.test.cjs test/worker-private-state-diagnostics.test.cjs test/worker-control-diagnostics.test.cjs`。最后定向：`nice -n 10 node --test --test-concurrency=1 --test-name-pattern='A25 reproduction:|one finish request|DIAG1:|DIAG2:|control diagnostics:|registration: authorization replacement|tagged preparation lease' test/worker-control-registration.test.cjs test/worker-control-diagnostics.test.cjs`。
+
+私有证据：`~/.local/state/localbridge-linux/development-checks/registration-reproduction-bf95ab1b-26dc-42ce-8433-9a42abd9f601/`，目录700/文件600，targeted为8项、related为77/79及实际自然拒绝分类、final为最后15项；含原始日志、命令/时间/退出码、源码/权限前后摘要、静态与收尾记录。测试文件644，既有工作树保留，未Git提交。主要修改登记测试、PROJECT_PLAN、双Agent迭代记录和新手指南。
+
+**历史下一P0（C3-A26现已形成方案及基线）：启动状态一致性与失败恢复方案评审准备。** 本轮自然guard拒绝使启动状态一致性优先于继续扩大E1运行时。在上述证据基础上先写清“纯相同JSON原子发布”“原登记授权内starting→registering发布”与“launch/代身份/权限/原截止改变”的处理矩阵，以及每次操作允许观测的次数；对比保持拒绝、减少发布窗口和新增有界重读三种方案的兼容性与风险，再选最小方案。没有新的恢复授权前保持现有拒绝，不直接实现launch-status/lease重开，不延长截止或重跑登记。本轮一次自然启动状态失链已有分类证据，其他历史失败与绑定前置失败仍待证据，不以反复跑到通过代替定位。E1事件通道仍待明确批准，随后才是READY/admission、受限真实unit验收及普通Jobs后端接入。
+
+### C3-A24/DIAG2：私有状态读取固定校验点（2026-10-28，仅本机）
+
+**实际修改：** `src/worker-instances.cjs` 在原Registry.read失败路径附固定privateState.kind/check。逻辑类别仅LEDGER、LAUNCH_STATE、OWNER、LEASE、CONFIG、BOOTSTRAP、OTHER；校验点仅OPEN、STAT、TYPE、ATTRIBUTES、LINKS、SIZE、READ、JSON，不记录真实文件名、路径、内容、原异常或环境。保留原WORKER_V2_PRIVATE_STATE_INVALID错误码与message，保留ENOENT返回null、正常JSON返回值、O_NOFOLLOW/UID/600/单链接/长度限制及finally关闭句柄，不增加任何重试。
+
+`src/worker-control-diagnostics.cjs` 将已知元数据映射为固定PRIVATE_<类别>_<校验点>，保留v1字段结构与旧PRIVATE_STATE回退。元数据未知或异常时不猜测原因；先单次采样code/kind/check再做白名单校验，避免可变化getter在校验后带入任意字符串。Directory check、finally close以及read之外的ledger schema/context错误没有被改写；缺少细分类不表示无错，JSON仅指语法解析点，不表示语义或业务校验。
+
+**可执行验证：** 新 `test/worker-private-state-diagnostics.test.cjs` 使用真实临时registry与文件系统，受控地在open后原子替换相同JSON；LEDGER与LAUNCH_STATE均仍拒绝，且明确为LINKS，只打开一次。覆盖坏mode/硬链接/目录/超大/坏JSON/符号链接、未知私密文件名、实际读取I/O异常、正常与缺失结果及旧版/异常元数据回退。原控制入口fixture增加配置属性故障，验证两个实际控制子进程只报告PRIVATE_CONFIG_ATTRIBUTES并关闭，不生成lease/commit。
+
+**交付边界：** 这是拒绝定位功能，不是新增文件恢复机制。没有扩大RR1重开上限或范围，没有更改暂停/原截止/lease/READY/admission，没有启停真实unit/daemon、公网或业务/QA/账号/linger；普通Jobs/MCP工具路由不变。只能确认受控失败对应的检查点，尚不能反向认定历史偶发拒绝的唯一根因。
+
+**最终验证记录（C3-A24/DIAG2）：**
+
+| 验证 | 实际结果与范围 |
+|---|---|
+| 初批固定分类 | 17/17，exit0，约1.106秒，含5项DIAG1兼容用例及12项DIAG2文件系统/异常分类。 |
+| 七文件相关回归 | **123/123，exit0，278.814秒**；失败/取消/跳过0，源码与权限前后一致，含新控制入口配置故障、普通registry/manager、本机MCP交接并复用原job、RR1/登记/启动组合。本轮历史偶发准备拒绝未复现，不能据此判定根治。 |
+| 开发中隐私缺陷复现 | 复核发现重复读取getter可能在白名单验证后拼入不同值；未部署初版的受控红测0/1。改为code/kind/check各采样一次、code限string后再校验。测试只使用虚构标记，无实际令牌。 |
+| 加固后的定向回归 | **19/19，exit0，4.246秒**；含13项DIAG2单位测试、1项真实控制子进程集成、5项DIAG1兼容。源码与权限前后一致。最后仅变更诊断序列化/新增getter回归，没有改读取/权限/停止分支；不将之前123项或历史全量冒充最后代码全量通过。 |
+| 静态与只读检查 | 最终npm run check、新测试/登记测试语法、最终git diff --check通过；worker-plan只读、serviceActionsPerformed=false，READY/runtimeMutation/deploymentReady未放行。 |
+| 收尾 | 原MCP/daemon inactive/MainPID0、三lab unit未安装、v2列表空；6793/18793/18794无监听，DIAG2及相关fixture/入口进程无残留；Linger=no，SoC33.307°C。 |
+
+复现相关回归（Node24）：`nice -n 10 node --test --test-concurrency=1 test/worker-private-state-diagnostics.test.cjs test/worker-control-diagnostics.test.cjs test/worker-instances.test.cjs test/worker-control-registration.test.cjs test/worker-registration-ledger.test.cjs test/worker-event-readiness.test.cjs test/worker-native-startup.test.cjs`。最终加固复测：`nice -n 10 node --test --test-concurrency=1 --test-name-pattern='DIAG2:|control diagnostics:' test/worker-private-state-diagnostics.test.cjs test/worker-control-diagnostics.test.cjs test/worker-control-registration.test.cjs`。未重复全量：最后只涉及序列化输入快照，按影响面复测；历史716/716仍是旧基线。测试是本机子进程/真实私有文件系统/Unix RPC，systemd/proc/cgroup为注入替身，没有真实unit或公网验收。负载工具预检1.18/0.94/0.41、MemAvailable约6.75GiB，nice10串行，无硬件/并发压测。
+
+证据：`~/.local/state/localbridge-linux/development-checks/private-state-diagnostics-da020be7-3124-4228-b0c8-f22005b6192a/`，related为123项（隐私getter加固前），privacy为最后19项，另含初批、getter红测、原始日志/命令/时间/退出码、各轮源码/权限快照、静态/只读worker-plan及收尾。新测试644、证据700/600；既有工作树保留，未Git提交。主要修改 `src/worker-instances.cjs`、`src/worker-control-diagnostics.cjs`、新 `test/worker-private-state-diagnostics.test.cjs`、登记集成测试及相关文档。
+
+**历史下一P0（现已完成C3-A25受控复现）：登记暂停最小故障复现。** 使用新固定分类，基于原私有fixture对启动状态相同JSON原子替换、RR1单请求多次观测和在途lease变化构造有界、可重复的失败场景；分别记录进程内gate/真实控制子进程证据，不把注入模拟描述成历史自然失败或真实systemd验收。只收敛具体拒绝路径，不改生产读取/暂停/租约/原截止、不扩大重试，不启停真实服务或公网。先完成定位，再决定是否需要新的恢复方案；若涉及新的安全/生命周期例外仍须具体评审。E1事件投递仍待明确确认，排在登记可靠性之后。
+
+### C3-A23/DIAG1：原控制进程固定拒绝分类（2026-10-28，仅本机）
+
+**已实现：** 新增 `src/worker-control-diagnostics.cjs`。原controller/guard因策略核查失败而收尾时，向原stderr尽力输出最多一条 `LB_CONTROL_REFUSAL` 固定JSON：version、role、stage、phase、reason。仅固定白名单分类，不输出原始message/stack/code、路径、PID、token、环境或任意异常属性；未知/带异常getter的输入归OTHER。输出抛错不传播，不等待日志确认、不重试输出，不创建生产持久日志文件/服务。
+
+`src/worker-native-control.cjs` 接入请求拒绝、后台poll、已进入入口后的startup失败及登记timer；poll保留原已捕获异常用于分类，但原拒绝/停止分支不变。`worker-registration-gate.cjs` 仅新增只读诊断phase、固定error.code分类及超时日志回调；`worker-registration-ledger.cjs` 在原已拒绝的再次失链/代记录变化等点赋固定类别。没有新增恢复、权限、lease操作、READY/admission、截止延期或服务动作。
+
+**夹具采证：** `test/fixtures/worker-control-diagnostics.cjs` 最多接收4KiB输入、只保留一条≤512字节且字段/枚举完全匹配的记录；超限和任意其他stderr不保留。control/pair/startup夹具接入，control的诊断验收等待stdio close，减少exit事件先于日志读完的误判；原结束/信号语义保持。登记断言及acquire失败只附已观察到的固定记录，不复制原异常文本；这是测试证据，不是新的公网接口或生产日志平台。
+
+**证据限制：** 缺少记录不证明无错误。SIGKILL/断电、主动信号退出、固定入口入场前失败、输出故障或超出采集上限不保证可取得分类；OTHER只表示没有安全的已知类别。分类记录也不能替代完整PID/boot/代身份或实际组空核实。没有通过异常文本猜测具体根因。
+
+**新增验证：** 5项格式/脱敏/单次输出/异常getter/输出抛错/分块与超限采集测试，以及3项真实固定控制入口子进程的租约、登记状态、超时拒绝，初批8/8通过。RR1连续替换用例同时验证实际错误类别为LEDGER_REOPEN_LIMIT。真实子进程/Unix RPC为本机；systemd/proc/cgroup仍是替身。没有真实unit/daemon、公网、业务/QA/账号/linger变化。
+
+**最终验证记录（C3-A23/DIAG1）：**
+
+| 验证 | 实际结果 |
+|---|---|
+| 新增诊断 | **8/8，exit0，约11.664秒**；含真实控制入口的租约/登记范围/超时分类，及固定格式/脱敏/异常输出/有界采集。 |
+| 八文件相关回归 | **149/150，exit1，362.319秒**；fail1、cancelled/skipped0，回归期间源码与权限一致。旧event review的root change用例在fixture初始化startup时得到unverified，尚未执行root替换。没有将其记成通过或归因于root功能。 |
+| 采证缺口修复 | 原event-readiness断言没打印startup结果及已采集的子进程记录，因此本次无法回溯该失败的具体分类。只补充该断言的安全输出及失败后100ms采集等待；不改生产代码/门禁/启动结果，仍失败即断言失败。 |
+| 单独复测 | 补齐断言后同场景 **1/1，exit0，约6.963秒**；不能覆盖149/150失败或证明根因已消失。最终生产源码与相关回归一致，仅上述测试断言随后改变，另存快照差异。 |
+| 静态与只读检查 | npm run check、新诊断测试/采集fixture及最终event测试语法、最终git diff --check通过；worker-plan仅只读、serviceActionsPerformed=false。 |
+| 收尾 | 原MCP/daemon inactive/MainPID0、三lab unit未安装、v2列表空；6793/18793/18794无监听、相关fixture/入口进程无残留，Linger=no，SoC34.230°C。 |
+
+命令（Node24）：`nice -n 10 node --test --test-concurrency=1 test/worker-control-diagnostics.test.cjs test/worker-control-registration.test.cjs test/worker-registration-ledger.test.cjs test/worker-native-startup.test.cjs test/worker-event-readiness.test.cjs test/worker-control-binding.test.cjs test/worker-control-pair.test.cjs test/worker-control-observation.test.cjs`。未重跑全量；旧716/716仍仅历史基线。使用所属固定子进程/Unix RPC，systemd/proc/cgroup为注入替身，没有真实unit/公网验收。负载工具预检0.51/0.35/0.73、MemAvailable约6.67GiB；nice10串行，无编译/硬件/并发压测。
+
+证据：`~/.local/state/localbridge-linux/development-checks/control-diagnostics-465465d5-d94e-440c-b09e-4780272dc3a8/`，含增量、相关失败原始日志/命令/时间/退出码、源码与权限快照、采证断言修复后的单项复测、静态/只读worker-plan/收尾。新源码/测试/collector644、私有证据700/600；既有工作树保留，未Git提交。不从缺失记录或单次复测推断正常。
+
+**历史下一P0（本轮已实现，见C3-A24）：C3-A24/DIAG2，仅本机细化私有状态拒绝检查点。** 当前PRIVATE_STATE仍无法区分权限、链接数及JSON等原因；下一步仅在原失败路径附固定的逻辑状态类别/校验点，保留原错误码/拒绝语义，报告仍只使用白名单分类，不泄露路径、文件内容、token、原异常或环境。用可控的相同JSON原子替换、坏属性/JSON及正常读取验证类别；不重试新文件、不增加重开次数、不改变暂停/租约/期限、不启停真实unit或公网。若证据要求新的安全/生命周期恢复规则，另行讨论。E1事件投递仍待明确确认，排在登记可靠性之后。
+
+### C3-A21：登记并发核查修复与失败定位（2026-10-28，仅本机）
+
+**优先级与范围：** C3-A20首次85/86中的登记失败缺少具体步骤，优先复核这个可靠性问题。此前E1事件投递方案尚未得到明确答复，本轮不将通用“下一任务”视为新增协议授权，不实施v4/事件投递/READY/admission，也不触碰外部验收工程。
+
+**确认的竞态：** `src/worker-registration-gate.cjs` 的定时check和prepare/finish请求原可同时读状态。可控时序用例把旧check停在scope读取中间，再让新check先看到registering；旧check随后返回starting，被state.sawRegistering当成阶段回退。旧代码稳定返回一次UNVERIFIED，新代码两次检查均通过。这证明存在并发误拒绝，但上轮失败没有完整步骤证据，不能据此断言已确定上轮唯一根因。
+
+**实际修复：** 同一gate的check与handle共用串行队列，保留并行handle立即拒绝；最多8个在途/排队操作，超限拒绝；dispose后拒绝新/尚未开始的操作。排队仍消耗原15秒屏障/原role授予/原T的墙钟与单调时钟预算，不延长、不跳过身份/授权/lease/commit检查，不重跑动作、不接管未知租约。锁仅是本进程异步串行，不是新增跨进程权限或同UID隔离机制。
+
+**诊断补充：** `src/worker-control-registration.cjs` 在失败结果及原私有结果记录增加diagnostic.step、role、reason、elapsedMs。固定步骤/角色枚举；reason区分本地STEP_TIMEOUT、CLOCK_REGRESSION、DEADLINE_EXCEEDED、ABORTED，其他校验或下层异常统称VERIFICATION_OR_OPERATION_REJECTED，不展示任意message/stack/code、路径或token，不从错误猜测已完成。原failureStage/status/prepared/finished及一次性调用规则保持；未知ACK仍unknown，所有READY/admission/deploymentReady仍false。
+
+**新增回归：** 可控旧/新快照交错（含队列上限、dispose拒绝及普通manager仍拒绝）；超时与含私密文本异常两个诊断用例，验证不泄露、不重放、不发布成功commit。总计新增3项；竞态用例先红0/1再绿1/1，三个增量最终3/3通过。没有靠增加超时或取消核查使测试通过。
+
+**本轮实际验证（C3-A21）：**
+
+| 项目 | 结果 |
+|---|---|
+| 可控竞态 | 旧代码0/1、修复后1/1；完整红/绿日志保留，不只是摘要。 |
+| 三项增量 | **3/3，exit0，约12.382秒**；含排队上限/dispose、超时诊断及私密异常不泄露。 |
+| 七文件相关回归 | **101/103，exit1，215.227秒**，取消/跳过0；新增用例均通过，两个已有场景在bootstrap取租约/prepare阶段失败。未将此轮写成全绿。源码与权限前后一致。 |
+| 两项失败单独复测 | foreign-execution lock与controller shorter original grant **2/2，exit0，约8.750秒**；不覆盖或撤销整组失败记录，不认定偶发问题已根治。 |
+| 原子替换候选原因实验 | 在独立临时registry中，打开旧ledger后原子替换为相同JSON，旧inode nlink=0，实际inspect返回WORKER_V2_PRIVATE_STATE_INVALID；重新打开后JSON不变且有效。只是候选拒绝路径复现，尚无证据证明它就是两项历史失败原因；没有更改校验规则。 |
+| 静态/只读核查 | npm run check、新增测试文件语法、最终git diff --check通过；worker-plan仅只读，serviceActionsPerformed=false，生产/READY/admission未放行。 |
+| 收尾 | 原MCP与daemon inactive/MainPID0；三lab unit未安装，v2列表空，6793/18793/18794无监听；相关fixture/进程及原子读探针目录清理；Linger=no，SoC33.307°C。 |
+
+相关回归命令（Node24）：`nice -n 10 node --test --test-concurrency=1 test/worker-control-registration.test.cjs test/worker-native-startup.test.cjs test/worker-event-readiness.test.cjs test/worker-registration-boundary.test.cjs test/worker-control-pair.test.cjs test/worker-staged.test.cjs test/worker-deployment.test.cjs`。未重复13分钟全量，716/716仍只是RG1历史基线。测试只启动所属固定入口子进程，systemd/proc/cgroup均为注入替身，没有真实unit或公网验收。负载预检0.44/0.68/0.43、MemAvailable约6.69GiB、温度31.461°C，nice10串行，无硬件/并发压测。
+
+私有证据：`~/.local/state/localbridge-linux/development-checks/registration-concurrency-e2a66dcb-08df-4ed9-8adb-af74d0d86a49/`，包括红/绿、增量、七文件失败原始日志与命令/时间/退出码、两项复测、原子替换探针/结果、源码与权限快照、静态/worker-plan/收尾；目录700/文件600。既有工作树保持，未自动Git提交。主要修改：`src/worker-registration-gate.cjs`、`src/worker-control-registration.cjs`、`test/worker-control-registration.test.cjs`。
+
+**下一步优先级：** （历史下一步，RR1已于2026-10-28获明确授权并实现，见下方）P0先评审C3-A22/RR1的“登记暂停期间有界重开ledger”候选方案，解决可靠性验证阻塞；E1事件投递继续排在其后、仍待明确确认，本轮未重问或实施。两项历史拒绝未完全归因，不假称已根治。实际事件执行、READY、MCP admission与生产Jobs接入未交付；常规文件/命令/Git能力继续走原路径，未变为自启服务。
+
+### C3-A22/RR1：登记暂停期间有界重开ledger（2026-10-28，仅本机）
+
+**授权：** owner已明确同意RR1“仅本机实现与回归”。实际实现限v3 gate内部phase=paused，不将finished/registered、info或普通registry读取纳入例外；不创建可序列化权限、用户开关或MCP工具。默认Jobs、旧绑定/登记协议、业务/QA/账号/linger及公网保持。
+
+**实际实现：** 新增 `src/worker-registration-ledger.cjs` 进程内品牌读取器，只读固定ledger.json。旧已打开句柄nlink=0时始终丢弃，不接受其JSON；原owner/own进程PID/boot/start与UID、原root/dev/ino、workspace/授权摘要、原spec/登记请求及原截止复核后才允许一次O_NOFOLLOW重新打开。新句柄仍须普通文件、当前UID、600、nlink=1、大小≤65536、严格JSON/context/代记录，读后与归属复核后再核验句柄及当前路径；连续替换、错误权限或其他异常仍拒绝。没有重试lease、命令、bootstrap凭据或任意路径。
+
+`src/worker-registration-gate.cjs` 仅在paused视图创建读取器；`src/worker-submission.cjs` 将同一个品牌读取器传给scope及其内部owner观测，并将整个串行请求的多轮view共用同一个读取器，避免内部观测重置重开预算。无读取器的入口维持严格读取。`src/worker-instances.cjs` 只将原ledger数据校验提取为同步validateLedger，原read及ledger/inspect调用仍保留原安全规则。所有新增读/复核计入原请求/屏障/role授予/原T，不签新许可、不放宽普通manager、不删除旧lease、不发READY、不admit。
+
+**新增验证：** 独立真实文件系统用例覆盖正常一次替换、普通读取仍拒绝、连续替换不第三次打开、多次观测共享预算、坏权限/符号链接/硬链接/超大/畸形JSON/context或代号变更、旧句柄本身坏权限、暂停撤销/授权撤销/注入原截止及JSON克隆不能选择例外。另5项真实登记fixture中的本进程gate核查覆盖一次/连续替换及owner/root/授权变化，确认无lease/commit和普通manager仍拒绝；实际控制入口子进程保持原逻辑，systemd/proc/cgroup为注入替身。最初20/20通过，随后补一项语法有效但代记录变化的拒绝用例，最终结果另记。
+
+**因果与交付边界：** 本轮证明并处理“打开旧ledger途中原子替换”的指定路径；不能反向认定它是C3-A20/A21所有偶发失败的唯一原因。普通read的nlink=0仍拒绝，别的私有文件不重开。未实现E1事件投递、READY、MCP admission、真实unit/生产后端或公网部署；只是已授权的本机原型。
+
+**最终验证记录（C3-A22/RR1）：**
+
+| 验证 | 实际结果与代码边界 |
+|---|---|
+| 初批RR1 | 20/20，exit0，约19.450秒；随后增加有效代记录变化、跨registry品牌及单请求总预算用例。 |
+| 初版扩大回归 | **212/212，exit0，395.845秒**，12文件、fail/cancelled/skipped均0，源码与权限前后一致；这是收紧单请求总预算之前的快照，不冒充最终源码全量通过。含普通registry/旧绑定/原生提交、真实本机MCP交接并复用原job。 |
+| 单请求预算补强 | 发现一次finish内部多轮view可各取得重开机会；可控用例旧实现0/1，收紧为整个串行请求共享读取器后通过。额外18/18，exit0，约6.933秒。没有为通过测试增加重开次数。 |
+| 最终登记链回归 | **77/79，exit1，195.276秒**；4文件，源码与权限前后一致；RR1新增共23项全部通过。两个已有场景在准备阶段失败：wrong-registration-id lock为ACQUIRE_UNVERIFIED，authorization replacement为bootstrap-prepare/VERIFICATION_OR_OPERATION_REJECTED（约1013ms）。未发布READY/admission，不将失败记作通过。 |
+| 最终两项单独复测 | **2/2，exit0，约9.993秒**；只能说明单独复测通过，不能覆盖整组失败，也不能判定偶发问题根治或单请求预算收紧与失败没有关联。 |
+| 静态与只读检查 | 最终npm run check、新测试文件语法、git diff --check通过；worker-plan仅只读，serviceActionsPerformed=false，READY/runtimeMutation/deploymentReady仍false。 |
+| 收尾与设备 | 原MCP/daemon inactive/MainPID0，三lab unit未安装、v2列表空、6793/18793/18794无监听；RR1及相关fixture无残留，Linger=no，SoC33.307°C。测试nice10串行，无硬件/并发压测或业务目录修改。 |
+
+最终登记链命令（Node24）：`nice -n 10 node --test --test-concurrency=1 test/worker-registration-ledger.test.cjs test/worker-control-registration.test.cjs test/worker-native-startup.test.cjs test/worker-event-readiness.test.cjs`。扩大回归另加 `test/worker-registration-boundary.test.cjs test/worker-control-pair.test.cjs test/worker-instances.test.cjs test/worker-submission.test.cjs test/worker-control-binding.test.cjs test/worker-control-observation.test.cjs test/worker-staged.test.cjs test/worker-deployment.test.cjs`。本轮未跑全量；历史716/716不是本轮结果。均为本机/注入driver测试，没有真实systemd unit或公网验收。
+
+私有证据：`~/.local/state/localbridge-linux/development-checks/registration-reopen-2463f01f-dac8-47a3-9427-64a4e5865fa6/`，expanded为预算收紧前212项，final为最终79项，另含初批、预算红/绿、两项复测、原始命令/时间/退出码、源码/权限快照、静态/worker-plan/设备收尾。初次15项仅工具摘要，不冒充持久原始日志。最终权限检查发现新增两文件为664，已收紧为644并复核；回归期间权限一致，收紧只改mode不改内容，另存final-mode-correction.json，不重跑功能测试。证据700/600；未Git提交，既有工作树保持。起始工具观测load0.20/0.84/0.77、MemAvailable约6.67GiB；运行中及收尾资源记录已保存。
+
+**历史下一P0（已于本轮实现，见C3-A23）：C3-A23/DIAG1，仅本机拒绝原因定位。** RR1指定恢复路径与拒绝边界已验证，但登记链仍有偶发拒绝。下一步先在原生控制入口退出时输出固定、安全的role/阶段/拒绝分类，由现有私有fixture日志有界捕获；不输出原始message/stack/code、路径、token或环境，不新增持久生产日志服务。再用原始失败场景及可控的第二次ledger替换、其他私有状态替换/时钟/租约变化定位具体拒绝来源。保持现有重开上限/暂停门禁/期限，不扩展到其他文件、不抢锁或重放；无真实服务或公网动作。若证据要求改变新的生命周期/安全规则，再具体讨论。E1事件投递仍待明确答复，排在登记可靠性之后，不自动实施。
+
+### C3-A20：登记后只读核查与事件通道设计（2026-10-27，仅本机）
+
+**已完成：** 新增 `src/worker-event-readiness.cjs`，显式注入registry/原生driver，核对原owner、三角色完整身份、RG1登记回执、授权/root/原截止、私有socket及真实info。仅返回本次登记快照是否verified，事件执行、READY、admission和deploymentReady始终false；不提供CLI、默认执行器或普通MCP后端开关。总核查最多5秒，单步最多1秒，不给原截止续期。核查器不写登记/租约/事件；worker的既有info审计仍正常追加，不能声称整个系统没有写入。
+
+**确认并修复：** `src/worker-staged.cjs` 的owner bridge原来只比较创建时钟，前进100ms再回退1ms仍会接受请求。现逐次比较最近一次墙钟/单调时钟，任一回退即永久拒绝该bridge后续动作；即使时钟恢复也不自动重试、清理或释放原租约。两项回归先复现失败再验证修复，没有扩大权限。
+
+**针对性覆盖：** 新核查器12项覆盖两种cgroup视图、未登记/伪driver、owner/回执/租约/stop/待处理事件/root/授权变更、原生Invocation更换及并发busy。检测到待处理事件只拒绝，不消费、清除或代替guard执行。首轮11/12中授权变更用例与原worker独立撤权收尾竞争；已让用例先等待原worker退出，再比较核查前后状态，不排除或隐藏停止回执，也未放宽产品校验。另有墙钟/单调时钟回退2项固定回归。
+
+**验证：** 本轮最终结果见下方验证记录；旧716/716仅为RG1历史全量基线，不计为本轮。当前新增模块没有接入默认MCP/Jobs，相关依赖链回归为本轮验证范围；未启动真实unit/daemon、公网、硬件或修改业务/QA/账号/linger。
+
+**最终验证记录（C3-A20）：**
+
+| 验证 | 实际结果 |
+|---|---|
+| 时钟问题复现/修复 | 初始2项均因未拒绝回退而失败；修复后2/2通过。早期仅有已审阅工具摘要，不冒充完整日志。 |
+| 新核查器 | 12项最终全部通过；早期授权用例11/12竞争及单项复测已记录。 |
+| 首轮五文件相关回归 | 85/86，exit1，213.788秒；一项已有 `bound-identity replacement` 在身份替换前的登记准备返回unverified。原始日志保留。 |
+| 登记失败后续核查 | 增加准备结果的断言诊断；同场景单独1/1通过（约5.568秒），最终整组也通过。首次原因尚未定位，不能认定已修复或确定是环境/时序问题。下一轮优先保留并追踪这项偶发拒绝。 |
+| 最终五文件相关回归 | **86/86，exit0，210.206秒**；fail/cancelled/skipped均0，源码摘要与权限前后一致。 |
+| 静态与只读核查 | `npm run check`、新测试及staged测试语法、最终`git diff --check`通过；worker-plan inspectionComplete=true、serviceActionsPerformed=false，registeredEventReadinessReviewImplemented=true；nativeOwnerEventChannelImplemented/READY/runtimeMutation/deploymentReady均false。 |
+| 收尾 | 原MCP/daemon均inactive/MainPID0，三lab unit未安装、v2列表空；6793/18793/18794无监听、相关fixture无残留、Linger=no，SoC33.307°C。 |
+
+复现命令（Node24）：`nice -n 10 node --test --test-concurrency=1 test/worker-event-readiness.test.cjs test/worker-staged.test.cjs test/worker-native-startup.test.cjs test/worker-control-registration.test.cjs test/worker-deployment.test.cjs`。本轮仅运行相关回归，不将历史716/716写成本轮全量通过。测试启动自己的固定入口进程，systemd/proc/cgroup为注入替身，不是真实unit或公网验收。预检负载0.84/1.33/1.26、MemAvailable约6.72GiB、SoC36.076°C；nice10串行，无高负载或硬件测试。
+
+证据目录：`~/.local/state/localbridge-linux/development-checks/event-readiness-ba6cdba2-a423-4c95-a18f-8afc189ad766/`，含两轮原始相关日志/命令/退出码/时间、最终源码与权限快照、单项复测、静态/只读worker-plan/收尾。新增源码/测试644，私有证据700/600。既有工作树改动保留，未创建Git提交。
+
+**下一项评审：** C3-A20/E1拟只实现原owner与原guard的私有事件“投递/确认收到”通道，不执行事件。具体请求、身份、重复/断连/截止/失败矩阵见 `docs/DUAL_AGENT_REVIEW_2026-10-15.md` 同名节。需要显式新策略和生命周期协调，因此按owner此前要求先讨论；未批准前不实现。后续E2才讨论事件执行、READY/清理租约与admission顺序，不能把registering冒充admitted或放宽普通manager。
+
+### C3-A19：显式原生启动组合（2026-10-27，仅本机）
+
+**实际交付：** 新增 `src/worker-native-startup.cjs`，从空登记表/既有独立prototype配置开始，按原owner与原截止分配三代→固定worker提交→等待私有启动证据→原生发现/RPC/bind→分别提交controller、guard→组合发现/绑定→RG1真实登记。返回“本次已登记快照”，READY、admission、cleanupVerified及deploymentReady均false。仅显式代码注入且必须提供command与真正品牌driver，没有默认执行器、CLI/环境变量或普通MCP后端开关；A7旧启动器保持。
+
+**解决的组合问题：** 原A7逐角色start/bind/ready无法直接容纳两个控制进程先启动后共同绑定。另一个隐患是控制入口已固定原starting快照，若后续启动时继续修改launch-status的attempted列表，会令前一个入口退出。本轮启动状态只发布一次，attempt分别写独占600文件；登记阶段仅由既有RG1执行授权的registering过渡。不暗启其他角色，也不将queued ACK转换成accepted/ready。
+
+**预算与失败：** 原T保持，组合过程最多45秒且受原T约束；每次提交/启动证据/worker验证/组合绑定均有独立短上限。若45秒相对预算不足以容纳现有RG1窗口则不进入登记，不给窗口续期。每一步检查owner/root/授权/状态和双时钟；等待socket完成chmod时不给查询，要求同一UID、同一inode及最终600权限。缺启动证据、错原生身份、未知ACK、旧登记/旧lease、根替换或竞争owner均停止后续提交；保留attempt/queueAcknowledged/bound事实和不确定性，不自动重发、不抢旧租约、不按名字stop/retire、不宣称回退成功。源代码不能替代真实systemd硬期限验收。
+
+**新增验证：** `test/worker-native-startup.test.cjs` 13项与新fixture，使用真实固定Node入口子进程、私有Unix RPC、真实bootstrap登记回执；systemd/proc-cgroup均为注入替身。覆盖两种控制组视图、无默认执行器/伪造driver、旧ledger/lease、过期及过短窗口、仅排队无进程、已就绪后丢回复、guard提交失败、错worker PID/guard阶段、root替换、竞争owner及禁止重放。最初扩展12/13：故障注入早于entry接受，worker按规则拒绝启动；已把该用例调整为进程确实ready后再丢响应，产品校验未放宽，随后13/13通过。早期仅保留已审阅工具摘要；最终完整相关日志另存。
+
+**最终相关验证与证据：**
+
+| 实际验证 | 结果与范围 |
+|---|---|
+| 新增编排独立复测 | **13/13，exit0，12.782秒**；早期工具摘要，不冒充最终日志 |
+| 六文件最终相关回归 | **97/97，exit0，126.036秒**；失败/取消/跳过均0，含13项新用例、RG1、组合绑定、worker readiness、旧launcher及部署检查；旧launcher含实际本机MCP沙箱/接续集成 |
+| 源码与权限 | 相关回归前后摘要一致；新增模块/测试/fixture644、私有证据700/600 |
+| 静态与差异 | `npm run check`、新测试/fixture `node --check`、最终 `git diff --check`均exit0 |
+| 只读worker-plan | exit0；inspectionComplete=true、serviceActionsPerformed=false，新增nativeStartupCompositionPrototypeImplemented=true，但完整nativeStart/READY/runtimeMutation/deploymentReady仍false |
+| 收尾 | MCP/daemon inactive、MainPID0，三lab unit未安装，v2列表/相关fixture为空；6793/18793/18794无监听，Linger=no，SoC33.307°C |
+
+本轮没有重复全量：新增编排是独立代码注入路径，原A7、RG1、普通MCP/Jobs和工具实现未修改，相关依赖链已覆盖；716/716仍是上一轮全量基线，不能写成本轮729/729通过。没有真实unit或公网验收；只启动本次固定入口子进程，manager/proc-cgroup为替身。预检MemAvailable约6.73GiB、负载0.29/0.89/0.99；nice10串行，收尾可用内存约6.25GiB，未进行并发压测或硬件操作。
+
+复现：`nice -n 10 node --test --test-concurrency=1 test/worker-native-startup.test.cjs test/worker-control-registration.test.cjs test/worker-control-pair.test.cjs test/worker-readiness.test.cjs test/worker-launch.test.cjs test/worker-deployment.test.cjs`。证据：`~/.local/state/localbridge-linux/development-checks/native-startup-8f22a3c0-fafa-4ed6-81c7-6a0901508e07/`，含最终相关原始日志/命令/时间/退出码、源码与权限快照、静态/语法、只读worker-plan及收尾；早期12/13故障注入问题仅保留工具摘要。未创建Git提交，既有工作树改动保留。
+
+
+**下一项：** 先具体设计“登记后原owner/guard受限事件通道、事件与READY/许可的先后顺序、原owner退出及不确定租约处理”，形成协议和失败矩阵，再按边界本机开发。不能简单把starting/registering改成通用动作阶段或通过伪造admitted放开manager；需要新增操作/阶段例外时先评审。实际READY通知、MCP admission、生产Jobs路由和原生控制组维护尚未交付；真实unit/公网/自启仍另列具体执行单，不自动部署。
+
+### C3-A18/RG1：一次性登记屏障实现（2026-10-27，仅本机）
+
+**授权与实际范围：** owner已明确同意RG1“仅本机实现与回归”。新增显式 `registration-readonly-v1` 策略：固定请求记录version=3，同时沿用BR1绑定策略；默认v1/v2、普通MCP/Jobs、A7旧启动器不变。不提供CLI/环境变量/远程工具选择新模式。原生systemd/proc/cgroup继续注入替身；测试只启动自己的本机进程/私有Unix socket，没有启停真实unit/daemon、开放公网、改业务/QA/账号/linger或外部工程。
+
+**根因与改法：** A17完成bind后原控制入口仍只认starting，因此进入registering时退出。新入口必须先由两个固定角色分别确认一次性登记暂停，原owner才能切到registering。期间info一律拒绝；真实进程内bootstrap许可仍由原owner持有，使用现有prepareBeforeAdmission、manager.finish与bootstrap.complete生成并复核真实回执。登记成功只恢复只读信息，不发送READY、不admit、不启动MCP监听。
+
+**主要文件与决策：**
+
+- `src/worker-registration-gate.cjs`：固定prepare-registration/finish-registration，校验原owner/授权/root、全部原三代及完整绑定身份、原请求/单次登记ID；同一共享截止最多15秒，并取原T、worker运行预算、controller运行预算及guard启动预算的最早值；保守地从原dispatch扣减，不额外增加启动宽限。单调与墙钟不回退；定时器独立收尾。暂停中的半写lease只允许继续拒绝响应，已解析外来/错误关联锁立即关闭，完成必须无锁且execution=complete。
+- `src/worker-control-registration.cjs`：仅代码注入的显式协调器，真实原生driver品牌检查、三角色只读身份/激活核查→双方暂停→原子保存registering→真实许可与回执→双方finish→再次核验→共同只读提交→只读复核。共同窗口从第一个prepare之前起，不给后续角色/重试新预算；单请求仍有短超时。每角色prepared/finished保留false/true/unknown，响应丢失不重试、不抢锁、不猜测回退。
+- 双方finish后仍拒绝查询，直到共同 `native-registration-commit.json` 完整原子发布；因此第二finish ACK丢失不会让第一角色先恢复。发布使用独占700 claim目录和600临时文件原子rename，失败保留claim防止重放；避免读到半写JSON或link期间的nlink=2。请求/提交/结果是少量私有协调证据，不是授权能力，也不是跨账号安全隔离。
+- `src/worker-bootstrap.cjs`、`src/worker-instances.cjs`：只对新登记许可增加registrationId/permitId/launch/三代关联；关联对象也有进程内品牌、时限和一次消费约束，JSON克隆不能生成锁。普通execution/mutation锁格式保持；真正准备许可仍是WeakMap对象，不能序列化。新许可同时遵守共同墙钟/单调截止，不从发行时重新计满15秒。准备租约仍只读，不能停止角色；失败保留不确定lease。
+- `src/worker-native-control.cjs`、`src/worker-submission.cjs`及绑定/观察模块：只为显式version=3增加拒绝响应视图和登记后只读核查。starting/registering只在新屏障契约内过渡，观察到回退即关闭；登记后进入admitting仍关闭。默认旧策略仍按原门禁退出，不把原生身份观察方法变成动作许可。
+- `test/worker-control-registration.test.cjs`、`test/fixtures/worker-registration-owner.cjs`及已有fixture：真实三角色子进程/Unix RPC，复用真正prepareBeforeAdmission回执；新增独立原owner SIGKILL场景。观测到owner死亡后两个暂停控制进程关闭，worker仍按原截止运行；不能把这一点冒充已清理整个真实控制组。deployment检查器只增加“登记屏障原型已实现”字段，完整nativeStart、READY、runtimeMutation、deploymentReady保持false。
+
+**回归范围：** 正常v1/v2控制组替身链、旧模式拒绝、丢失第二prepare/finish ACK、伪造receipt与重复协调器、真实准备关联/JSON克隆拒绝、外来execution/错误ID/mutation锁、空半写锁、独立短截止/超过15秒拒绝、错误nonce、原生身份替换、owner/授权/root/绑定/proof/admitting变化、并发claim、准备租约stop拒绝、墙钟回退及真实owner SIGKILL。最终测试结果和证据见下表。
+
+**最终验证：**
+
+| 实际验证 | 结果与范围 |
+|---|---|
+| 修正前相关回归（过程证据） | 139/139、169.734秒；随后补齐三角色较短预算，不作为最终源码全量依据 |
+| 预算补齐后的相关回归 | 140/142、229.896秒；2项失败源于测试夹具直接修改冻结策略对象，已改为复制对象，未放宽产品校验 |
+| 预算边界修复复测 | **3/3，8.231秒，exit0**，分别核对worker/controller/guard原预算，不计入额外启动宽限 |
+| 最终全量串行 | **716/716，780.554秒，exit0**；失败/取消/跳过均0，包含新增28项登记回归与前置3项 |
+| 源码/权限 | budget复测与最终full的源码一致，各轮前后源码及权限不变；新模块/测试/fixture644，私有证据700/600 |
+| 静态/语法/差异 | `npm run check`、新增测试及fixture语法、最终`git diff --check`均exit0 |
+| 实机只读 `scripts/lb worker-plan` | exit0；inspectionComplete=true、serviceActionsPerformed=false；新登记屏障仅本机原型，nativeStart/READY/runtimeMutation/deploymentReady仍false |
+| 实机只读收尾 | MCP/daemon inactive、MainPID0；三lab unit未安装、v2列表/相关fixture为空；6793/18793/18794无监听，Linger=no |
+
+复现：`nice -n 10 node --test --test-concurrency=1 test/*.test.cjs`。预算复测：`nice -n 10 node --test --test-concurrency=1 --test-name-pattern='shorter original grant' test/worker-control-registration.test.cjs`。均为LocalBridge本机测试，使用实际子进程/私有Unix RPC及注入systemd/proc-cgroup；不是真实unit或公网验收。nice10串行，未新增依赖、Git提交或外部工程改动。
+
+最终证据：`~/.local/state/localbridge-linux/development-checks/registration-final-a190a796-ada9-483f-8038-42e4bb0eb88e/`，含140/142失败原始日志、修复后budget/full完整日志与命令/时间/退出码、源码/权限快照、静态检查、只读worker-plan和收尾。此前`registration-barrier-3f5f2e59-42d5-463c-88ed-fa9f92766684/`的full只记录489项通过、无结束记录，原因未确认，明确列为中断且不算通过；早期2/2、43/43、4/4仅保留工具摘要。
+
+**当前边界与下一项：** 这里的15秒只限制私有登记握手，不是公网试验或Coding命令的时长，也不续期原T。成功返回registrationVerified仅代表本次登记/身份快照；不保证未来持续健康或原子stop。下一项应接显式原生启动编排：分配三代→worker提交/发现/bind→两个控制进程分别提交/发现→组合bind→本次登记；queued不能冒充accepted。先明确每阶段attempt、身份核查与部分失败，保持A7兼容，返回登记但未admit；再推进原owner/guard受限事件、一次READY及正式后端验收。真实维护和公网另行执行单，不因本机原型完成而自动部署。
+
+### C3-A18前置核查：注册过渡与组合边界回归（2026-10-27，仅本机）
+
+**前置核查当时（历史记录）：** 完整追踪A7启动器、A8进程内bootstrap许可、A16私有入口及A17组合绑定。新增 `test/worker-registration-boundary.test.cjs` 三项组合回归；未修改运行时授权、默认启动器或入口阶段门禁。当时注册屏障尚待评审；owner随后批准仅本机实现，当前交付与验证见上节。
+
+**确认的根因：** A17只解决starting期间的两次bind共享锁。原启动器按worker→guard→controller逐个start/bind/ready，而原生组合需要两个控制进程先启动再共同bind，不能直接替换driver.start。更后面的登记还会改变launch-status到registering；私有入口仍只接受原starting快照，所以两个进程退出。真实本机子进程退出后，注入原生身份检查拒绝准备acquire，留下execution租约和active账本，符合当前保留不确定状态的规则。不能把这种结果描述为已登记、已清理或已回退。
+
+最初探索用例曾假设原生prepare仍可成功，实际3项中2通过/1失败（ACQUIRE_UNVERIFIED）。据此把最终用例改为先核对自己两个子进程确实退出、再验证prepare失败及租约保留，并非修改产品绕过错误。另一个只读租约测试明确使用注入存活观察，单独核对禁止stop的协议，不将其冒充仍存活的原生控制进程。
+
+**C3-A18-RG1原评审方案（历史；owner已批准，实现见上节）：**
+
+完整7项执行单集中保存在 `docs/DUAL_AGENT_REVIEW_2026-10-15.md` 的同名C3-A18/RG1节，避免两处独立维护协议细节。本计划保留实施顺序和验收门槛：
+
+- 显式新策略，固定原owner/完整三代身份/授权/root/原T；旧模式不变。原生启动必须显式分别提交两角色，不能借一个start暗启另一角色；RG1先处理已启动且绑定的fixture，不冒充完整启动器。
+- 新增独立一次性prepare-registration/finish-registration，双方暂停后才切registering。共同窗口最多15秒，取原T/原activation/bootstrap预算中的最早截止；不复用或续期1500ms绑定屏障。暂停不给info或任何操作权限。
+- 真正bootstrap能力只在原owner内存；准备租约新增本次登记关联仅经真实permit路径生成，不能把JSON或任意execution租约当授权。半写/账本更新只在拒绝响应期间有界等待，外来锁拒绝；finish必须无锁且完整回执/原身份复核通过。
+- 成功只恢复“登记完成但未放行”的只读信息，launch保持registering；READY、admission、MCP放行仍false。失败/失联/超时保留已知与未知事实，不重跑、不抢锁、不按名字停止。真实清理/硬期限未验证，不能宣称完整回退。
+- 获批后仅本机新模式/固定请求/协调器与故障矩阵；不触及真实unit、公网、业务/QA/账号/linger。READY/事件清理/正式Jobs切换仍分开推进。
+
+**本轮完成记录：**
+
+| 实际验证 | 结果与证据边界 |
+|---|---|
+| 新增组合边界独立回归 | **3/3，exit0，6.493秒**；实际本机三进程/私有Unix RPC，systemd/proc-cgroup为注入观察 |
+| 四文件相关回归 | **55/55，exit0，50.933秒**；失败/取消/跳过均0，覆盖新增组合、A17组合绑定、bootstrap/owner/guard及旧启动编排 |
+| 代码与权限快照 | 相关回归前后均一致；新增测试644，私有证据700/600 |
+| 静态/新增测试语法/差异 | `npm run check`、`node --check test/worker-registration-boundary.test.cjs`、`git diff --check`均exit0 |
+| 只读收尾 | MCP/daemon均inactive、MainPID0；三lab unit未安装、v2 unit/临时fixture为空；6793/18793/18794无监听、Linger=no、SoC33.307°C |
+
+复现命令：`nice -n 10 node --test --test-concurrency=1 test/worker-registration-boundary.test.cjs test/worker-control-pair.test.cjs test/worker-staged.test.cjs test/worker-launch.test.cjs`。本轮仅新增测试与文档，运行时未改，故未重复约10分钟的全量；685/685仍仅为A17历史记录，不宣称新增后全量688/688通过。
+
+私有证据：`~/.local/state/localbridge-linux/development-checks/registration-review-82ed789a-476c-45ee-bb81-9ff1aa4f3af3/`，含初次探索失败摘要、targeted原始输出/命令/时间/退出码、源码/权限快照、checks/static/syntax/diff及postcheck.json。初次探索完整终端输出未另存，明确只保留摘要；最终55项有完整原始日志。未新增依赖、Git提交、真实systemd动作或公网测试。这份前置核查记录当时尚未实现RG1；之后的批准、实现与最终验证见上节。
+
+**前置核查结束时的下一项（历史）：** 当时需先确认RG1例外；owner已随后明确批准仅本机实现与回归，当前实施结果见上节。普通MCP命令跨服务重启保活仍未正式接入。
+
 ### C3-A17：注册前多角色绑定组合核查与修复（2026-10-27，仅本机）
 
 **本轮选择：** 原下一项是registering过渡契约。源码核查与真实三进程组合发现前置缺口：单角色BR1-B屏障成功后已消耗一次性暂停；另一个角色后续bind的共享mutation lease仍可能关闭先绑定入口。先修正同一scope的编排顺序，再讨论注册阶段，避免“单工具正常、完整任务失败”。本轮仅复用已批准BR1/BR1-B规则，没有增加私有请求、延长1500ms、扩大阶段/操作权限或改默认模式。
@@ -449,7 +1145,18 @@ C3-A应先解决的具体接线边界：①guard作为独立新进程时，如�
 
 **新增回归11项：** 300ms原owner mutation锁复现先绑定角色关闭；v1/v2组三进程存活且原worker RPC可用；guard坏阶段前置拒绝；第二个bind失败/迟到；绑定中原生Invocation更换或原guard退出；竞争协调器只执行两次绑定；worker未绑定/伪造driver拒绝；手动改registering仍关闭两个入口。成功后全部三角色bound，但launch仍starting、无lease，普通manager.acquire拒绝STARTUP_INCOMPLETE，READY/admission/部署均false。
 
-**验证进展：** 首轮复现1/1、正向组合3/3、扩展10/10通过；最终针对性/全量、静态及收尾待写入。没有把manager/cgroup替身算作原生unit或公网验收。
+**最终验证：** 首轮复现1/1、正向组合3/3、扩展10/10为已审阅工具摘要；全部最终场景保存在下述日志，manager/cgroup替身没有计为原生unit或公网验收。
+
+| 实际验证 | 结果与边界 |
+|---|---|
+| 四文件针对性 | **74/74，117.228秒，exit0**；失败/取消/跳过均0，包含新11项与单角色/原生观察/入口回归 |
+| 全量串行 | **685/685，579.924秒，exit0**；失败/取消/跳过均0，覆盖A16分类加固后的674项及新增11项 |
+| 源码/权限 | targeted/full前后与两轮之间一致，最终当前源码相符；新增模块/测试/fixture644，私有证据700/600 |
+| `npm run check`、新测试/两fixture语法、最终diff | **exit0** |
+| 实机只读`scripts/lb worker-plan` | **exit0**，inspectionComplete=true、serviceActionsPerformed=false、deploymentReady=false；只增加control pair原型标记，完整nativeStart/READY/runtimeMutation保持false |
+| 实机只读收尾 | MCP/daemon inactive/MainPID0，3个lab单元未安装；v2列表/相关fixture为空，6793/18793/18794无监听，Linger=no |
+
+证据：`~/.local/state/localbridge-linux/development-checks/control-pair-df383dd1-6e22-4c1f-a37f-2defe9b7296a/`，含targeted/full原始日志、命令/时间/退出码、源码与权限快照、static/语法/worker-plan/diff-check、postcheck.json与summary.json。预检负载0.23/0.40/0.20、MemAvailable约6.78GiB，nice10串行；收尾SoC34.230°C、可用内存约6.07GiB。未新增依赖、Git提交、真实unit/公网动作或外部工程改动。guard退出用例仅SIGTERM本次fixture子进程；不会控制真实服务。原生manager、控制组、硬期限和sd_notify仍未实测，普通MCP/Jobs未接入该原型。
 
 复现：`nice -n 10 node --test --test-concurrency=1 test/worker-control-pair.test.cjs test/worker-control-binding.test.cjs test/worker-control-observation.test.cjs test/worker-native-control.test.cjs`；全量`nice -n 10 node --test --test-concurrency=1 test/*.test.cjs`。
 
