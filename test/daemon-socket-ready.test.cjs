@@ -6,10 +6,11 @@ const path = require('node:path');
 const os = require('node:os');
 const crypto = require('node:crypto');
 const net = require('node:net');
-const { execFile } = require('node:child_process');
+const { execFile, spawn } = require('node:child_process');
+const { once } = require('node:events');
 const { promisify } = require('node:util');
 const { prepareSocket } = require('../scripts/daemon-socket-ready.cjs');
-const { UNIT } = require('../scripts/daemon-owner-check.cjs');
+const { UNIT, ownsSocket } = require('../scripts/daemon-owner-check.cjs');
 async function fixture(t, listen = true) {
   const dir = await fs.mkdtemp(path.join(os.homedir(), '.local/state/localbridge-linux/socket-ready-'));
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'lb-socket-work-'));
@@ -31,6 +32,73 @@ async function fixture(t, listen = true) {
     inspectProcess: async () => f.current, unitQuery: async () => ({ ...f.unit }), inGroup: async () => true, socketOwner: async () => true };
   return f;
 }
+
+async function socketChild(t, socketPath) {
+  const child = spawn(process.execPath, ['-e',
+    "require('node:net').createServer().listen(process.argv[1], () => process.send('listening'))", socketPath],
+  { stdio: ['ignore', 'ignore', 'ignore', 'ipc'] });
+  t.after(async () => {
+    if (child.exitCode === null && child.signalCode === null) {
+      const exited = once(child, 'exit'); child.kill('SIGKILL'); await exited;
+    }
+  });
+  await once(child, 'message');
+  await fs.chmod(socketPath, 0o666);
+  assert.equal(await ownsSocket(child.pid, socketPath), true);
+  return child;
+}
+
+test('startup helper waits past a real SIGKILL residue, path removal and replacement before chmod', async t => {
+  const f = await fixture(t, false), child = await socketChild(t, f.socketPath);
+  const exited = once(child, 'exit'); child.kill('SIGKILL'); await exited;
+  assert.equal((await fs.lstat(f.socketPath)).isSocket(), true);
+  assert.equal(await ownsSocket(process.pid, f.socketPath), false);
+  f.options.socketOwner = async (_pid, socketPath) => ownsSocket(process.pid, socketPath);
+  assert.equal((await prepareSocket({ ...f.options, timeoutMs: 30 })).code, 'SOCKET_NOT_READY');
+  assert.equal((await fs.stat(f.socketPath)).mode & 0o777, 0o666);
+  let replacementReady = false;
+  f.options.socketOwner = async (_pid, socketPath) => replacementReady && ownsSocket(process.pid, socketPath);
+  const pending = prepareSocket({ ...f.options, timeoutMs: 1000 });
+  await new Promise(resolve => setTimeout(resolve, 20));
+  // Only the fixture removes the residue, after its known child has exited.
+  await fs.unlink(f.socketPath);
+  await new Promise(resolve => setTimeout(resolve, 20));
+  await new Promise(resolve => f.server.listen(f.socketPath, resolve));
+  await fs.chmod(f.socketPath, 0o666);
+  replacementReady = true;
+  const report = await pending;
+  assert.equal(report.code, 'SOCKET_PRIVATE_READY'); assert.equal(report.ready, true);
+  assert.equal(report.changesApplied, true);
+  assert.equal(await ownsSocket(process.pid, f.socketPath), true);
+  assert.equal((await fs.stat(f.socketPath)).mode & 0o777, 0o600);
+});
+
+test('startup helper preserves a real foreign listener and refuses it without chmod or unlink', async t => {
+  const f = await fixture(t, false), child = await socketChild(t, f.socketPath);
+  const before = await fs.lstat(f.socketPath);
+  f.options.socketOwner = async (_pid, socketPath) => ownsSocket(process.pid, socketPath);
+  const report = await prepareSocket(f.options), after = await fs.lstat(f.socketPath);
+  assert.equal(report.code, 'SOCKET_HOLDER_UNVERIFIED'); assert.equal(report.ready, false);
+  assert.equal(report.changesApplied, false);
+  assert.equal(after.ino, before.ino); assert.equal(after.dev, before.dev);
+  assert.equal(after.mode & 0o777, 0o666);
+  assert.equal(await ownsSocket(child.pid, f.socketPath), true);
+});
+
+test('startup helper accepts a clean listener using the real kernel ownership check', async t => {
+  const f = await fixture(t);
+  f.options.socketOwner = async (_pid, socketPath) => ownsSocket(process.pid, socketPath);
+  assert.equal((await prepareSocket(f.options)).code, 'SOCKET_PRIVATE_READY');
+  assert.equal((await fs.stat(f.socketPath)).mode & 0o777, 0o600);
+});
+
+test('startup helper revalidates managed identity while waiting on an unowned socket', async t => {
+  const f = await fixture(t); let checks = 0;
+  f.options.socketOwner = async () => false;
+  f.options.inspectProcess = async () => ({ ...f.current, startTicks: checks++ > 2 ? '9999' : f.current.startTicks });
+  assert.equal((await prepareSocket(f.options)).code, 'SOCKET_MANAGED_PROCESS_UNVERIFIED');
+  assert.equal((await fs.stat(f.socketPath)).mode & 0o777, 0o666);
+});
 
 test('startup helper only restricts the verified managed socket, preserves owner/config and is idempotent', async t => {
   const f = await fixture(t), before = await fs.readFile(path.join(f.dir, 'daemon-owner.json'));

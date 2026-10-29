@@ -10,6 +10,7 @@ const { isSystemdInstanceDriver } = require('./worker-systemd.cjs');
 const { inspectNativeControlStart, BINDING_POLICY, controlBindingHash } = require('./worker-native-control.cjs');
 const { createControlObservation, readControlInfo, controlBarrierRequest } = require('./worker-control-observation.cjs');
 const ROLES = ['controller', 'guard'];
+const { registrationMode } = require('./worker-registration-policy.cjs');
 const fail = () => { throw new Error('WORKER_CONTROL_PAIR_UNVERIFIED'); };
 async function once(registry, name, value) {
   await registry.check(); let h;
@@ -54,7 +55,7 @@ function createControlPairBinding({ registry, driver } = {}) {
       try {
         for (const role of ROLES) {
           states[role] = await bounded(() => inspectNativeControlStart(registry, role)); bound[role] = false;
-          if (states[role].spec.version !== 2 || states[role].spec.bindingPolicy !== BINDING_POLICY) fail();
+          if (!(states[role].spec.version === 2 || registrationMode(states[role].spec)) || states[role].spec.bindingPolicy !== BINDING_POLICY) fail();
         }
         if (!same(states.controller.owner, states.guard.owner) || !same(states.controller.status, states.guard.status)) fail();
         const ledger = await registry.inspect(), worker = ledger.entries.find(e => e.role === 'worker' && e.generationId === states.controller.status.generations?.worker);

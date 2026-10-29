@@ -903,7 +903,15 @@ start必须返回读回的完整原代描述，ready必须证明同代、原runt
 
 A7最终本机结果：十一文件针对性182/182（185.711秒）、全量537/537（492.280秒）通过，fail/cancelled/skipped均0，源码/权限前后及两轮间一致。静态和最终diff通过，实机只读核对原服务/daemon保持inactive、无v2 unit/相关端口/fixture残留。原始日志、命令与私有索引集中在PROJECT_PLAN A7；没有真实systemd启动/停止或公网动作，长窗口运行时与正式后端接入未交付。
 
-### C3-A36 / PR1：IR1真实登记的显式版本接入方案（2026-10-29，待确认）
+### C3-A37 / PR1：显式v4登记的本机实现（2026-10-29）
+
+owner已确认仅本机开发。新增共享固定格式模块，默认v3旧策略不变，本机owner显式选择才生成v4/registration-readonly-ir1-v1；两角色必须同一策略且info/requestHash一致。新登记记录v2绑定两请求hash，新issued/complete/commit v2绑定完整record的registrationRequestHash；gate及只读event-review严格分新旧格式，混合/未知版本、证明降级或跨请求使用拒绝。新模式只在原paused串行操作开启IR1，原恢复额度、16次、身份权限与截止保持；完成也不发READY或放行MCP。
+
+实际子角色测试在测试argv显式加载有界IPC夹具，在真实stat→rename间交错，不修改生产启动器：NAMED/CURRENT下默认v3拒绝，新v4核实原fd失链后恰一次补查/重开并完成登记。完整启动、两层级、owner崩溃/撤权/角色退出/错误nonce/期限及证明改写等最终定向33/33（110.990秒）通过。首个相关组没有完整结束汇总，保留两项原500ms到期及中断证据，不宣布整组通过；其余九文件、最终静态/收尾和Git保存范围集中见PROJECT_PLAN的C3-A37。
+
+没有真实systemd管理、公网、普通MCP/Jobs、业务/QA、账号或linger变更。本机登记成功不等于正式命令保活、事件守卫或部署已完成；后续先根据原阶段证据处理短窗口成本，再推进独立owner/guard事件及admission方案。
+
+### C3-A36 / PR1：IR1真实登记的显式版本接入方案（2026-10-29，历史方案，已确认本机实施）
 
 源码核查表、七项具体边界及验收矩阵集中在PROJECT_PLAN的C3-A36。本轮只设计，未接入gate/真实角色；旧500ms到期仍独立追踪。现有请求version3和registration-readonly-v1在入口/scope/coordinator/gate/info均固定，不能用同一策略标识悄悄改变恢复规则。
 

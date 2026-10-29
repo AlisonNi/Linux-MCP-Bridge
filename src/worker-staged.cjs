@@ -120,14 +120,15 @@ function createOwnerBridge({ registry, manager, generations, guardIdentity,
   if (!isInstanceManager(manager, registry) || typeof clock?.wall !== 'function' || typeof clock?.boot !== 'function') fail('WORKER_OWNER_MANAGER_REQUIRED');
   const guard = pid.parse(guardIdentity), cache = new Map(), reads = new Map(); let busy = false;
   const startWall = clock.wall(), startBoot = clock.boot(), untilWall = Date.parse(registry.context.deadline) + 70000;
-  const untilBoot = startBoot + untilWall - startWall; let poisoned = false;
+  const untilBoot = startBoot + untilWall - startWall; let poisoned = false, lastWall = startWall, lastBoot = startBoot;
   if (!Number.isFinite(startWall) || !Number.isFinite(startBoot) || startBoot < 0 || untilWall <= startWall || untilWall - startWall > 1870000)
     fail('WORKER_OWNER_BUDGET_EXPIRED');
   function budget() {
     const wall = clock.wall(), boot = clock.boot();
-    if (poisoned || !Number.isFinite(wall) || !Number.isFinite(boot) || wall < startWall || boot < startBoot || wall >= untilWall || boot >= untilBoot) {
+    if (poisoned || !Number.isFinite(wall) || !Number.isFinite(boot) || wall < lastWall || boot < lastBoot || wall >= untilWall || boot >= untilBoot) {
       poisoned = true; fail('WORKER_OWNER_BUDGET_EXPIRED');
     }
+    lastWall = wall; lastBoot = boot;
   }
   const methods = {
     acquire: z.object({ generations: z.object({ worker: id, controller: id, guard: id }).strict(),

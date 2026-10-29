@@ -8,23 +8,39 @@ function inside(parent, child) {
   const rel = path.relative(parent, child);
   return rel === '' || (rel !== '..' && !rel.startsWith('..' + path.sep) && !path.isAbsolute(rel));
 }
-async function assertPath(file, kind = 'any', ownerOnly = false) {
+async function assertPath(file, kind = 'any', ownerOnly = false, systemAncestor = false) {
   const st = await fs.lstat(file);
   if (st.isSymbolicLink() || (kind === 'directory' && !st.isDirectory()) ||
-      (kind === 'file' && !st.isFile()) || st.uid !== process.getuid() ||
+      (kind === 'file' && !st.isFile()) || (st.uid !== process.getuid() && !(systemAncestor && st.uid === 0)) ||
       (st.mode & (ownerOnly ? 0o077 : 0o022)) !== 0) {
     throw new Error('PUBLIC_UNTRUSTED_PATH: owner-only test data and non-writable runtime required: ' + file);
   }
   return st;
 }
-async function checkChain(home, target) {
-  if (!inside(home, target)) throw new Error('PUBLIC_PATH_SCOPE: runtime and test root must be under user home');
+async function checkChain(home, target, workspace = false) {
+  const external = !inside(home, target);
+  if (external && !workspace) throw new Error('PUBLIC_PATH_SCOPE: runtime must be under user home');
+  const anchor = external ? path.parse(target).root : home;
   const steps = [];
   for (let p = target; ; p = path.dirname(p)) {
     steps.push(p);
-    if (p === home) break;
+    if (p === anchor) break;
   }
-  for (const p of steps.reverse()) await assertPath(p, 'directory');
+  // External mounts have system-owned ancestors (e.g. /media). Only those
+  // ancestors may belong to root; none may be symlinks or group/world writable.
+  for (const p of steps.reverse()) await assertPath(p, 'directory', false, external && p !== target);
+}
+async function assertWorkspaceRoot(workspaceRoot, homeRoot = os.homedir()) {
+  const home = path.resolve(homeRoot);
+  if (typeof workspaceRoot !== 'string' || !path.isAbsolute(workspaceRoot) || /[\x00-\x1f\x7f]/.test(workspaceRoot))
+    throw new Error('PUBLIC_PATH_SCOPE: absolute project directory required');
+  const workspace = path.resolve(workspaceRoot);
+  if (workspace === path.parse(workspace).root || workspace === home)
+    throw new Error('PUBLIC_PATH_SCOPE: specific project directory required');
+  await checkChain(home, workspace, true);
+  if (await fs.realpath(workspace) !== workspace)
+    throw new Error('PUBLIC_UNTRUSTED_PATH: workspace path must not contain symlink aliases: ' + workspace);
+  await assertPath(workspace, 'directory', true);
 }
 async function scanTree(root, project) {
   const pending = [root]; let count = 0;
@@ -53,13 +69,12 @@ async function assertPublicReady({ projectRoot = path.resolve(__dirname, '..'), 
   const nodeBin = await fs.realpath(nodeExecutable);
   if (!workspaceRoot || inside(project, workspace) || inside(workspace, project)) throw new Error('PUBLIC_PATH_SCOPE: separate test workspace required');
   await checkChain(home, project);
-  await checkChain(home, workspace);
+  await assertWorkspaceRoot(workspace, home);
   await checkChain(home, path.dirname(nodeBin));
   await assertPath(nodeBin, 'file');
-  await assertPath(workspace, 'directory', true);
   for (const file of ['package.json', 'package-lock.json']) await assertPath(path.join(project, file), 'file');
   await scanTree(path.join(project, 'src'), project);
   await scanTree(path.join(project, 'node_modules'), project);
   return { ready: true, project, workspace, checked: 'runtime sources/dependencies and private test root' };
 }
-module.exports = { assertPublicReady };
+module.exports = { assertPublicReady, assertWorkspaceRoot };

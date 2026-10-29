@@ -42,11 +42,28 @@ async function prepareSocket({ pid, socketPath, daemon, workspaceConfig = proces
     const end = performance.now() + timeoutMs;
     let socket;
     while (performance.now() < end) {
+      // A previous run can leave the pathname behind. Existence (or even a new
+      // inode) is not readiness: only accept the current managed PID's listener.
+      socket = undefined;
       try { socket = await fs.lstat(socketPath); } catch (error) { if (error.code !== 'ENOENT') throw error; }
-      if (socket) break;
+      if (socket) {
+        if (!socket.isSocket() || socket.isSymbolicLink() || socket.uid !== process.getuid()) fail('SOCKET_HOLDER_UNVERIFIED');
+        try {
+          if (await fs.realpath(socketPath) !== socketPath) fail('SOCKET_HOLDER_UNVERIFIED');
+          if (await socketOwner(pid, socketPath)) break;
+        } catch (error) { if (error.code !== 'ENOENT') throw error; }
+      }
+      socket = undefined;
       await delay(Math.min(pollMs, Math.max(1, end - performance.now()))); await verify();
     }
-    if (!socket) fail('SOCKET_NOT_READY');
+    if (!socket) {
+      // Preserve the foreign-holder error for registered sockets, including
+      // non-listeners. No registry entry means a stale/missing socket timed out.
+      // An unreadable registry is indeterminate and fails closed in the catch.
+      const rows = (await fs.readFile('/proc/net/unix', 'utf8')).trim().split('\n').slice(1);
+      if (rows.some(row => row.trim().split(/\s+/).slice(7).join(' ') === socketPath)) fail('SOCKET_HOLDER_UNVERIFIED');
+      fail('SOCKET_NOT_READY');
+    }
     if (!socket.isSocket() || socket.isSymbolicLink() || socket.uid !== process.getuid() ||
         await fs.realpath(socketPath) !== socketPath || !await socketOwner(pid, socketPath)) fail('SOCKET_HOLDER_UNVERIFIED');
     await verify();

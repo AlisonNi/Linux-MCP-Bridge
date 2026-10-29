@@ -12,7 +12,7 @@ const { authorizationFingerprint } = require('../../src/worker-guard.cjs');
 const { processIdentity, MARKER, WorkerClient } = require('../../src/worker-prototype.cjs');
 const { createNativeWorkerSubmitter } = require('../../src/worker-submission.cjs');
 const { createSystemdInstanceDriver } = require('../../src/worker-systemd.cjs');
-async function fixture(t, hierarchy = 'unified-v2') {
+async function fixture(t, hierarchy = 'unified-v2', runtimeMaxUs = null) {
   const base = await fs.mkdtemp(path.join(os.tmpdir(), '.lb-ready-check-'));
   let child, exited;
   t.after(async () => {
@@ -46,7 +46,7 @@ async function fixture(t, hierarchy = 'unified-v2') {
     });
     return { stdout: '', stderr: '' };
   } }).submit({ role: 'worker', admissionClosed: true, context: registry.context, generationId: entry.generationId,
-    unit: entry.unit, launchId, properties: stagedUnitProperties({ role: 'worker', remainingMs: 45000 }) });
+    unit: entry.unit, launchId, properties: { ...stagedUnitProperties({ role: 'worker', remainingMs: 45000 }), ...(runtimeMaxUs ? { RuntimeMaxUSec: runtimeMaxUs } : {}) } });
   await ready;
   const spec = await registry.read('native-worker-request.json'), identity = await processIdentity(child.pid), uid = process.getuid();
   const group = `/user.slice/user-${uid}.slice/user@${uid}.service/app.slice/` + entry.unit;
@@ -77,6 +77,7 @@ async function fixture(t, hierarchy = 'unified-v2') {
     return fs.readFile(file, 'utf8');
   };
   const readdir = async dir => { if (dir === mount + group) return []; throw Object.assign(new Error('fixture missing'), { code: 'ENOENT' }); };
+  f.workerNativeIO = { command, readText, readdir };
   f.driver = createSystemdInstanceDriver({ registry, command, readText, readdir, stagedGuardPolicy: true });
   f.defaultDriver = createSystemdInstanceDriver({ registry, command, readText, readdir });
   return f;

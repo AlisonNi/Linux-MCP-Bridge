@@ -30,7 +30,11 @@ const schemas = {
 const requestSchema = z.object({ action: z.enum(Object.keys(schemas)), arguments: z.record(z.unknown()).default({}) }).strict();
 async function loadPrototype(file) {
   const st = await fs.lstat(file);
-  if (!st.isFile() || st.isSymbolicLink() || st.size > 65536 || (st.mode & 0o077) || st.uid !== process.getuid()) throw new Error('PROTOTYPE_CONFIG_INVALID');
+  const invalid = check => Object.assign(new Error('PROTOTYPE_CONFIG_INVALID'), { code: 'PROTOTYPE_CONFIG_INVALID',
+    privateState: Object.freeze({ kind: 'CONFIG', check }) });
+  if (!st.isFile() || st.isSymbolicLink()) throw invalid('TYPE');
+  if ((st.mode & 0o077) || st.uid !== process.getuid()) throw invalid('ATTRIBUTES');
+  if (st.size > 65536) throw invalid('SIZE');
   const data = JSON.parse(await fs.readFile(file, 'utf8'));
   if (data.prototype?.mode !== MARKER || typeof data.prototype.deadline !== 'string') throw new Error('PROTOTYPE_OPT_IN_REQUIRED');
   const deadline = Date.parse(data.prototype.deadline);

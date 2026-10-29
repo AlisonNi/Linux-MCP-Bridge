@@ -5,6 +5,8 @@ const fs = require('node:fs/promises');
 const path = require('node:path');
 const os = require('node:os');
 const crypto = require('node:crypto');
+const { execFile } = require('node:child_process');
+const { promisify } = require('node:util');
 const { runLocalCodingTrial, ACK } = require('../scripts/coding-trial.cjs');
 const { createApp } = require('../src/server.cjs');
 const { init } = require('../src/setup.cjs');
@@ -52,6 +54,18 @@ test('coding trial refuses symlink roots, unsafe private state and credentials w
   await assert.rejects(runLocalCodingTrial({ ...f, stateParent: path.join(f.root, 'state'), ack: ACK }), /CODING_ROOT_SCOPE/);
   await fs.chmod(f.stateParent, 0o755);
   await assert.rejects(runLocalCodingTrial({ ...f, ack: ACK }), /CODING_PATH_UNTRUSTED/);
+});
+
+test('coding root preflight supports external workspaces using the same trusted ancestor policy', async t => {
+  const f = await fixture(t), home = path.join(f.stateParent, 'home');
+  await fs.mkdir(home, { mode: 0o700 });
+  const script = "require('./scripts/coding-trial.cjs').checkRoot(process.argv[1], require('node:path').join(require('node:os').homedir(), '.local/state/localbridge-linux/coding-trials')).then(root => console.log(root)).catch(e => {console.error(e.message); process.exitCode = 1;})";
+  const run = () => promisify(execFile)(process.execPath, ['-e', script, f.root],
+    { cwd: path.resolve(__dirname, '..'), env: { ...process.env, HOME: home }, timeout: 5000 });
+  assert.equal((await run()).stdout.trim(), f.root);
+  await fs.chmod(f.root, 0o755);
+  await assert.rejects(run(), e => { assert.match(e.stderr, /CODING_PATH_UNTRUSTED/); return true; });
+  assert.equal((await fs.stat(f.root)).mode & 0o777, 0o755);
 });
 
 test('local coding window writes through real MCP, kills its running job, revokes both sessions and preserves project changes', async t => {

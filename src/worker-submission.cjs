@@ -7,6 +7,9 @@ const crypto = require('node:crypto');
 const { isDeepStrictEqual: same } = require('node:util');
 const { openInstanceRegistry, isInstanceRegistry } = require('./worker-instances.cjs');
 const { sampleClock, createActivationVerifier } = require('./worker-activation.cjs');
+const { isPausedLedgerReader } = require('./worker-registration-ledger.cjs');
+const { registrationMode } = require('./worker-registration-policy.cjs');
+const { isPausedStateReader } = require('./worker-registration-state.cjs');
 const { loadPrototype, processIdentity } = require('./worker-prototype.cjs');
 const { authorizationFingerprint } = require('./worker-guard.cjs');
 const ENTRY = path.join(__dirname, 'worker-native-worker.cjs'), RESERVE_MS = 1500;
@@ -37,12 +40,12 @@ function budget(anchor, context, now) {
   const wallCutoff = mono + BigInt(leftWall) * 1000n;
   return { mono, cutoff: wallCutoff < cutoff ? wallCutoff : cutoff, remainingMs };
 }
-async function ownerAlive(owner, registry, self) {
+async function ownerAlive(owner, registry, self, pausedLedgerReader = null) {
   const pid = owner?.owner?.pid;
   if (!Number.isSafeInteger(pid) || pid <= 0 || self && pid !== process.pid) fail('OWNER_CHANGED');
   const p = await processIdentity(pid);
   const uid = (await fs.readFile('/proc/' + pid + '/status', 'utf8')).match(/^Uid:\s+(\d+)\s+(\d+)\s+(\d+)\s+(\d+)\s*$/m);
-  const ledger = await registry.inspect();
+  const ledger = pausedLedgerReader ? await pausedLedgerReader.inspect() : await registry.inspect();
   if (!['pid', 'bootId', 'startTime'].every(k => p[k] === owner.owner[k]) || ['Z', 'X'].includes(p.state) ||
       !uid || uid.slice(1).some(v => Number(v) !== process.getuid()) ||
       ledger.entries.some(e => e.state === 'bound' && e.observed?.processIdentity.pid === pid)) fail('OWNER_CHANGED');
@@ -60,15 +63,27 @@ async function pausedLease(registry) {
     try { const value = JSON.parse(buffer.subarray(0, size).toString('utf8')); return value && typeof value === 'object' ? value : UNPARSED_BINDING_LEASE; } catch { return UNPARSED_BINDING_LEASE; }
   } catch (e) { if (e.code === 'ENOENT') return null; throw e; } finally { await h?.close(); }
 }
-async function scope(registry, { self = false, allowBound = false, role = 'worker', denialOnlyMutationView = false } = {}) {
+async function scope(registry, { self = false, allowBound = false, role = 'worker', denialOnlyMutationView = false, registrationView = false, pausedLedgerReader = null, pausedStateReader = null } = {}) {
   if (!['worker', 'controller', 'guard'].includes(role)) fail('ROLE_INVALID');
-  await registry.check(); const owner = await registry.read('launch-owner.json'), status = await registry.read('launch-status.json');
-  const ledger = await registry.inspect();
-  const lease = denialOnlyMutationView ? await pausedLease(registry) : await registry.read('lease.json');
+  if (pausedLedgerReader && (!registrationView || !['controller', 'guard'].includes(role) || !isPausedLedgerReader(pausedLedgerReader, registry))) fail('SCOPE_CHANGED');
+  if (pausedStateReader && (!registrationView || !['controller', 'guard'].includes(role) || !isPausedStateReader(pausedStateReader, registry))) fail('SCOPE_CHANGED');
+  await registry.check();
+  if (pausedStateReader) {
+    const request = await registry.read('native-' + role + '-request.json');
+    if (!registrationMode(request)) fail('SCOPE_CHANGED');
+  }
+  const owner = await registry.read('launch-owner.json'), status = pausedStateReader ? await pausedStateReader.read() : await registry.read('launch-status.json');
+  if (registrationView) {
+    if (!['controller', 'guard'].includes(role)) fail('ROLE_INVALID');
+    const spec = await registry.read('native-' + role + '-request.json');
+    if (!registrationMode(spec)) fail('SCOPE_CHANGED');
+  }
+  const ledger = pausedLedgerReader ? await pausedLedgerReader.inspect() : await registry.inspect();
+  const lease = denialOnlyMutationView || registrationView ? await pausedLease(registry) : await registry.read('lease.json');
   if (denialOnlyMutationView && !['controller', 'guard'].includes(role)) fail('ROLE_INVALID');
   if (owner?.version !== 2 || owner.mode !== 'staged-guard' || !same(owner.context, registry.context) ||
-      status?.version !== 2 || status.mode !== owner.mode || status.launchId !== owner.launchId || status.phase !== 'starting' ||
-      ledger.execution?.state === 'active' || lease && !denialOnlyMutationView) fail('SCOPE_CHANGED');
+      status?.version !== 2 || status.mode !== owner.mode || status.launchId !== owner.launchId || !(registrationView ? ['starting', 'registering'].includes(status.phase) : status.phase === 'starting') ||
+      ledger.execution?.state === 'active' && !registrationView || lease && !denialOnlyMutationView && !registrationView) fail('SCOPE_CHANGED');
   const entry = ledger.entries.find(e => e.role === role && e.generationId === status.generations?.[role]);
   if (!entry || !(entry.state === 'reserved' || allowBound && entry.state === 'bound')) fail('GENERATION_CHANGED');
   const root = registry.context.workspace, st = await fs.lstat(root.root);
@@ -79,7 +94,7 @@ async function scope(registry, { self = false, allowBound = false, role = 'worke
   if (!workspace.enabled || !workspace.commands || workspace.id !== root.id || workspace.root !== root.root ||
       deadline !== Date.parse(registry.context.deadline) || authorizationFingerprint(workspace, deadline) !== registry.context.authorizationHash)
     fail('AUTHORIZATION_CHANGED');
-  await ownerAlive(owner, registry, self); return { owner, status, entry, workspace, ...(denialOnlyMutationView ? { deniedLeaseSnapshot: lease } : {}) };
+  await ownerAlive(owner, registry, self, pausedLedgerReader); return { owner, status, entry, workspace, ...(denialOnlyMutationView || registrationView ? { deniedLeaseSnapshot: lease } : {}), ...(registrationView ? { registrationLedger: ledger } : {}) };
 }
 function validatePlan(plan, registry, state) {
   if (!plan || Object.keys(plan).sort().join(',') !== 'admissionClosed,context,generationId,launchId,properties,role,unit' ||

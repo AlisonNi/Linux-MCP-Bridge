@@ -83,6 +83,57 @@ test('preflight rejects writable code, dependencies, test workspace and external
   await assert.rejects(assertPublicReady(args), /PUBLIC_PATH_SCOPE/);
 });
 
+async function externalFixture(t) {
+  // A secure real ancestor chain, with a simulated home beside the mounted
+  // workspace. /tmp is deliberately unsuitable: its parent is world writable.
+  const base = await fs.mkdtemp(path.join(os.homedir(), '.lb-external-workspace-'));
+  t.after(() => fs.rm(base, { recursive: true, force: true }));
+  const home = path.join(base, 'home'), app = path.join(home, 'app');
+  const mount = path.join(base, 'media'), workspace = path.join(mount, 'reference');
+  for (const dir of [home, app, path.join(app, 'src'), path.join(app, 'node_modules'), mount, workspace])
+    await fs.mkdir(dir, { mode: 0o700 });
+  const node = path.join(home, 'node');
+  for (const file of [node, ...['package.json', 'package-lock.json', 'src/server.cjs'].map(f => path.join(app, f))])
+    await fs.writeFile(file, '{}', { mode: 0o600 });
+  return { base, home, app, mount, workspace, node,
+    args: { homeRoot: home, projectRoot: app, workspaceRoot: workspace, nodeExecutable: node } };
+}
+
+test('public preflight accepts a private workspace outside home while keeping runtime scoped to home', async t => {
+  const f = await externalFixture(t);
+  const before = await fs.stat(f.workspace);
+  assert.equal((await assertPublicReady(f.args)).workspace, f.workspace);
+  assert.equal((await fs.stat(f.workspace)).mode, before.mode);
+  // Moving runtime or Node outside home is still refused.
+  const externalApp = path.join(f.base, 'external-app');
+  await fs.mkdir(externalApp, { mode: 0o700 });
+  await assert.rejects(assertPublicReady({ ...f.args, projectRoot: externalApp }), /PUBLIC_PATH_SCOPE/);
+  const externalNode = path.join(f.base, 'node');
+  await fs.writeFile(externalNode, '{}', { mode: 0o600 });
+  await assert.rejects(assertPublicReady({ ...f.args, nodeExecutable: externalNode }), /PUBLIC_PATH_SCOPE/);
+});
+
+test('external workspace preflight rejects writable ancestors, symlink aliases and non-private roots', async t => {
+  const f = await externalFixture(t);
+  for (const mode of [0o775, 0o777]) {
+    await fs.chmod(f.mount, mode);
+    await assert.rejects(assertPublicReady(f.args), /PUBLIC_UNTRUSTED_PATH/);
+    assert.equal((await fs.stat(f.mount)).mode & 0o777, mode);
+  }
+  await fs.chmod(f.mount, 0o755);
+  await fs.chmod(f.workspace, 0o755);
+  await assert.rejects(assertPublicReady(f.args), /PUBLIC_UNTRUSTED_PATH/);
+  await fs.chmod(f.workspace, 0o700);
+  const alias = path.join(f.base, 'alias');
+  await fs.symlink(f.mount, alias);
+  await assert.rejects(assertPublicReady({ ...f.args, workspaceRoot: path.join(alias, 'reference') }), /PUBLIC_UNTRUSTED_PATH/);
+  await fs.symlink(f.workspace, path.join(f.mount, 'alias'));
+  await assert.rejects(assertPublicReady({ ...f.args, workspaceRoot: path.join(f.mount, 'alias') }), /PUBLIC_UNTRUSTED_PATH/);
+  const unsafe = await fs.mkdtemp(path.join(os.tmpdir(), 'lb-external-unsafe-'));
+  t.after(() => fs.rm(unsafe, { recursive: true, force: true }));
+  await assert.rejects(assertPublicReady({ ...f.args, workspaceRoot: unsafe }), /PUBLIC_UNTRUSTED_PATH/);
+});
+
 test('public start refuses absent acknowledgement and expired config without binding', async t => {
   const { project, config, audit } = await fixture(t);
   await initPublic(project, 1, 'trial', config, audit);

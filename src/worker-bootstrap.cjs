@@ -7,7 +7,8 @@ const crypto = require('node:crypto');
 const os = require('node:os');
 const { isDeepStrictEqual: same } = require('node:util');
 const { processIdentity } = require('./worker-prototype.cjs');
-const permits = new WeakMap(), receipts = new WeakMap();
+const { recordMode, matchesRequests, proofBinding } = require('./worker-registration-policy.cjs');
+const permits = new WeakMap(), receipts = new WeakMap(), associations = new WeakMap();
 const fail = code => { throw Object.assign(new Error(code), { code }); };
 const hash = v => crypto.createHash('sha256').update(JSON.stringify(v)).digest('hex');
 async function once(registry, name, value) {
@@ -19,6 +20,15 @@ async function once(registry, name, value) {
   const dir = await fs.open(registry.directory, constants.O_RDONLY | constants.O_DIRECTORY);
   try { await dir.sync(); } finally { await dir.close(); }
 }
+async function registrationCheck(s, registry) {
+  if (!s.registration) return;
+  const now = require('./worker-activation.cjs').sampleClock();
+  const budget = require('./worker-submission.cjs').nativeLaunchBudget(s.owner.clockAnchor, registry.context, now);
+  if (now.wallMs >= Date.parse(s.registration.until) || budget.mono >= BigInt(s.registration.untilMonotonicUs) ||
+      !same(await registry.read('native-registration-request.json'), s.registration) ||
+      recordMode(s.registration)?.identityRecheck && !matchesRequests(s.registration, {
+        controller: await registry.read('native-controller-request.json'), guard: await registry.read('native-guard-request.json') })) fail('WORKER_BOOTSTRAP_SCOPE_CHANGED');
+}
 async function check(permit, registry, generations) {
   const s = permits.get(permit);
   if (!s || s.registry !== registry || s.closed || !same(s.generations, generations) || Date.now() < s.wall ||
@@ -29,12 +39,13 @@ async function check(permit, registry, generations) {
       status.launchId !== owner.launchId || !same(status.generations, generations) ||
       !['pid', 'bootId', 'startTime'].every(k => owner.owner[k] === self[k]) ||
       !same(await registry.read('bootstrap-issued.json'), s.issued)) fail('WORKER_BOOTSTRAP_SCOPE_CHANGED');
+  await registrationCheck(s, registry);
   const root = owner.context.workspace, stat = await fs.lstat(root.root);
   if (!stat.isDirectory() || stat.isSymbolicLink() || await fs.realpath(root.root) !== root.root ||
       String(stat.dev) !== root.dev || String(stat.ino) !== root.ino) fail('WORKER_BOOTSTRAP_SCOPE_CHANGED');
   return s;
 }
-async function createBootstrapScope({ registry, generations, launchId } = {}) {
+async function createBootstrapScope({ registry, generations, launchId, registrationId = null } = {}) {
   if (!require('./worker-instances.cjs').isInstanceRegistry(registry)) fail('WORKER_BOOTSTRAP_SCOPE_CHANGED');
   const owner = await registry.read('launch-owner.json'), status = await registry.read('launch-status.json');
   const ledger = await registry.inspect(), self = await processIdentity();
@@ -45,11 +56,24 @@ async function createBootstrapScope({ registry, generations, launchId } = {}) {
       !generations || Object.keys(generations).sort().join(',') !== 'controller,guard,worker' ||
       Object.entries(generations).some(([role, id]) => !ledger.entries.some(e => e.role === role && e.generationId === id && e.state === 'bound')))
     fail('WORKER_BOOTSTRAP_SCOPE_CHANGED');
-  const permit = Object.freeze({}), wall = Date.now(), budget = Math.min(15000, Date.parse(ledger.context.deadline) - wall);
+  const registration = registrationId === null ? null : await registry.read('native-registration-request.json');
+  if (registrationId !== null && (!registration || registration.registrationId !== registrationId ||
+      !recordMode(registration) || registration.contextHash !== hash(ledger.context) || registration.entriesHash !== hash(ledger.entries) ||
+      registration.launchId !== launchId || !same(registration.generations, generations))) fail('WORKER_BOOTSTRAP_SCOPE_CHANGED');
+  if (registration && !matchesRequests(registration, { controller: await registry.read('native-controller-request.json'),
+    guard: await registry.read('native-guard-request.json') })) fail('WORKER_BOOTSTRAP_SCOPE_CHANGED');
+  const permit = Object.freeze({}), wall = Date.now();
+  let budget = Math.min(15000, Date.parse(ledger.context.deadline) - wall);
+  if (registration) {
+    const left = require('./worker-submission.cjs').nativeLaunchBudget(owner.clockAnchor, registry.context,
+      require('./worker-activation.cjs').sampleClock());
+    if (!/^\d{1,20}$/.test(registration.untilMonotonicUs) || !Number.isFinite(Date.parse(registration.until))) fail('WORKER_BOOTSTRAP_SCOPE_CHANGED');
+    budget = Math.min(budget, Date.parse(registration.until) - wall, Number(BigInt(registration.untilMonotonicUs) - left.mono) / 1000);
+  }
   if (budget <= 0) fail('WORKER_BOOTSTRAP_PERMIT_INVALID');
-  const issued = { version: 1, permitId: crypto.randomUUID(), launchId, contextHash: hash(ledger.context), generations };
+  const issued = { ...(registration ? proofBinding(registration) : { version: 1 }), permitId: crypto.randomUUID(), launchId, contextHash: hash(ledger.context), generations, ...(registration ? { registrationId } : {}) };
   await once(registry, 'bootstrap-issued.json', issued);
-  const s = { registry, generations: JSON.parse(JSON.stringify(generations)), owner, issued, wall,
+  const s = { registry, registration, generations: JSON.parse(JSON.stringify(generations)), owner, issued, wall,
     untilWall: wall + budget, untilBoot: os.uptime() * 1000 + budget, taken: false, closed: false };
   permits.set(permit, s);
   return Object.freeze({ permit,
@@ -67,7 +91,7 @@ async function createBootstrapScope({ registry, generations, launchId } = {}) {
       if (Date.now() < s.wall || Date.now() >= s.untilWall || os.uptime() * 1000 >= s.untilBoot ||
           !same(await registry.read('launch-owner.json'), owner) || await registry.read('lease.json')) fail('WORKER_BOOTSTRAP_INCOMPLETE');
       if (!same(await registry.read('bootstrap-complete.json'), { ...issued, ...s.completed.summary })) fail('WORKER_BOOTSTRAP_INCOMPLETE');
-      await s.completed.recheck();
+      await registrationCheck(s, registry); await s.completed.recheck();
     },
     revoke() { s.closed = true; s.completed = null; }
   });
@@ -84,5 +108,18 @@ async function bootstrapReceipt(permit, registry, generations, summary, recheck)
       ![summary.bindingHash, summary.registrationHash].every(v => typeof v === 'string' && /^[a-f0-9]{64}$/.test(v))) fail('WORKER_BOOTSTRAP_INCOMPLETE');
   const receipt = Object.freeze({}); receipts.set(receipt, { permit, summary: Object.freeze({ ...summary }), recheck }); return receipt;
 }
-module.exports = { createBootstrapScope, consumeBootstrapPermit, bootstrapReceipt,
+async function bootstrapAssociation(permit, registry, generations) {
+  const s = await check(permit, registry, generations);
+  if (s.taken) fail('WORKER_BOOTSTRAP_PERMIT_USED');
+  if (!s.registration) return null;
+  const value = Object.freeze({ registrationId: s.issued.registrationId, permitId: s.issued.permitId,
+    launchId: s.issued.launchId, generations: Object.freeze({ ...s.generations }) });
+  associations.set(value, { registry, state: s }); return value;
+}
+function isBootstrapAssociation(value, registry) {
+  const a = associations.get(value), s = a?.state;
+  return a?.registry === registry && !s.closed && !s.taken && Date.now() >= s.wall && Date.now() < s.untilWall && os.uptime() * 1000 < s.untilBoot;
+}
+module.exports = { bootstrapAssociation, isBootstrapAssociation,
+  createBootstrapScope, consumeBootstrapPermit, bootstrapReceipt,
   isBootstrapPermit: value => permits.has(value) };

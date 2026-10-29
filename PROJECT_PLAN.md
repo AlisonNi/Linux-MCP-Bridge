@@ -1,12 +1,14 @@
 # LocalBridge Linux / RK3588 项目总计划与交接手册
 
+**2026-10-29 完成：支持家目录外的 TF 卡工作区。** 公网与 Coding 共用工作区路径预检，允许 `/media/usb0/reference` 等外部目录；外部父目录链检查到磁盘根，仅信任当前用户/root属主、拒绝符号链接及组/其他用户可写目录，工作区保持当前用户属主和700权限。运行代码/Node的HOME约束、凭据隔离、工作区相对路径及沙箱策略保持。新增3项回归，六文件相关67/67、npm run check及git diff --check通过。实际已登记的reference通过公网预检、Coding路径预检和真实bubblewrap只读探测，无需重复add或移动目录；未改配置、权限或卡内文件，未启停真实服务/开公网，未自动提交。指南第2.2节同步说明。
+
 **2026-10-29 完成：专用 tailscaled 残留 socket 就绪检查修复。** 采用方向1，ExecStartPost 不再凭文件存在判定就绪，持续等待本次受管 PID 持有监听 socket；保留私有作用域、二进制、bootId/startTicks、InvocationID/cgroup、持有者和600权限校验，不删除文件。无内核登记的残留/缺失路径超时报 SOCKET_NOT_READY，仍有登记但未核实持有者时报 SOCKET_HOLDER_UNVERIFIED。新增4项隔离回归，含真实子进程SIGKILL残留、移除/重建间隙、未知监听者保留和干净启动；针对性10/10、五文件相关57/57、npm run check及git diff --check通过。BEGINNER_GUIDE同步移除手工rm建议。本机仅只读核验：原daemon PID10753 active/running、static，socket 600且由MainPID持有，BackendState=Running、Self.Online=true、DNSName符合*.ts.net；按任务禁止真实daemon启停约束，未做真实unit强杀/重启验收，未开公网、改linger或自动提交。
 
 ## 2026-10-22 当前主线：完善LocalBridge自身，停止推进验收工程业务开发
 
 Owner明确纠正：继续完善的是本仓库LocalBridge MCP，不能把外部视觉工程的Host测试和业务研发当作本项目待办。此前C2真实工程只用于验证MCP完整开发链；C2-D旁支已停止，本轮不再修改`/home/cat/Projs/yolo/`。下方保留历史事实，不将其Python/CTest数量计入LocalBridge质量基线。
 
-**2026-10-29 最新：C3-A36已完成IR1实际登记接入的版本/绑定/失败矩阵设计，尚未接入gate或改变真实角色行为。核查发现v3请求、scope、coordinator和gate均固定旧策略，仅传布尔值会造成策略标识与行为不一致；候选采用显式v4请求和独立策略标识、严格格式分支，并绑定同一操作的两个角色及登记证明。旧默认模式不改，新增读取规则仍须具体确认后实现。既有IR1状态/ledger/诊断基线145/145（6.534秒）；原500ms成本独立追踪，不把设计当作修复。未启停真实unit或开公网，本次Git仅保存规划/评审及已完成的新手指南，既有代码改动保留未提交。** 各旧轮次结果仅代表对应历史。
+**2026-10-29 最新：C3-A37已按授权实现本机显式v4/IR1登记链路，默认v3旧策略保留；新记录及证明绑定同一操作和两份角色请求。新模式定向33/33（110.990秒）通过，含真实子角色正常发布的旧/新对照、混合策略拒绝、证明降级/改写、owner崩溃、撤权/角色退出与期限关闭。第一次相关组未取得完整汇总，保留中断日志和两项原500ms到期，不记整组通过；其余回归结果见下节。普通MCP/Jobs、真实unit与公网未接入；新功能仍是本机原型，不是正式命令跨重启保活上线。** 各旧轮次结果仅代表对应历史。
 
 **C3-A10最新增量：** 已完成共享原生策略生成与显式分阶段guard属性核验；最终验证记录见下方C3-A10。实际native start/通知发送及原生验收尚未交付。
 
@@ -436,6 +438,41 @@ C3-A应先解决的具体接线边界：①guard作为独立新进程时，如�
 1. 明确并实现三组之外的owner运行通道、guard待命/事件触发契约与控制器admission前生命周期登记。必须先解决“60秒执行预算从何时开始”、守卫本身退出由谁核实、owner消失时谁兜底，不能直接延长A6的guard RuntimeMax或把其当作常驻服务。涉及正式生命周期方案调整时提交具体评审，再实现原生start driver；当前只有代码注入driver，不接受任意远程可执行模块。
 2. 完成运行时后再做一次受限、真实本机合成unit验收：按原期限创建/登记/回退、原jobId维护接续、stop/panic/到期/撤权/硬退出；需具体维护范围确认，不随“继续”启停真实服务。
 3. 本机验收通过后，将正式执行后端统一接入普通bridge/lb，再分别验证Cloudflare Quick/Named和Funnel的连接/停止行为。最后讨论日常常驻/最后登录存活与公网窗口，不抢先做隧道使用体验旁支。
+
+### C3-A37：PR1显式策略与本机真实子角色登记（2026-10-29，已获具体授权）
+
+**授权及范围：** owner同意C3-A36方案，仅本机开发与回归；不操作真实unit、不接普通MCP/Jobs、不公开。本轮实现v4请求、新登记/证明绑定及实际子角色IR1，默认启动仍生成原v3。没有增加lb参数、远程MCP配置或自动模式切换，普通服务保持原后端；本机真实Node/私有RPC不等于真实systemd或公网验收。
+
+**实际实现与安全边界：**
+
+- 新增`src/worker-registration-policy.cjs`：冻结的两个固定模式，精确匹配v3/registration-readonly-v1与v4/registration-readonly-ir1-v1；固定键集合、角色、绑定策略、新旧登记记录结构与issued/commit绑定规则，不提供动态策略注册。未知版本、非法组合和额外字段拒绝。格式核验不是授权，原scope/进程/目录/权限/时钟核验继续执行。
+- `worker-native-control.cjs`、`worker-submission.cjs`、`worker-control-binding.cjs`、`worker-control-pair.cjs`支持明确的v4格式并保留旧格式；角色info返回其实际核实的策略，不用全局常量冒充。`worker-native-startup.cjs`只增加本机API的显式策略选择，默认旧策略；提交两角色与coordinator使用同一个固定选择，非法选择在创建owner/调度前拒绝。
+- `worker-control-registration.cjs`本机coordinator默认旧策略，先核查两角色spec/info/原requestHash并要求同一所选策略，再发布共享记录和prepare。新记录version2增加registrationPolicy与controlRequestHashes，绑定两份原请求；旧登记记录v1保持。混合角色或owner选择与角色不符时不发布登记记录、不发prepare。
+- `worker-registration-gate.cjs`仅由已核实spec选择IR1；新模式prepare及每次scope/view继续复核同一新record和两个请求，角色自己请求须与原spec相同。原paused串行操作仍共享一个budget，只有此阶段选用IR1；每次额外stat最多一次、state/ledger各一次、16次与全部原授权/截止保持。finished/registered不使用恢复reader，仍核对请求和record，不允许commit后悄悄改同伴请求。
+- `worker-bootstrap.cjs`新模式issued/complete用version2和registrationRequestHash绑定完整登记记录，原opaque permit/receipt及execution lease权限不变；每次新模式登记检查还复核当前两请求。gate对issued的严格字段、版本与hash再次核验；新commit同样version2并带同一hash，旧模式保留原version1。`worker-event-readiness.cjs`分新旧固定格式核验，只给只读review，不放行事件、READY、MCP或正常lease。
+- 失败仍保留unknown/原证据，不自动重发、不降级到旧模式、不抢锁或清不明lease。无授权缓存或新期限；新增I/O不能当作500ms提速。`package.json`补新模块与测试夹具静态检查。
+
+**关键真实场景：** 新测试夹具仅在测试argv显式`--require`时给自己的控制子进程增加私有IPC观测，生产入口没有测试hook或环境开关。它在子角色真实fd.stat返回后暂停最多1500ms，owner按原协调器真正rename发布，再释放原stat观察，未伪造文件属性、许可或成功响应。NAMED/CURRENT各做旧v3与新v4对照：旧模式无复核、拒绝且无commit；新模式原fd实际nlink从1到0，恰一次额外stat与一次重开，完整登记通过，admission/READY仍关闭。这是实际子角色证据，不再用父进程replica代替。
+
+**负例覆盖：** 两种管理层级的实际v4完成与完整启动/只读event-review；混合模式/owner选择不符在prepare前拒绝；prepare和finish ACK丢失保留unknown且不重发；record策略/同伴hash改写、issued与complete同时降级为旧格式、proof的record hash改写、commit降级及commit后同伴请求变化拒绝。另测原owner进程SIGKILL、owner/root/授权变化、controller/guard退出、finish nonce错误；均无新增commit/放行或自动接管。新模式独立1500ms暂停负例验证原截止关闭（不替换或延长旧500ms用例），原worker保持独立；A35恢复额度/异常属性/16次等单元继续回归。
+
+**测试记录：**
+
+| 运行 | 真实结果与限制 |
+|---|---|
+| 初始PR1过滤 | runner报告14/14（54.282秒），其中13项实际集成用例，另一个无匹配的policy文件占位不计作格式单元证据；后续完整选择执行全部格式断言。 |
+| 初次实际子角色交错 | 4/4，18.744秒；两位置×新旧模式真实对照，不冒充真实unit。 |
+| 首次相关组 | 运行中断：续接时runner/测试进程均不存在、没有related.json或完整统计，退出码及结束原因未确认；保留related.log，不声明整组通过。已产生日志含原short pause和DIAG1 timeout两项500ms到期。 |
+| 最终PR1定向 | **33/33，exit0，110.990秒，取消/跳过0**；含全部6项格式单元、真实子角色、完整启动与故障矩阵，源码/权限前后一致。 |
+| 剩余九文件回归 | 等运行结束后填写；不以该组或定向通过覆盖上述原始失败/中断。 |
+
+第一次中断后没有存活的worker测试入口进程；仅一个`.lb-ready-check-*`临时目录残留，已核对本次创建时间、UID/700、源码MARKER、唯一prototype和目录内合成root、无进程精确引用后清理；没有删除未知目录或业务数据。随后只补新故障矩阵与剩余范围，不为取得绿结果重跑两个500ms失败。全部证据均独立保留。
+
+最终定向命令：`nice -n 10 node --test --test-concurrency=1 --test-name-pattern=PR1 test/worker-registration-policy.test.cjs test/worker-control-registration.test.cjs test/worker-native-startup.test.cjs`。剩余组命令：`nice -n 10 node --test --test-concurrency=1 test/worker-native-control.test.cjs test/worker-staged.test.cjs test/worker-registration-policy.test.cjs test/worker-registration-timing.test.cjs test/worker-registration-state.test.cjs test/worker-registration-ledger.test.cjs test/worker-event-readiness.test.cjs test/worker-native-startup.test.cjs test/worker-registration-boundary.test.cjs`。实际Node路径`/home/cat/.local/opt/node-v24.21.0-linux-arm64/bin/node`，nice10串行，设备开始负载约0.68、可用内存约6.66GiB。
+
+私有证据：`~/.local/state/localbridge-linux/development-checks/registration-policy-integration-7f63b643-2317-4d84-8075-49a5d2ccbf64/`（700/600），pr1/child/pr1final原日志与命令/耗时/退出码/源码权限快照；related.log及related-interrupted.json保存中断和收尾；remaining、静态、服务只读快照、postcheck/summary另记完整结果。未运行全仓全量，不生成真实服务/公网验收结论。
+
+**下一C3-A38：** 首先按完整回归实际结果排查遗留短窗口成本，保留新/旧模式的同一固定阶段诊断、原500ms及所有拒绝断言；不延长期限、减少授权校验或重跑刷绿。IR1正常发布竞态已在显式本机模式得到恢复证据，但其它发布/权限异常继续严格拒绝，不宣称全部历史STATE_FILE同因。原生owner/guard事件通道、READY/admission和正式Jobs后端接入仍未交付，须按独立方案推进；不因本次登记通过就安装真实unit、开放公网或改自启/linger。
 
 ### C3-A36：IR1实际登记接入方案PR1（2026-10-29，仅设计、基线与Git文档保存）
 

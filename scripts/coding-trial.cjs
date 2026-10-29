@@ -8,6 +8,7 @@ const { init, modifyWorkspace } = require('../src/setup.cjs');
 const { loadConfig } = require('../src/config.cjs');
 const { createApp } = require('../src/server.cjs');
 const { AuditLog } = require('../src/audit.cjs');
+const { assertWorkspaceRoot } = require('../src/public.cjs');
 const { Client } = require('@modelcontextprotocol/sdk/client/index.js');
 const { StreamableHTTPClientTransport } = require('@modelcontextprotocol/sdk/client/streamableHttp.js');
 const { trialDeadline } = require('./funnel-trial.cjs');
@@ -28,13 +29,10 @@ async function checkRoot(root, stateParent) {
   if (typeof root !== 'string' || !path.isAbsolute(root) || /[\x00-\x1f\x7f]/.test(root)) fail('CODING_ROOT_INVALID');
   root = path.resolve(root);
   const home = os.homedir(), runtime = path.resolve(__dirname, '..');
-  if (root === home || !inside(home, root) || overlaps(root, runtime) || overlaps(root, STATE_ROOT) ||
+  if (root === home || root === path.parse(root).root || overlaps(root, runtime) || overlaps(root, STATE_ROOT) ||
       !inside(STATE_ROOT, stateParent) || stateParent === STATE_ROOT) fail('CODING_ROOT_SCOPE');
-  // Reject symlink aliases in both the project and credential ancestors.
-  for (let dir = root; ; dir = path.dirname(dir)) {
-    await trustedDirectory(dir, dir === root);
-    if (dir === home) break;
-  }
+  // Share the public preflight's trusted external-mount ancestry policy.
+  try { await assertWorkspaceRoot(root); } catch { fail('CODING_PATH_UNTRUSTED'); }
   return root;
 }
 

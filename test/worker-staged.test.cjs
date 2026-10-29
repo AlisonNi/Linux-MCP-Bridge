@@ -277,3 +277,15 @@ for (const held of [false, true]) test('staged runtime: actual independent owner
   }
   assert.equal(await fs.readFile(path.join(env.root, 'counter'), 'utf8'), 'x');
 });
+
+for (const backwards of ['wall', 'boot']) test(`owner bridge: ${backwards} rollback after forward progress poisons later actions without releasing the original lease`, async t => {
+  const time = { wall: Date.now(), boot: 10000 };
+  const f = await bridgeModel(t, { clock: { wall: () => time.wall, boot: () => time.boot } });
+  const lease = await f.proxy.acquire(f.generations);
+  time.wall += 100; time.boot += 100; await f.proxy.snapshot(lease);
+  time[backwards] -= 1;
+  await assert.rejects(f.proxy.snapshot(lease), /BUDGET_EXPIRED/);
+  time.wall += 200; time.boot += 200;
+  await assert.rejects(f.proxy.snapshot(lease), /BUDGET_EXPIRED/);
+  assert.equal(f.calls.length, 0); assert.ok(await f.registry.read('lease.json'));
+});

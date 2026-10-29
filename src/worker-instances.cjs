@@ -34,6 +34,14 @@ function parse(schema, value) { const r = schema.safeParse(value); if (!r.succes
 const inside = (a, b) => a === b || b.startsWith(a + '/');
 const registries = new WeakSet(), managers = new WeakMap();
 
+const PRIVATE_KINDS = Object.freeze({ 'ledger.json': 'LEDGER', 'launch-status.json': 'LAUNCH_STATE',
+  'launch-owner.json': 'OWNER', 'lease.json': 'LEASE', 'prototype.json': 'CONFIG',
+  'bootstrap-issued.json': 'BOOTSTRAP', 'bootstrap-complete.json': 'BOOTSTRAP' });
+function privateStateFailure(name, check) {
+  return Object.assign(new Error('WORKER_V2_PRIVATE_STATE_INVALID'), { code: 'WORKER_V2_PRIVATE_STATE_INVALID',
+    privateState: Object.freeze({ kind: Object.hasOwn(PRIVATE_KINDS, name) ? PRIVATE_KINDS[name] : 'OTHER', check }) });
+}
+
 class Registry {
   async check() {
     const s = await fs.lstat(this.directory);
@@ -43,21 +51,25 @@ class Registry {
       fail('WORKER_V2_PRIVATE_STATE_INVALID');
   }
   async read(name) {
-    await this.check(); let h;
+    await this.check(); let h, check = 'OPEN';
     try {
       h = await fs.open(path.join(this.directory, name), constants.O_RDONLY | constants.O_NOFOLLOW);
-      const s = await h.stat();
-      if (!s.isFile() || s.uid !== process.getuid() || (s.mode & 0o777) !== 0o600 || s.nlink !== 1 || s.size > MAX_BYTES)
-        fail('WORKER_V2_PRIVATE_STATE_INVALID');
+      check = 'STAT'; const s = await h.stat();
+      check = 'TYPE'; if (!s.isFile()) throw privateStateFailure(name, check);
+      check = 'ATTRIBUTES'; if (s.uid !== process.getuid() || (s.mode & 0o777) !== 0o600) throw privateStateFailure(name, check);
+      check = 'LINKS'; if (s.nlink !== 1) throw privateStateFailure(name, check);
+      check = 'SIZE'; if (s.size > MAX_BYTES) throw privateStateFailure(name, check);
       const buffer = Buffer.alloc(MAX_BYTES + 1); let size = 0;
+      check = 'READ';
       while (size < buffer.length) { const r = await h.read(buffer, size, buffer.length - size, null); if (!r.bytesRead) break; size += r.bytesRead; }
-      if (size > MAX_BYTES) fail('WORKER_V2_PRIVATE_STATE_INVALID');
-      return JSON.parse(buffer.subarray(0, size).toString('utf8'));
-    } catch (e) { if (e.code === 'ENOENT') return null; fail('WORKER_V2_PRIVATE_STATE_INVALID'); }
+      check = 'SIZE'; if (size > MAX_BYTES) throw privateStateFailure(name, check);
+      check = 'JSON'; return JSON.parse(buffer.subarray(0, size).toString('utf8'));
+    } catch (e) { if (e.code === 'ENOENT') return null; throw privateStateFailure(name, check); }
     finally { await h?.close(); }
   }
-  async ledger() {
-    const value = parse(ledgerSchema, await this.read('ledger.json'));
+  async ledger() { return this.validateLedger(await this.read('ledger.json')); }
+  validateLedger(raw) {
+    const value = parse(ledgerSchema, raw);
     if (!same(value.context, this.context)) fail('WORKER_V2_CONTEXT_CHANGED');
     const ids = new Set(), names = new Set(), active = new Set(), invocations = new Set();
     if (value.entries.filter(e => e.role === 'worker').length > 1) fail('WORKER_V2_LEDGER_INVALID');
@@ -71,9 +83,10 @@ class Registry {
     }
     return value;
   }
-  async lock(kind) {
+  async lock(kind, bootstrap = null) {
+    if (bootstrap !== null && (kind !== 'execution' || !require('./worker-bootstrap.cjs').isBootstrapAssociation(bootstrap, this))) fail('WORKER_BOOTSTRAP_PERMIT_INVALID');
     await this.check(); let h;
-    const record = { version: 2, kind, leaseId: crypto.randomUUID(), owner: await processIdentity() };
+    const record = { version: 2, kind, leaseId: crypto.randomUUID(), owner: await processIdentity(), ...(bootstrap ? { bootstrap } : {}) };
     try {
       h = await fs.open(path.join(this.directory, 'lease.json'), constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600);
       await h.writeFile(JSON.stringify(record)); await h.sync();
@@ -220,7 +233,8 @@ function createInstanceManager({ registry, driver, timeoutMs = 1500, budgetMs = 
       if (bootstrap && (observeRetired || allowRetired || !require('./worker-bootstrap.cjs').isBootstrapPermit(bootstrapPermit)))
         fail('WORKER_BOOTSTRAP_PERMIT_INVALID');
       if (!bootstrap) await startupGate();
-      const lock = await registry.lock('execution'), started = Date.now();
+      const association = bootstrap ? await require('./worker-bootstrap.cjs').bootstrapAssociation(bootstrapPermit, registry, ids) : null;
+      const lock = await registry.lock('execution', association), started = Date.now();
       let bootstrapCheck;
       try {
         if (bootstrap) bootstrapCheck = await require('./worker-bootstrap.cjs').consumeBootstrapPermit(bootstrapPermit, registry, ids);
@@ -236,7 +250,12 @@ function createInstanceManager({ registry, driver, timeoutMs = 1500, budgetMs = 
       if (s.entries.some(e => !e)) fail('WORKER_V2_GENERATION_UNREGISTERED');
       s.public = freeze({ version: 2, leaseId: lock.leaseId, generations: ids, cooperative: true });
       try { for (const e of s.entries) await inspect(s, e); }
-      catch { fail('WORKER_V2_ACQUIRE_UNVERIFIED'); }
+      catch (error) {
+        // Preserve the established refusal and durable lease, with only a fixed
+        // inner classification for the local coordinator. No raw exception escapes.
+        throw Object.assign(new Error('WORKER_V2_ACQUIRE_UNVERIFIED'), { code: 'WORKER_V2_ACQUIRE_UNVERIFIED',
+          operationCause: require('./worker-control-diagnostics.cjs').registrationFailureDiagnostic(error).cause });
+      }
       sessions.set(lock.leaseId, s); return s.public;
     },
     snapshot(lease) { return use(lease, async s => { const result = {}; for (const e of s.entries) result[e.role] = await inspect(s, e); return result; }); },

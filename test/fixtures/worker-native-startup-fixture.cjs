@@ -1,0 +1,84 @@
+'use strict';
+// Actual fixed entry children, injected manager and cgroup observations only.
+const fs = require('node:fs/promises');
+const os = require('node:os');
+const path = require('node:path');
+const crypto = require('node:crypto');
+const { spawn } = require('node:child_process');
+const { collectControlRefusal } = require('./worker-control-diagnostics.cjs');
+const { openInstanceRegistry } = require('../../src/worker-instances.cjs');
+const { processIdentity, MARKER, WorkerClient } = require('../../src/worker-prototype.cjs');
+const { authorizationFingerprint } = require('../../src/worker-guard.cjs');
+const { createSystemdInstanceDriver } = require('../../src/worker-systemd.cjs');
+const { createNativeStartup } = require('../../src/worker-native-startup.cjs');
+const { readControlInfo } = require('../../src/worker-control-observation.cjs');
+async function startupFixture(t, hierarchy = 'unified-v2', duration = 45000) {
+  const base = await fs.mkdtemp(path.join(os.tmpdir(), '.lb-native-startup-'));
+  const root = path.join(base, 'p'), directory = path.join(base, 's'), children = {}, props = {}, calls = [], queries = [];
+  t.after(async () => {
+    for (const c of Object.values(children)) if (c.child.exitCode === null && c.child.signalCode === null) c.child.kill('SIGTERM');
+    await Promise.all(Object.values(children).map(c => c.exited)); await fs.rm(base, { recursive: true, force: true });
+  });
+  await fs.mkdir(root, { mode: 0o700 }); await fs.mkdir(directory, { mode: 0o700 });
+  const st = await fs.stat(root), self = await processIdentity(), deadline = new Date(Date.now() + duration).toISOString(), uid = process.getuid();
+  const workspace = { id: 'native-startup-test', root, name: 'startup fixture', token: crypto.randomBytes(32).toString('hex'), enabled: true,
+    commands: true, write: true, shell: false, desktop: false };
+  const context = { bootId: self.bootId, workerRuntimeInstanceId: crypto.randomUUID(), workspace: { id: workspace.id, root, dev: String(st.dev), ino: String(st.ino) },
+    deadline, authorizationHash: authorizationFingerprint(workspace, Date.parse(deadline)) };
+  const registry = await openInstanceRegistry({ directory, context });
+  await fs.writeFile(path.join(directory, 'prototype.json'), JSON.stringify({ version: 2, prototype: { mode: MARKER, deadline }, workspaces: [workspace] }), { mode: 0o600 });
+  const own = `/user.slice/user-${uid}.slice/user@${uid}.service/app.slice/native-startup-owner.scope`;
+  const prefix = `/user.slice/user-${uid}.slice/user@${uid}.service/app.slice/`;
+  const mount = hierarchy === 'unified-v2' ? '/sys/fs/cgroup' : '/sys/fs/cgroup/systemd';
+  const groups = value => hierarchy === 'unified-v2' ? '0::' + value + '\n' : '1:name=systemd:' + value + '\n';
+  const f = { root, directory, registry, context, workspace, children, props, calls, queries, beforeSubmit: null, afterSubmit: null, beforeQuery: null };
+  const command = async (exe, args) => {
+    if (exe !== '/usr/bin/systemd-run' || args[0] !== '--user') throw new Error('FIXTURE_EXEC_REFUSED');
+    const unit = args.find(a => a.startsWith('--unit=')).slice(7), entry = (await registry.inspect()).entries.find(e => e.unit === unit);
+    if (!entry) throw new Error('FIXTURE_TARGET_REFUSED');
+    const role = entry.role; calls.push(role);
+    if (f.beforeSubmit) { const result = await f.beforeSubmit(role, args); if (result) return result; }
+    const offset = args.indexOf('--');
+    const child = spawn(args[offset + 1], args.slice(offset + 2), { stdio: ['ignore', 'pipe', 'pipe'] }); const diagnostic = collectControlRefusal(child.stderr);
+    const exited = new Promise(resolve => child.once('exit', resolve));
+    const ready = new Promise((resolve, reject) => {
+      let text = ''; const timer = setTimeout(() => reject(new Error('FIXTURE_ENTRY_TIMEOUT')), 3500);
+      child.once('exit', () => { clearTimeout(timer); reject(new Error('FIXTURE_ENTRY_EXIT')); });
+      child.stdout.on('data', b => { text += b; if (text.includes('\n')) { clearTimeout(timer); resolve(); } });
+    }).then(async () => {
+      const spec = await registry.read('native-' + role + '-request.json'), dispatch = role === 'worker' ? spec.dispatchMonotonicUs : spec.dispatch.monotonicUs;
+      const guard = role === 'guard';
+      props[role] = { Id: unit, LoadState: 'loaded', ActiveState: guard ? 'activating' : 'active', SubState: guard ? 'start' : 'running',
+        MainPID: String(child.pid), InvocationID: crypto.randomBytes(16).toString('hex'), ControlGroup: prefix + unit,
+        KillMode: 'control-group', Restart: 'no', UnitFileState: 'transient', BindsTo: '', PartOf: '', Requires: 'basic.target',
+        NoNewPrivileges: 'yes', SendSIGKILL: 'yes', UMask: '0077', Transient: 'yes', Type: guard ? 'notify' : 'exec', NotifyAccess: guard ? 'main' : 'none',
+        RuntimeMaxUSec: (role === 'worker' ? spec.runtimeMaxUs : spec.runtimeUs) + 'us', TimeoutStartUSec: guard ? spec.startupUs + 'us' : '1500ms',
+        TimeoutStopUSec: guard ? '5s' : '15s', InactiveExitTimestampMonotonic: dispatch,
+        ActiveEnterTimestampMonotonic: guard ? '0' : (BigInt(dispatch) + 1000n).toString() };
+    });
+    ready.catch(() => {}); children[role] = { child, exited, ready, diagnostic };
+    await f.afterSubmit?.(role); return { stdout: '', stderr: '' };
+  };
+  const query = async (exe, args) => {
+    if (exe !== '/usr/bin/systemctl' || args[0] !== '--user' || args[1] !== 'show') throw new Error('FIXTURE_NATIVE_ACTION_REFUSED');
+    const entry = (await registry.inspect()).entries.find(e => e.unit === args[2]); if (!entry || !children[entry.role]) throw new Error('FIXTURE_QUERY_REFUSED');
+    await children[entry.role].ready; queries.push(entry.role); await f.beforeQuery?.(entry.role);
+    return { stdout: Object.entries(props[entry.role]).map(([k, v]) => k + '=' + v).join('\n') + '\n', stderr: '' };
+  };
+  const readText = file => {
+    if (file === '/proc/self/cgroup') return groups(own);
+    if (file === '/proc/self/mountinfo') return hierarchy === 'unified-v2' ? '32 20 0:24 / /sys/fs/cgroup rw - cgroup2 cgroup rw\n' : '32 20 0:24 / /sys/fs/cgroup/systemd rw - cgroup cgroup rw,name=systemd\n';
+    if (file === mount + '/cgroup.procs') return process.pid + '\n';
+    for (const [role, c] of Object.entries(children)) {
+      if (file === '/proc/' + c.child.pid + '/cgroup') return groups(prefix + props[role].Id);
+      if (file === mount + prefix + props[role]?.Id + '/cgroup.procs') return c.child.pid + '\n';
+    }
+    return fs.readFile(file, 'utf8');
+  };
+  const readdir = async file => { if (Object.values(props).some(p => file === mount + p.ControlGroup)) return []; throw new Error('FIXTURE_PATH_REFUSED'); };
+  f.driver = createSystemdInstanceDriver({ registry, command: query, readText, readdir, stagedGuardPolicy: true });
+  f.command = command; f.startup = (options = {}) => createNativeStartup({ registry, command, driver: f.driver, ...options });
+  f.info = role => role === 'worker' ? new WorkerClient(path.join(directory, 'worker.sock'), workspace.token).call('info') : readControlInfo(path.join(directory, role + '-control.sock'), workspace.token);
+  return f;
+}
+module.exports = { startupFixture };

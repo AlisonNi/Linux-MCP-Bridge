@@ -9,6 +9,7 @@ const { isInstanceRegistry } = require('./worker-instances.cjs');
 const { isSystemdInstanceDriver } = require('./worker-systemd.cjs');
 const { createControlObservation, readControlInfo, controlBarrierRequest } = require('./worker-control-observation.cjs');
 const { inspectNativeControlStart, controlBindingHash, BINDING_POLICY } = require('./worker-native-control.cjs');
+const { registrationMode } = require('./worker-registration-policy.cjs');
 const fail = suffix => { const code = 'WORKER_CONTROL_BINDING_' + suffix; throw Object.assign(new Error(code), { code }); };
 async function once(registry, name, value) {
   await registry.check(); let file;
@@ -35,7 +36,7 @@ function createControlBinding({ registry, driver, rpcInfo = readControlInfo } = 
       }
       try {
         initial = await bounded(() => inspectNativeControlStart(registry, role));
-        if (initial.spec.version !== 2 || initial.spec.bindingPolicy !== BINDING_POLICY) fail('POLICY_REQUIRED');
+        if (!(initial.spec.version === 2 || registrationMode(initial.spec)) || initial.spec.bindingPolicy !== BINDING_POLICY) fail('POLICY_REQUIRED');
         await once(registry, 'native-' + role + '-binding-probe.json', { version: 1, requestHash: initial.requestHash, generationId: initial.entry.generationId });
         recordClaimed = true;
         const socketPath = path.join(registry.directory, role + '-control.sock');
