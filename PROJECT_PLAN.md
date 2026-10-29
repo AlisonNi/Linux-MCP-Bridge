@@ -8,7 +8,7 @@
 
 Owner明确纠正：继续完善的是本仓库LocalBridge MCP，不能把外部视觉工程的Host测试和业务研发当作本项目待办。此前C2真实工程只用于验证MCP完整开发链；C2-D旁支已停止，本轮不再修改`/home/cat/Projs/yolo/`。下方保留历史事实，不将其Python/CTest数量计入LocalBridge质量基线。
 
-**2026-10-29 最新：C3-A37已按授权实现本机显式v4/IR1登记链路，默认v3旧策略保留；新记录及证明绑定同一操作和两份角色请求。新模式定向33/33（110.990秒）通过，含真实子角色正常发布的旧/新对照、混合策略拒绝、证明降级/改写、owner崩溃、撤权/角色退出与期限关闭。第一次相关组未取得完整汇总，保留中断日志和两项原500ms到期，不记整组通过；其余回归结果见下节。普通MCP/Jobs、真实unit与公网未接入；新功能仍是本机原型，不是正式命令跨重启保活上线。** 各旧轮次结果仅代表对应历史。
+**2026-10-29 最新：C3-A37已按授权实现本机显式v4/IR1登记链路，默认v3旧策略保留；新记录及证明绑定同一操作和两份角色请求。新模式定向33/33（110.990秒）通过，含真实子角色正常发布的旧/新对照、混合策略拒绝、证明降级/改写、owner崩溃、撤权/角色退出与期限关闭。第一次相关组未取得完整汇总，保留中断日志和两项原500ms到期，不记整组通过；补跑九文件210/210（127.415秒）、门禁与格式13/13（1.924秒）通过，实际运行树只读权限预检通过；最初新增源文件664导致公网门禁拒绝的事实已补记，当前644，未恢复failed服务。普通MCP/Jobs、真实unit与公网未接入；新功能仍是本机原型，不是正式命令跨重启保活上线。** 各旧轮次结果仅代表对应历史。
 
 **C3-A10最新增量：** 已完成共享原生策略生成与显式分阶段guard属性核验；最终验证记录见下方C3-A10。实际native start/通知发送及原生验收尚未交付。
 
@@ -464,13 +464,21 @@ C3-A应先解决的具体接线边界：①guard作为独立新进程时，如�
 | 初次实际子角色交错 | 4/4，18.744秒；两位置×新旧模式真实对照，不冒充真实unit。 |
 | 首次相关组 | 运行中断：续接时runner/测试进程均不存在、没有related.json或完整统计，退出码及结束原因未确认；保留related.log，不声明整组通过。已产生日志含原short pause和DIAG1 timeout两项500ms到期。 |
 | 最终PR1定向 | **33/33，exit0，110.990秒，取消/跳过0**；含全部6项格式单元、真实子角色、完整启动与故障矩阵，源码/权限前后一致。 |
-| 剩余九文件回归 | 等运行结束后填写；不以该组或定向通过覆盖上述原始失败/中断。 |
+| 剩余九文件回归 | **210/210，exit0，127.415秒，取消/跳过0**；覆盖原生控制、bootstrap/staged、event-review、startup、边界、格式、状态/ledger和timing；源码/权限前后一致，不以该组或定向通过覆盖上述原始失败/中断。 |
+| 运行树权限与门禁补验 | **格式/门禁13/13，exit0，1.924秒**，含真实loopback SDK，不是公网测试；实际src/node_modules/Node只读预检在自建私有空目录通过，目录随后删除。 |
+| 静态 | npm run check、新增/修改测试及夹具语法、git diff --check通过；最终模式复核新模块和两个新测试文件均644。 |
 
 第一次中断后没有存活的worker测试入口进程；仅一个`.lb-ready-check-*`临时目录残留，已核对本次创建时间、UID/700、源码MARKER、唯一prototype和目录内合成root、无进程精确引用后清理；没有删除未知目录或业务数据。随后只补新故障矩阵与剩余范围，不为取得绿结果重跑两个500ms失败。全部证据均独立保留。
 
 最终定向命令：`nice -n 10 node --test --test-concurrency=1 --test-name-pattern=PR1 test/worker-registration-policy.test.cjs test/worker-control-registration.test.cjs test/worker-native-startup.test.cjs`。剩余组命令：`nice -n 10 node --test --test-concurrency=1 test/worker-native-control.test.cjs test/worker-staged.test.cjs test/worker-registration-policy.test.cjs test/worker-registration-timing.test.cjs test/worker-registration-state.test.cjs test/worker-registration-ledger.test.cjs test/worker-event-readiness.test.cjs test/worker-native-startup.test.cjs test/worker-registration-boundary.test.cjs`。实际Node路径`/home/cat/.local/opt/node-v24.21.0-linux-arm64/bin/node`，nice10串行，设备开始负载约0.68、可用内存约6.66GiB。
 
 私有证据：`~/.local/state/localbridge-linux/development-checks/registration-policy-integration-7f63b643-2317-4d84-8075-49a5d2ccbf64/`（700/600），pr1/child/pr1final原日志与命令/耗时/退出码/源码权限快照；related.log及related-interrupted.json保存中断和收尾；remaining、静态、服务只读快照、postcheck/summary另记完整结果。未运行全仓全量，不生成真实服务/公网验收结论。
+
+**运行目录权限与服务状态异常：** 首次创建`worker-registration-policy.cjs`时继承宿主umask，文件是664（私有证据中的mode=436），未在首次写入后及时校验。真实普通服务日志于16:30:55以PUBLIC_UNTRUSTED_PATH拒绝该文件，exit78且不自动重启；这是本轮漏检，不归为网络/Tailscale故障，也不削弱门禁。最终定向及后续回归时该文件已为644（mode=420），当前确认644；两份新测试/夹具亦收紧为644。没有使用宽权限绕过，没有启动/停止真实服务。首次额外实际预检把临时空根放在state下，因该现有祖先组可写而拒绝；保留失败并核实错误位置，仅把自己新建的空测试根改放家目录下700目录，完整运行树只读预检通过并移除空根，未改变state祖先权限或共享配置。
+
+**真实状态收尾：** 中途只读快照普通MCP为inactive/MainPID0，结束为failed/MainPID0，原因如上；不能写成服务状态完全保持。Tailscale daemon仍为原PID10753 active，Linger=no，三lab unit未安装、v2列表空、6793/18793/18794无监听。只读读取固定退出码及日志分类，不取址、不输出token、不恢复或公开服务。实际业务目录权限/新公网连接未验收，本机权限预检成功不等于已恢复服务。今后新增运行源码先核实600/644及完整运行树门禁，再安排任何已授权维护。
+
+**Git保存：** 开发期间已出现外部提交`a9cef1a`，包含本轮代码、既有worker依赖及另行文档清理；当前源码已在该提交中。保留其历史及文件删除，不回滚/改写，也不将其全部改动归为本轮新增。最终仅追加PROJECT_PLAN与集中评审中的实际验证/状态/下一步记录。新手指南保持使用文档，不重新写入这些开发编号或测试过程。
 
 **下一C3-A38：** 首先按完整回归实际结果排查遗留短窗口成本，保留新/旧模式的同一固定阶段诊断、原500ms及所有拒绝断言；不延长期限、减少授权校验或重跑刷绿。IR1正常发布竞态已在显式本机模式得到恢复证据，但其它发布/权限异常继续严格拒绝，不宣称全部历史STATE_FILE同因。原生owner/guard事件通道、READY/admission和正式Jobs后端接入仍未交付，须按独立方案推进；不因本次登记通过就安装真实unit、开放公网或改自启/linger。
 
