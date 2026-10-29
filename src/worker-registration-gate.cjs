@@ -26,7 +26,11 @@ function createRegistrationGate({ registry, role, initial, spec, own, validateBu
   async function recordMatches(record) {
     if (recordMode(record) !== mode) return false;
     if (!mode.identityRecheck) return true;
-    const specs = { controller: await registry.read('native-controller-request.json'), guard: await registry.read('native-guard-request.json') };
+    const [controller, guard] = await readGroup([
+      () => registry.read('native-controller-request.json'),
+      () => registry.read('native-guard-request.json')
+    ]);
+    const specs = { controller, guard };
     return same(specs[role], spec) && matchesRequests(record, specs);
   }
   let used = false, state = null, timer, busy = false, last, disposed = false, queued = 0;
@@ -64,7 +68,9 @@ function createRegistrationGate({ registry, role, initial, spec, own, validateBu
     ]);
     if (!same(owner, initial.owner) ||
         !same(request, spec) || !same(registration, state.record) || !await recordMatches(registration)) fail('SCOPE_CHANGED');
-    for (const expected of [initial.owner.owner, own]) {
+    // Opt-in v4 may overlap independent identities, draining both before an
+    // error. Preserve the default v3 observation order, including early refusal.
+    const processes = [initial.owner.owner, own].map(expected => async () => {
       const [live, status] = await readGroup([
         () => processIdentity(expected.pid),
         () => fs.readFile('/proc/' + expected.pid + '/status', 'utf8')
@@ -72,7 +78,9 @@ function createRegistrationGate({ registry, role, initial, spec, own, validateBu
       const uid = status.match(/^Uid:\s+(\d+)\s+(\d+)\s+(\d+)\s+(\d+)\s*$/m);
       if (!['pid', 'bootId', 'startTime'].every(k => live[k] === expected[k]) || ['Z', 'X'].includes(live.state) ||
           !uid || uid.slice(1).some(v => Number(v) !== process.getuid())) fail();
-    }
+    });
+    if (mode.identityRecheck) await readGroup(processes);
+    else for (const read of processes) await read();
     const root = registry.context.workspace;
     const [st, resolved] = await readGroup([() => fs.lstat(root.root), () => fs.realpath(root.root)]);
     if (!st.isDirectory() || st.isSymbolicLink() || resolved !== root.root ||
