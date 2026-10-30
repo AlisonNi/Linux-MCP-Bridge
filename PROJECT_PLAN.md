@@ -8,7 +8,9 @@
 
 Owner明确纠正：继续完善的是本仓库LocalBridge MCP，不能把外部视觉工程的Host测试和业务研发当作本项目待办。此前C2真实工程只用于验证MCP完整开发链；C2-D旁支已停止，本轮不再修改`/home/cat/Projs/yolo/`。下方保留历史事实，不将其Python/CTest数量计入LocalBridge质量基线。
 
-**2026-10-30 最新：C3-A43已按owner具体授权完成仅本机显式v5/LIR1接入，相关15文件519/519（616.949秒）及静态检查通过，fail/cancelled/skipped均0；源码与测试前后摘要一致。控制请求5与登记/证明3贯穿真实Node子角色、私有RPC及替身manager，默认v3、原v4含义保持；新增reader能力及共享budget私有匹配。未接普通MCP/Jobs、不启停真实unit、不公开、不改业务/QA/账号/linger，正式跨MCP重启保活仍未交付。最终结果见下方C3-A43。**
+**2026-10-30 最新：C3-A44完成三策略短窗口对照与拒绝日志写入修复。已复现默认stderr关闭会让诊断写入触发异步未处理错误、子进程exit1且未到清理标记；现消费fd写入失败，新增4项回归。相关八文件302/302（51.896秒）及静态检查通过，但两组窗口对照为7/8、6/8，原500ms握手仍失败，不能报整体全绿。三策略正常登记共6/6；短窗口观测的两ACK仅3/6，截止关闭检查不等于握手通过。下一C3-A45仅本机进一步细分paused核验成本，不放宽期限、额度或权限。未启停服务、开公网或改普通MCP/Jobs。**
+
+**2026-10-30 前一步：C3-A43已按owner具体授权完成仅本机显式v5/LIR1接入，相关15文件519/519（616.949秒）及静态检查通过，fail/cancelled/skipped均0；源码与测试前后摘要一致。控制请求5与登记/证明3贯穿真实Node子角色、私有RPC及替身manager，默认v3、原v4含义保持；新增reader能力及共享budget私有匹配。未接普通MCP/Jobs、不启停真实unit、不公开、不改业务/QA/账号/linger，正式跨MCP重启保活仍未交付。最终结果见下方C3-A43。**
 
 **2026-10-30 前一步：C3-A42完成实际角色的PR2/LIR1显式策略与证明绑定评审方案，并补两项旧格式能力注入拒绝测试。格式组8/8（0.370秒）、相关六文件264/264（20.216秒）及静态检查通过。候选控制请求v5/登记与证明v3尚未实现；本次仅测试与文档，无生产src变化。方案包含reader能力/共享budget与策略匹配检查，当前普通v3/v4不选择账本复核。C3-A43实际子角色接入超出此前reader授权，须具体确认后实施；不启停服务、不公开，也不宣称跨MCP重启保活上线。**
 
@@ -450,6 +452,63 @@ C3-A应先解决的具体接线边界：①guard作为独立新进程时，如�
 1. 明确并实现三组之外的owner运行通道、guard待命/事件触发契约与控制器admission前生命周期登记。必须先解决“60秒执行预算从何时开始”、守卫本身退出由谁核实、owner消失时谁兜底，不能直接延长A6的guard RuntimeMax或把其当作常驻服务。涉及正式生命周期方案调整时提交具体评审，再实现原生start driver；当前只有代码注入driver，不接受任意远程可执行模块。
 2. 完成运行时后再做一次受限、真实本机合成unit验收：按原期限创建/登记/回退、原jobId维护接续、stop/panic/到期/撤权/硬退出；需具体维护范围确认，不随“继续”启停真实服务。
 3. 本机验收通过后，将正式执行后端统一接入普通bridge/lb，再分别验证Cloudflare Quick/Named和Funnel的连接/停止行为。最后讨论日常常驻/最后登录存活与公网窗口，不抢先做隧道使用体验旁支。
+
+### C3-A44：短窗口对照与拒绝日志稳定性修复（2026-10-30，仅本机）
+
+**范围：** 按A43下一项，使用现有安全诊断和少量nice=10串行真实子进程/私有RPC对照核查三策略，保留管理器替身。未启动真实unit/公网、未改业务/QA/外部工程/网络/账号/linger，未安装依赖。这里的500ms是本机worker原型的共同登记暂停窗口，不是普通MCP公网连接期限或用户命令超时。普通MCP/Jobs仍未接此原型。
+
+| 核查项 | 结论及实际处理 |
+|---|---|
+| 默认拒绝日志输出错误 | **已确认并修复。** 原默认writer使用`process.stderr.write`，外围try/catch只接同步错误，stderr流的异步error仍可能成为未处理异常。独立子进程在已初始化stderr后关闭fd2再报告拒绝，exit1、未输出后续清理标记。当前改用`fs.write(2, line, callback)`消费异步fd失败，沿用已有timing writer写法；不在stdout回退输出、不重试、不改变一次性报告/格式/分类及原stop调用。 |
+| 原500ms两个严格用例 | **仍未解决。** 两轮分别7/8、6/8；第一轮DIAG1 timeout在pause前置ECONNRESET，第二轮short absolute pause与DIAG1 timeout都在该前置失败。旧测试及断言原样保留，未延长期限、删除或跳过。 |
+| 本机核验耗时与共同预算 | **已取得新样本。** 第二角色没有新的500ms：第一轮v4 controller约295ms、guard起始仅余194ms，约199ms后到期；guard server timing停在paused，未到ack，双方CLOCK_BUDGET。此样本发生于本机私有socket，无外网参与，定位到原截止内核验成本/波动，不能笼统归因公网不稳。 |
+| 正常登记 | 两轮三策略正常15秒上限登记**6/6**成功，两角色报告完整response-finished时序；READY/admission/deployment仍false。这是小样本，不能据此保证长期稳定。 |
+| 两类故障的因果 | fd错误缺陷有独立确定性复现；**没有证据证明它造成历史500ms失败**。短窗口样本失败前未见拒绝日志，不能用日志修复宣称性能问题解决，也不能用两次样本给模式排名。 |
+
+**实际修改文件：**
+
+- `src/worker-control-diagnostics.cjs`：仅替换默认拒绝日志writer；保持已有注入writer、固定字段、隐私过滤与控制流程，不修改gate、scope、许可、证明、恢复额度或期限。
+- `test/worker-control-diagnostics.test.cjs`：新增4项，覆盖未初始化/已初始化stderr关闭、真实stderr pipe断开后的子进程继续清理、正常输出只一次且可由旧parser验证。前后对照为原exit1/未到标记→修复后exit0/cleanup-reached；不是实机systemd清理验收。
+- `test/worker-control-registration.test.cjs`：新增6项，三策略各一项短窗口**观测**和一项正常登记**验收**。短窗口只验证请求过的角色在原期限后关闭、保留CLOCK_BUDGET或到期前置拒绝证据、无bootstrap/commit/lease且worker仍在线；单独输出bothAcknowledged/acks，不能把关闭检查通过计为握手成功。非到期/未知故障仍使观测测试失败。原两个严格500ms用例未改，失败照实计入。
+
+**两轮短窗口观测（均原500ms，不续期）：**
+
+| 策略 | 第一轮ACK数 | 第二轮ACK数 | 解释 |
+|---|---|---|---|
+| v3默认 | 2 | 2 | 第一轮最终ACK仅剩约4ms，第二轮约18ms；没有充分余量。 |
+| v4/IR1 | 1 | 1 | guard均在paused核验期间被原截止关闭；失败时剩余约-5/-6ms。 |
+| v5/LIR1 | 2 | 1 | 第二轮controller约254ms，guard起始余191ms，约197ms后到期；不能将新恢复策略等同于保证短窗口性能。 |
+
+上述6次短窗口观测都完成截止/不放行检查，但**仅3次取得两份ACK，登记完成均为false**。正常登记6次另行验证，不能和截止观测混成“12次登记通过”。时间是客户端及serverTiming的不同采样边界，不能精确相减推算每个系统调用成本。serverTiming的paused区间包含多次作用域/状态/账本核查；具体I/O子阶段瓶颈尚未采到，下一步才做细分。
+
+**执行与结果：**
+
+| 检查 | 结果 |
+|---|---|
+| 修改后初始诊断/时序两文件 | 26/26，exit0，1.144秒；随后追加pipe测试，已被最终八文件覆盖，不能当作最终完整测试量。 |
+| 窗口对照第一轮 | **7/8，exit1，38.560秒**；1项旧DIAG1 timeout前置失败。 |
+| 窗口对照第二轮 | **6/8，exit1，36.852秒**；2项旧short/DIAG1 timeout前置失败。未继续重跑到绿。 |
+| 最终相关八文件 | **302/302，exit0，51.896秒**；诊断/时序/策略/state/ledger/boundary/native-control/control-observation，fail/cancelled/skipped均0；不包含两个严格500ms用例，不能覆盖上两行的失败。 |
+| 静态 | npm run check exit0（7.674秒）；修改文件node --check、文档bash块bash -n、权限/diff与最终快照核对通过。 |
+
+各组有重叠，不相加为全量；未运行全仓全量、真实systemd或公网MCP测试。两组窗口及最终八文件测试期间各自src/test内容与权限摘要保持一致。日志与summary保存在`~/.local/state/localbridge-linux/development-checks/registration-window-ec7f225c-fd87-40e4-812c-f60e099b4b78/`，目录700、文件600，保留before-fix复现、两个失败轮次原始日志/ACK时序、全部命令/退出码/耗时及快照，不保存业务凭据。
+
+```bash
+LB_NODE=/home/cat/.local/opt/node-v24.21.0-linux-arm64/bin/node
+nice -n 10 "$LB_NODE" --test --test-concurrency=1 \
+  --test-name-pattern='A44 window observation|A44 normal registration|short absolute pause|DIAG1: original control reports timeout' \
+  test/worker-control-registration.test.cjs
+nice -n 10 "$LB_NODE" --test --test-concurrency=1 \
+  test/worker-control-diagnostics.test.cjs test/worker-registration-timing.test.cjs \
+  test/worker-registration-policy.test.cjs test/worker-registration-state.test.cjs \
+  test/worker-registration-ledger.test.cjs test/worker-registration-boundary.test.cjs \
+  test/worker-native-control.test.cjs test/worker-control-observation.test.cjs
+PATH=/home/cat/.local/opt/node-v24.21.0-linux-arm64/bin:$PATH npm run check
+```
+
+开始load约0.25、available约6.7GiB；所有功能测试串行，无硬件/摄像头/NPU、工程复制或生产负载。普通MCP/私有daemon开始及结束只读核验均inactive/MainPID0，Linger=no；6793/18793/18794无监听，未恢复服务或公开入口。已有功能不等于当前在线。
+
+**下一C3-A45：** 仅本机测试进程/fixture内，为paused作用域、state reader、ledger reader增加固定分类的耗时与调用计数，对原v3/v4/v5少量串行采样；不输出路径、身份或令牌，不接远程接口。先定位原授权检查、重复I/O与文件发布的具体成本，再判断哪些独立读取可在不缓存授权/身份、不减少前后核验、不扩大16次/重开额度和原期限的条件下优化。现有500ms仍可能失败，保持严格用例。涉及门禁/并发生命周期、许可或恢复边界变化的方案先具体讨论；本任务不自动实施，owner/guard事件、READY、真实manager与正式保活接入仍后置。
 
 ### C3-A43 / PR2：显式v5/LIR1实际角色接入（2026-10-30，已授权，仅本机）
 

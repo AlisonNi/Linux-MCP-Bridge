@@ -1434,3 +1434,53 @@ for (const policy of [
   for (const file of ['native-registration-request.json', 'bootstrap-issued.json', 'native-registration-commit.json'])
     assert.equal(await f.registry.read(file), null);
 });
+
+// Measurements are deliberately distinct from handshake acceptance: a failed
+// short-window ACK is reported as such, never counted as successful registration.
+for (const policy of [REGISTRATION_POLICY, IR1_REGISTRATION_POLICY, LIR1_REGISTRATION_POLICY]) {
+  test(`A44 window observation: ${policy} retains the original 500ms cutoff`, async t => {
+    const f = await fixture(t, 'unified-v2', policy), observations = [];
+    let handshake = null, failure = null;
+    try { handshake = await pause(f, 500, x => x, value => observations.push(value)); }
+    catch (error) { failure = error; }
+    const record = await f.registry.read('native-registration-request.json');
+    assert.ok(record); assert.ok(observations.length <= 6);
+    await new Promise(resolve => setTimeout(resolve, Math.max(0, Date.parse(record.until) - Date.now()) + 100));
+    const requested = observations.filter(r => r.outcome === 'request').map(r => r.role);
+    for (const role of requested) {
+      let timer;
+      try { await Promise.race([f.controls[role].exited, new Promise((_, reject) => {
+        timer = setTimeout(() => reject(new Error('A44_CLOSE_TIMEOUT')), 2500);
+      })]); } finally { clearTimeout(timer); }
+      await assert.rejects(f.controls[role].info());
+      assert.ok(['CLOCK_BUDGET', 'REGISTRATION_CHECK'].includes(f.controls[role].diagnostic()?.reason),
+        JSON.stringify({ policy, role, refusal: f.controls[role].diagnostic() }));
+    }
+    const acks = observations.filter(r => r.outcome === 'ack').length;
+    if (handshake) { assert.equal(acks, 2); assert.equal(failure, null); }
+    else {
+      assert.ok(failure); assert.ok(acks < 2); assert.ok(f.pauseFailure);
+      // Do not turn a non-expiry failure into an accepted timeout observation.
+      assert.ok(f.pauseFailure.remainingMs <= 0 || requested.some(role => f.controls[role].diagnostic()?.reason === 'CLOCK_BUDGET'));
+    }
+    for (const name of ['bootstrap-issued.json', 'bootstrap-complete.json', 'native-registration-commit.json', 'lease.json'])
+      assert.equal(await f.registry.read(name), null);
+    assert.equal((await f.info()).runtimeInstanceId, f.context.workerRuntimeInstanceId);
+    const report = { policy, windowMs: 500, bothAcknowledged: !!handshake, acks, observations,
+      serverTiming: f.timings(), refusals: f.refusals(), registrationCompleted: false };
+    assert.ok(!JSON.stringify(report).includes(f.workspace.token)); assert.ok(!JSON.stringify(report).includes(f.directory));
+    t.diagnostic(JSON.stringify({ windowObservation: report }));
+  });
+  test(`A44 normal registration: ${policy} reports timing and retains closed admission`, async t => {
+    const f = await fixture(t, 'unified-v2', policy), result = await f.coordinator().register();
+    assert.equal(result.status, 'verified', JSON.stringify({ result, refusals: f.refusals() }));
+    for (const role of ['controller', 'guard']) {
+      const timing = f.controls[role].timing();
+      assert.equal(timing?.outcome, 'response-finished'); assert.equal(timing.ended.length, 6);
+    }
+    for (const flag of ['readyNotificationSent', 'controllerAdmitted', 'deploymentReady']) assert.equal(result[flag], false);
+    const report = { policy, registrationCompleted: true, serverTiming: f.timings(), refusals: f.refusals() };
+    assert.ok(!JSON.stringify(report).includes(f.workspace.token)); assert.ok(!JSON.stringify(report).includes(f.directory));
+    t.diagnostic(JSON.stringify({ normalRegistrationObservation: report }));
+  });
+}

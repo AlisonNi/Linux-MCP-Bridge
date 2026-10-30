@@ -903,6 +903,12 @@ start必须返回读回的完整原代描述，ready必须证明同代、原runt
 
 A7最终本机结果：十一文件针对性182/182（185.711秒）、全量537/537（492.280秒）通过，fail/cancelled/skipped均0，源码/权限前后及两轮间一致。静态和最终diff通过，实机只读核对原服务/daemon保持inactive、无v2 unit/相关端口/fixture残留。原始日志、命令与私有索引集中在PROJECT_PLAN A7；没有真实systemd启动/停止或公网动作，长窗口运行时与正式后端接入未交付。
 
+### C3-A44：短窗口对照及拒绝日志修复（2026-10-30）
+
+独立子进程复现了默认process.stderr.write异步error不受同步try/catch保护：关闭stderr后原exit1且未到清理标记。默认拒绝writer改用fs.write回调消费fd失败，保留一次性报告/隐私过滤/原格式、无stdout回退或重试，不改门禁与截止。补4项关闭/断开pipe/正常输出回归，另补三模式各一项截止观测与一项正常登记验收；观测明确记录ACK数而非假称握手通过。
+
+两组对照7/8（38.560秒）、6/8（36.852秒），失败仍为原严格500ms前置；三策略正常登记共6/6。六次短窗观测仅3次有两ACK，另3次guard在paused核验期间因共同原截止关闭；没有公网参与。日志缺陷与历史短窗失败因果未证实，不能据修复宣称性能根治。最终相关八文件302/302（51.896秒）、静态检查通过，不掩盖两组窗口失败。无取消/跳过；具体ACK/时序表、真实命令与私有证据见PROJECT_PLAN C3-A44。下一C3-A45仅本机细分核验I/O成本，维持原权限、额度和期限；未接普通MCP/Jobs、启停真实unit或开公网。
+
 ### C3-A43 / PR2：显式v5本机实际角色接入（2026-10-30）
 
 已获owner具体授权并实现。固定新策略registration-readonly-lir1-v1只由本机owner显式选择；request5、record/issued/complete/commit3通过既有封闭helper绑定两原角色请求及完整record，默认v3与原v4含义保持。native入口三处版本/策略检查一起更新，不允许未知模式退到binding-only。gate仅新模式选择ledger补查；scope通过不可伪造的私有reader元数据核对能力，新模式任一reader存在须同budget配对，皆空仍严格读。原state/ledger各一次重开、state16、补查一次、原权限/身份/截止与unknown lease规则保持。

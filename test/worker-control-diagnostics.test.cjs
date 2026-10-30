@@ -172,3 +172,46 @@ test('LIR1: recheck details round-trip only as bounded ledger diagnostics', () =
     assert.equal(parseControlRefusal('LB_CONTROL_REFUSAL ' + JSON.stringify({ ...parsed, ledgerObservation: { point, check, raw: 'secret' } })), null);
   }
 });
+
+for (const initialized of [false, true]) test(`A44: closed stderr initialized=${initialized} cannot bypass refusal cleanup`, () => {
+  const { spawnSync } = require('node:child_process');
+  const script = "const fs=require('node:fs');" + (initialized ? 'const output=process.stderr;' : '') +
+    "fs.closeSync(2);const reporter=require(process.argv[1]).createControlRefusalReporter('guard');" +
+    "reporter.report('timer','paused',{code:'WORKER_REGISTRATION_CLOCK_BUDGET'});" +
+    "reporter.report('poll','paused',new Error('secret'));setImmediate(()=>process.stdout.write('cleanup-reached'));";
+  const r = spawnSync(process.execPath, ['-e', script, require.resolve('../src/worker-control-diagnostics.cjs')],
+    { encoding: 'utf8', timeout: 3000, maxBuffer: 4096 });
+  assert.equal(r.status, 0); assert.equal(r.signal, null); assert.equal(r.stdout, 'cleanup-reached');
+  assert.equal(r.stderr, '');
+});
+test('A44: default refusal writer emits once and preserves the validated wire format', () => {
+  const { spawnSync } = require('node:child_process');
+  const script = "const r=require(process.argv[1]).createControlRefusalReporter('controller');" +
+    "r.report('poll','paused',{code:'WORKER_REGISTRATION_CLOCK_BUDGET'});r.report('timer','paused',new Error('secret'));";
+  const r = spawnSync(process.execPath, ['-e', script, require.resolve('../src/worker-control-diagnostics.cjs')],
+    { encoding: 'utf8', timeout: 3000, maxBuffer: 4096 });
+  assert.equal(r.status, 0); assert.equal(r.stdout, '');
+  const lines = r.stderr.trim().split('\n'); assert.equal(lines.length, 1);
+  assert.deepEqual(parseControlRefusal(lines[0]), { version: 1, role: 'controller', stage: 'poll', phase: 'paused', reason: 'CLOCK_BUDGET' });
+});
+test('A44: a disconnected stderr pipe cannot turn refusal reporting into an uncaught process error', async t => {
+  const { spawn } = require('node:child_process');
+  const script = "const initialized=process.stderr;process.send('ready');process.once('message',()=>{" +
+    "require(process.argv[1]).createControlRefusalReporter('guard').report('timer','paused',{code:'WORKER_REGISTRATION_CLOCK_BUDGET'});" +
+    "setImmediate(()=>{process.stdout.write('cleanup-reached');process.disconnect();});});";
+  const child = spawn(process.execPath, ['-e', script, require.resolve('../src/worker-control-diagnostics.cjs')],
+    { stdio: ['ignore', 'pipe', 'pipe', 'ipc'] });
+  const closed = new Promise(resolve => child.once('close', (code, signal) => resolve({ code, signal })));
+  t.after(async () => { if (child.exitCode === null && child.signalCode === null) child.kill('SIGTERM'); await closed; });
+  let out = '', timer;
+  child.stdout.on('data', b => { out = (out + b.toString()).slice(0, 512); });
+  child.once('message', message => {
+    assert.equal(message, 'ready');
+    child.stderr.once('close', () => { if (child.connected) child.send('report'); });
+    child.stderr.destroy();
+  });
+  try {
+    const result = await Promise.race([closed, new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('PIPE_CHECK_TIMEOUT')), 3000); })]);
+    assert.deepEqual(result, { code: 0, signal: null }); assert.equal(out, 'cleanup-reached');
+  } finally { clearTimeout(timer); }
+});

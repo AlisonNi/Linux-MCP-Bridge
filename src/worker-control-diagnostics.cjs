@@ -101,7 +101,10 @@ function registrationFailureDiagnostic(error) {
   } catch {}
   return { cause, operationCause };
 }
-function createControlRefusalReporter(role, write = line => process.stderr.write(line)) {
+// Consume asynchronous fd errors as well as synchronous failures: logging must
+// not bypass the caller's original stop/cleanup path when stderr is closed.
+const writeRefusal = line => require('node:fs').write(2, line, () => {});
+function createControlRefusalReporter(role, write = writeRefusal) {
   if (!ROLES.includes(role) || typeof write !== 'function') throw new Error('WORKER_CONTROL_DIAGNOSTIC_OPTIONS_INVALID');
   let sent = false;
   return Object.freeze({ report(stage, phase, error) {
