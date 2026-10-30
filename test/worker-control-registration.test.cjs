@@ -1128,3 +1128,33 @@ for (const reject of [false, true]) test(`A38: v4 request pair ${reject ? 'drain
   } finally { release.release(); f.registry.read = original; }
   await unchangedRegistration(f, gate, record);
 });
+
+for (const point of ['NAMED', 'CURRENT']) for (const policy of [REGISTRATION_POLICY, IR1_REGISTRATION_POLICY])
+  test(`A39: actual child ledger ${point} ${policy} reports its unchanged refusal`, async t => {
+    const f = await fixture(t, 'unified-v2', policy, { childProbe: { role: 'controller' } });
+    const probe = f.controls.controller.probe, rename = fs.rename; let published = false;
+    fs.rename = async function(from, to) {
+      const value = await rename.call(this, from, to);
+      if (to === path.join(f.directory, 'ledger.json')) { published = true; probe.send({ probe: 'release' }); }
+      return value;
+    };
+    try {
+      const result = await f.coordinator(null, { barrierRequest: async (...args) => {
+        const value = await controlBarrierRequest(...args);
+        if (args[0].endsWith('guard-control.sock') && args[2] === 'prepare-registration') {
+          probe.send({ probe: 'arm', point, kind: 'ledger' }); await probe.wait('armed');
+          assert.equal((await probe.wait('paused')).links, 1);
+        }
+        return value;
+      } }).register();
+      assert.equal(published, true); assert.equal(result.status, 'unverified');
+      await assert.rejects(f.controls.controller.info());
+      const refusal = f.controls.controller.diagnostic();
+      assert.equal(refusal?.reason, 'LEDGER_OBSERVATION', JSON.stringify({ refusal, result, events: probe.events }));
+      assert.deepEqual(refusal.ledgerObservation, { point, check: 'IDENTITY' });
+      assert.equal(probe.events.some(e => ['rechecked', 'reopened'].includes(e.probe)), false);
+      assert.equal(await f.registry.read('native-registration-commit.json'), null);
+      assert.equal(result.controllerAdmitted, false); assert.equal(result.readyNotificationSent, false);
+      t.diagnostic(JSON.stringify({ actualLedgerChild: { point, policy, refusal } }));
+    } finally { fs.rename = rename; probe.send({ probe: 'release' }); }
+  });

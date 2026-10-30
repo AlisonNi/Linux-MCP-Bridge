@@ -217,6 +217,25 @@ test('owner bridge: an unknown active lease after owner action failure is not re
   await assert.rejects(f.bridge.verifyGuardExit(), /LEASE_HELD/); assert.ok(await f.registry.read('lease.json'));
 });
 
+// Fixture cleanup only: a verified-live child can exit before kill(2).
+async function stopFixtureGuard(guard, live, kill = (pid, signal) => process.kill(pid, signal)) {
+  if (!await live(guard)) return;
+  try { kill(guard.pid, 'SIGTERM'); }
+  catch (error) { if (error.code === 'ESRCH') return; throw error; }
+  for (let i = 0; i < 100 && await live(guard); i++) await new Promise(r => setTimeout(r, 10));
+}
+test('A39: fixture cleanup tolerates exit between identity probe and signal, but preserves other failures', async () => {
+  const guard = { pid: 740003 }; let calls = 0;
+  await stopFixtureGuard(guard, async () => true, (pid, signal) => {
+    assert.equal(pid, guard.pid); assert.equal(signal, 'SIGTERM'); calls++;
+    throw Object.assign(new Error('already exited'), { code: 'ESRCH' });
+  });
+  assert.equal(calls, 1);
+  const denied = Object.assign(new Error('not permitted'), { code: 'EPERM' });
+  await assert.rejects(stopFixtureGuard(guard, async () => true, () => { throw denied; }), error => error === denied);
+  await stopFixtureGuard(guard, async () => false, () => { throw new Error('must not signal'); });
+});
+
 for (const held of [false, true]) test('staged runtime: actual independent owner SIGKILL ' +
   (held ? 'preserves its unknown lease and refuses takeover' : 'triggers real guard fallback and stops the original MCP worker'), async t => {
   const env = await createFixture({ deadlineMs: 45000 }), info = await env.client.call('info'), ctrl = await controller(env, info);
@@ -229,9 +248,12 @@ for (const held of [false, true]) test('staged runtime: actual independent owner
   };
   function sameKey(a, b) { return a.pid === b.pid && a.bootId === b.bootId && a.startTime === b.startTime; }
   t.after(async () => {
-    if (child.exitCode === null && child.signalCode === null) child.kill('SIGTERM'); await ownerExit;
-    if (await live(guard)) { process.kill(guard.pid, 'SIGTERM'); for (let i = 0; i < 100 && await live(guard); i++) await new Promise(r => setTimeout(r, 10)); }
-    await ctrl.close(); await env.close();
+    try {
+      if (child.exitCode === null && child.signalCode === null) child.kill('SIGTERM'); await ownerExit;
+      await stopFixtureGuard(guard, live);
+    } finally {
+      try { await ctrl.close(); } finally { await env.close(); }
+    }
   });
   function reply(field, send) {
     return new Promise((resolve, reject) => {

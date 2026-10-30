@@ -106,3 +106,98 @@ test('RR1: a genuine reader from another registry cannot select the scope except
   const { nativeLaunchScope } = require('../src/worker-submission.cjs');
   await assert.rejects(nativeLaunchScope(b.registry, { role: 'controller', registrationView: true, pausedLedgerReader: a.reader() }), /SCOPE_CHANGED/);
 });
+
+for (const [point, index] of [['NAMED', 2], ['CURRENT', 3]]) test(`A39: actual ledger publication at ${point} preserves refusal and identifies the observation`, async t => {
+  const f = await fixture(t), reader = f.reader(), original = fs.open;
+  let opens = 0, closes = 0, unlinked = false;
+  fs.open = async function(file, ...args) {
+    const h = await original.call(this, file, ...args);
+    if (file !== f.file) return h;
+    opens++;
+    const stat = h.stat.bind(h), close = h.close.bind(h); let calls = 0;
+    h.stat = async () => {
+      const observed = await stat();
+      if (++calls === index) {
+        assert.equal(observed.nlink, 1); await f.replace(); unlinked = (await stat()).nlink === 0;
+      }
+      return observed;
+    };
+    h.close = async () => { closes++; return close(); };
+    return h;
+  };
+  let error;
+  try { await assert.rejects(reader.inspect(), e => { error = e; return e.code === 'WORKER_PAUSED_LEDGER_UNVERIFIED'; }); }
+  finally { fs.open = original; }
+  const report = { point, code: error.code, opens, closes, unlinked };
+  t.diagnostic(JSON.stringify({ actualLedgerPublication: report }));
+  assert.deepEqual(report, { point, code: 'WORKER_PAUSED_LEDGER_UNVERIFIED', opens: 1, closes: 1, unlinked: true });
+  assert.deepEqual(await fs.readFile(f.file), f.document); // Genuine atomic publication of unchanged, valid data.
+  assert.deepEqual(error.ledgerObservation, { point, check: 'IDENTITY' });
+  assert.ok(Object.isFrozen(error.ledgerObservation));
+});
+
+for (const [point, type, index] of [['BEFORE', 'stat', 1], ['AFTER', 'stat', 2], ['FINAL', 'stat', 3],
+  ['NAMED', 'lstat', 1], ['CURRENT', 'lstat', 2]]) {
+  for (const check of ['TYPE', 'UID', 'MODE', 'SIZE', 'LINKS', ...(['NAMED', 'CURRENT'].includes(point) ? ['IDENTITY'] : [])]) {
+    test(`A39: ${point}/${check} preserves the original code, closes and never reopens`, async t => {
+      const f = await fixture(t), reader = f.reader(), open = fs.open, lstat = fs.lstat;
+      let opens = 0, closes = 0, stats = 0, named = 0;
+      const change = value => ({ ...value, isFile: () => check !== 'TYPE' && value.isFile(),
+        ...(check === 'UID' ? { uid: process.getuid() + 1 } : {}),
+        ...(check === 'MODE' ? { mode: (value.mode & ~0o777) | 0o644 } : {}),
+        ...(check === 'SIZE' ? { size: 65537 } : {}), ...(check === 'LINKS' ? { nlink: 2 } : {}),
+        ...(check === 'IDENTITY' ? { ino: value.ino + 1 } : {}) });
+      fs.open = async function(file, ...args) {
+        const h = await open.call(this, file, ...args);
+        if (file !== f.file) return h;
+        opens++; const stat = h.stat.bind(h), close = h.close.bind(h);
+        h.stat = async () => { const st = await stat(); return type === 'stat' && ++stats === index ? change(st) : st; };
+        h.close = async () => { closes++; return close(); }; return h;
+      };
+      fs.lstat = async function(file, ...args) {
+        const st = await lstat.call(this, file, ...args);
+        return type === 'lstat' && file === f.file && ++named === index ? change(st) : st;
+      };
+      let error;
+      try { await assert.rejects(reader.inspect(), e => { error = e; return e.code === 'WORKER_PAUSED_LEDGER_' + (point === 'BEFORE' ? 'FILE_INVALID' : 'UNVERIFIED'); }); }
+      finally { fs.open = open; fs.lstat = lstat; }
+      assert.deepEqual(error.ledgerObservation, { point, check }); assert.equal(opens, 1); assert.equal(closes, 1);
+      const { createControlRefusalReporter, parseControlRefusal } = require('../src/worker-control-diagnostics.cjs');
+      let line; createControlRefusalReporter('guard', value => { line = value; }).report('poll', 'paused', error);
+      assert.deepEqual(parseControlRefusal(line).ledgerObservation, { point, check });
+      assert.ok(!line.includes(f.file)); assert.ok(Buffer.byteLength(line) < 512);
+    });
+  }
+}
+test('A39: buffer growth is distinguished without another read attempt', async t => {
+  const f = await fixture(t), open = fs.open; let closes = 0, opens = 0;
+  fs.open = async function(file, ...args) {
+    const h = await open.call(this, file, ...args); if (file !== f.file) return h;
+    opens++; const stat = h.stat.bind(h), close = h.close.bind(h); let changed = false;
+    h.stat = async () => {
+      const st = await stat(); if (!changed) { changed = true; await fs.writeFile(file, Buffer.alloc(65537)); } return st;
+    };
+    h.close = async () => { closes++; return close(); }; return h;
+  };
+  try { await assert.rejects(f.reader().inspect(), { code: 'WORKER_PAUSED_LEDGER_UNVERIFIED', ledgerObservation: { point: 'BUFFER', check: 'SIZE' } }); }
+  finally { fs.open = open; }
+  assert.equal(opens, 1); assert.equal(closes, 1);
+});
+test('A39: reentry identifies BUSY while the original read completes without poisoning the reader', async t => {
+  const f = await fixture(t), reader = f.reader(), check = f.registry.check;
+  const { signal } = require('./fixtures/worker-registration-profile.cjs');
+  const entered = signal(), release = signal(); let held = false, first;
+  f.registry.check = async function() {
+    if (!held) { held = true; entered.release(); await release.wait(); }
+    return check.call(this);
+  };
+  try {
+    first = reader.inspect(); await entered.wait();
+    await assert.rejects(reader.inspect(), { code: 'WORKER_PAUSED_LEDGER_UNVERIFIED', ledgerObservation: { point: 'ENTRY', check: 'BUSY' } });
+  } finally { release.release(); if (first) await first; f.registry.check = check; }
+  assert.equal((await reader.inspect()).version, 2);
+});
+test('A39: invalid reader options retain their old error code and a fixed input detail', () => {
+  assert.throws(() => createPausedLedgerReader({ registry: {}, validate() {}, entries: [] }), {
+    code: 'WORKER_PAUSED_LEDGER_UNVERIFIED', ledgerObservation: { point: 'OPTIONS', check: 'INPUT' } });
+});

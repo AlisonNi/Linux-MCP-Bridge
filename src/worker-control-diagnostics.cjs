@@ -39,6 +39,23 @@ function stateFileDetail(value) {
   } catch {}
   return null;
 }
+// Optional ledger detail supplements existing reasons; it grants no recovery.
+const LEDGER_POINTS = Object.freeze({
+  OPTIONS: ['INPUT'], ENTRY: ['BUSY'], BUFFER: ['SIZE'],
+  BEFORE: ['TYPE', 'UID', 'MODE', 'SIZE', 'LINKS'], AFTER: ['TYPE', 'UID', 'MODE', 'SIZE', 'LINKS'],
+  FINAL: ['TYPE', 'UID', 'MODE', 'SIZE', 'LINKS'],
+  NAMED: ['TYPE', 'UID', 'MODE', 'SIZE', 'LINKS', 'IDENTITY'], CURRENT: ['TYPE', 'UID', 'MODE', 'SIZE', 'LINKS', 'IDENTITY']
+});
+const LEDGER_REASONS = ['LEDGER_OBSERVATION', 'LEDGER_FILE'];
+function ledgerObservationDetail(value) {
+  try {
+    const point = value?.point, check = value?.check;
+    if (value && Object.keys(value).sort().join(',') === 'check,point' && typeof point === 'string' &&
+        Object.hasOwn(LEDGER_POINTS, point) && LEDGER_POINTS[point].includes(check))
+      return Object.freeze({ point, check });
+  } catch {}
+  return null;
+}
 // Coordinator-only causes. Never copy an exception message, path or arbitrary code.
 const REGISTRATION_CODES = Object.freeze({
   WORKER_CONTROL_REGISTRATION_BUSY: 'COORDINATOR_BUSY',
@@ -93,6 +110,9 @@ function createControlRefusalReporter(role, write = line => process.stderr.write
     if (reason === 'STATE_FILE') {
       try { const detail = stateFileDetail(error?.stateFile); if (detail) record.stateFile = detail; } catch {}
     }
+    if (LEDGER_REASONS.includes(reason)) {
+      try { const detail = ledgerObservationDetail(error?.ledgerObservation); if (detail) record.ledgerObservation = detail; } catch {}
+    }
     try { write(PREFIX + JSON.stringify(record) + '\n'); } catch {} // Logging must never block the original stop path.
   } });
 }
@@ -100,13 +120,18 @@ function parseControlRefusal(line) {
   if (typeof line !== 'string' || Buffer.byteLength(line) > 512 || !line.startsWith(PREFIX)) return null;
   try {
     const r = JSON.parse(line.slice(PREFIX.length));
-    const keys = Object.keys(r).sort().join(','), hasDetail = Object.hasOwn(r, 'stateFile');
-    if (keys !== (hasDetail ? 'phase,reason,role,stage,stateFile,version' : 'phase,reason,role,stage,version') || r.version !== 1 ||
+    const keys = Object.keys(r).sort().join(','), hasDetail = Object.hasOwn(r, 'stateFile'), hasLedger = Object.hasOwn(r, 'ledgerObservation');
+    if (keys !== (hasDetail ? 'phase,reason,role,stage,stateFile,version' : hasLedger ? 'ledgerObservation,phase,reason,role,stage,version' : 'phase,reason,role,stage,version') || r.version !== 1 ||
         !ROLES.includes(r.role) || !STAGES.includes(r.stage) || !PHASES.includes(r.phase) || !REASONS.includes(r.reason)) return null;
     if (hasDetail) {
       const detail = stateFileDetail(r.stateFile);
       if (r.reason !== 'STATE_FILE' || !detail) return null;
       r.stateFile = detail;
+    }
+    if (hasLedger) {
+      const detail = ledgerObservationDetail(r.ledgerObservation);
+      if (!LEDGER_REASONS.includes(r.reason) || !detail) return null;
+      r.ledgerObservation = detail;
     }
     return Object.freeze(r);
   } catch { return null; }

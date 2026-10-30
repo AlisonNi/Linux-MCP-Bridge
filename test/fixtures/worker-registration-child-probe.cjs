@@ -2,12 +2,15 @@
 // Test preload only, selected explicitly by the fixture's argv. No production hook.
 const fs = require('node:fs/promises');
 const path = require('node:path');
-const file = path.join(process.argv[3], 'launch-status.json'), open = fs.open;
+let file = path.join(process.argv[3], 'launch-status.json');
+const open = fs.open;
 let point = null, index = 0, handles = 0, resume, armed = false;
 const send = value => process.send?.(value);
 process.on('message', message => {
   if (message?.probe === 'arm' && !armed && ['NAMED', 'CURRENT'].includes(message.point)) {
-    armed = true; point = message.point; index = point === 'NAMED' ? 2 : 3; send({ probe: 'armed' });
+    armed = true;
+    if (message.kind === 'ledger') file = path.join(process.argv[3], 'ledger.json');
+    point = message.point; index = point === 'NAMED' ? 2 : 3; send({ probe: 'armed' });
   } else if (message?.probe === 'release') resume?.();
 });
 fs.open = async function(name, ...args) {

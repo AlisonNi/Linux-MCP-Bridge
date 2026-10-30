@@ -114,3 +114,49 @@ test('IR1: fixed recheck points remain bounded and reject arbitrary details', ()
     assert.equal(parseControlRefusal('LB_CONTROL_REFUSAL ' + JSON.stringify({ ...parsed, stateFile: { point, check: 'RETRY' } })), null);
   }
 });
+
+test('A39: optional ledger detail round-trips, legacy records and reasons remain unchanged', () => {
+  for (const [code, reason] of [['WORKER_PAUSED_LEDGER_UNVERIFIED', 'LEDGER_OBSERVATION'], ['WORKER_PAUSED_LEDGER_FILE_INVALID', 'LEDGER_FILE']]) {
+    for (const detail of [undefined, { point: 'NAMED', check: 'IDENTITY' }, { point: 'CURRENT', check: 'MODE' },
+      { point: 'ENTRY', check: 'BUSY' }, { point: 'OPTIONS', check: 'INPUT' }, { point: 'BUFFER', check: 'SIZE' }]) {
+      let line; createControlRefusalReporter('controller', x => { line = x; }).report('poll', 'paused', {
+        code, ledgerObservation: detail, message: 'secret /home/private', stack: 'secret' });
+      const parsed = parseControlRefusal(line);
+      assert.equal(parsed.reason, reason); assert.deepEqual(parsed.ledgerObservation, detail);
+      if (detail) assert.ok(Object.isFrozen(parsed.ledgerObservation));
+      assert.ok(Buffer.byteLength(line) < 512); assert.ok(!line.includes('secret')); assert.ok(!line.includes('/home'));
+    }
+  }
+});
+test('A39: forged, mixed, hostile or arbitrary ledger metadata is excluded or rejected', () => {
+  for (const detail of [null, { point: 'NAMED', check: 'secret' }, { point: '__proto__', check: 'MODE' },
+    { point: 'BUFFER', check: 'MODE' }, { point: 'ENTRY', check: 'IDENTITY' },
+    { point: 'NAMED', check: 'IDENTITY', path: '/home/secret' }, { get point() { throw new Error('secret'); }, check: 'MODE' }]) {
+    let line;
+    assert.doesNotThrow(() => createControlRefusalReporter('guard', x => { line = x; }).report('poll', 'paused', {
+      code: 'WORKER_PAUSED_LEDGER_UNVERIFIED', ledgerObservation: detail }));
+    const parsed = parseControlRefusal(line); assert.equal(parsed.reason, 'LEDGER_OBSERVATION'); assert.equal(parsed.ledgerObservation, undefined);
+    assert.ok(!line.includes('secret'));
+    if (!Object.getOwnPropertyDescriptor(detail || {}, 'point')?.get)
+      assert.equal(parseControlRefusal('LB_CONTROL_REFUSAL ' + JSON.stringify({ ...parsed, ledgerObservation: detail })), null);
+  }
+  let reads = 0, line;
+  createControlRefusalReporter('guard', x => { line = x; }).report('poll', 'paused', {
+    code: 'WORKER_PAUSED_LEDGER_UNVERIFIED', ledgerObservation: {
+      get point() { return ++reads === 1 ? 'CURRENT' : 'secret'; }, check: 'IDENTITY' } });
+  const parsed = parseControlRefusal(line); assert.equal(reads, 1); assert.equal(parsed.ledgerObservation.point, 'CURRENT');
+  for (const change of [{ reason: 'CLOCK_BUDGET' }, { stateFile: { point: 'NAMED', check: 'IDENTITY' } }, { token: 'secret' }])
+    assert.equal(parseControlRefusal('LB_CONTROL_REFUSAL ' + JSON.stringify({ ...parsed, ...change })), null);
+  let hostile;
+  assert.doesNotThrow(() => createControlRefusalReporter('guard', x => { hostile = x; }).report('poll', 'paused', {
+    code: 'WORKER_PAUSED_LEDGER_UNVERIFIED', get ledgerObservation() { throw new Error('secret'); } }));
+  assert.equal(parseControlRefusal(hostile).ledgerObservation, undefined);
+});
+test('A39: bounded chunk collector keeps only the sanitized ledger observation', () => {
+  let line; createControlRefusalReporter('guard', x => { line = x; }).report('poll', 'paused', {
+    code: 'WORKER_PAUSED_LEDGER_UNVERIFIED', ledgerObservation: { point: 'NAMED', check: 'IDENTITY' } });
+  const stream = new PassThrough(), read = collectControlRefusal(stream);
+  stream.write('private text must be discarded\n'); stream.write(line.slice(0, 19)); stream.end(line.slice(19));
+  assert.deepEqual(read().ledgerObservation, { point: 'NAMED', check: 'IDENTITY' });
+  assert.ok(!JSON.stringify(read()).includes('private'));
+});

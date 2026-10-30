@@ -8,7 +8,9 @@
 
 Owner明确纠正：继续完善的是本仓库LocalBridge MCP，不能把外部视觉工程的Host测试和业务研发当作本项目待办。此前C2真实工程只用于验证MCP完整开发链；C2-D旁支已停止，本轮不再修改`/home/cat/Projs/yolo/`。下方保留历史事实，不将其Python/CTest数量计入LocalBridge质量基线。
 
-**2026-10-29 最新：C3-A38完成显式v4的受限并行读取与8项针对性回归，默认v3保持原串行检查及提前拒绝。最终登记重点组50/51（179.639秒），唯一失败为原500ms握手超时；相关九文件210/210（147.219秒）、静态检查与实际运行树只读权限预检通过。未根治短窗口或正常登记的偶发拒绝，不宣称全量通过。原服务failed/MainPID0、daemon PID10753 active、Linger=no及无相关监听保持；未启停真实unit或开放公网。详细中途失败、收窄决定、证据与下一优先项见C3-A38。**
+**2026-10-30 最新：C3-A39完成账本拒绝诊断与受控复现，修复测试清理ESRCH竞态；代码/测试于10月29日完成，今日核验持久证据并收尾。新增39项诊断及交错用例通过，另新增清理用例并取得staged全文件22/22。登记重点组53/55（两项原500ms超时）；扩展十文件254/256（旧模式状态身份拒绝及已修复的清理错误），不记为全绿。原子发布触发账本NAMED/CURRENT身份拒绝的机制已复现，但历史每次失败仍不能回溯定因。恢复规则、默认v3/v4、普通Jobs未改；当前真实MCP/daemon均inactive/MainPID0，未恢复或公开。下一步先评审限定账本复核方案。**
+
+**2026-10-29 前一步：C3-A38完成显式v4的受限并行读取与8项针对性回归，默认v3保持原串行检查及提前拒绝。最终登记重点组50/51（179.639秒），唯一失败为原500ms握手超时；相关九文件210/210（147.219秒）、静态检查与实际运行树只读权限预检通过。未根治短窗口或正常登记的偶发拒绝，不宣称全量通过。原服务failed/MainPID0、daemon PID10753 active、Linger=no及无相关监听保持；未启停真实unit或开放公网。详细中途失败、收窄决定、证据与下一优先项见C3-A38。**
 
 **2026-10-29 前一步：C3-A37已按授权实现本机显式v4/IR1登记链路，默认v3旧策略保留；新记录及证明绑定同一操作和两份角色请求。新模式定向33/33（110.990秒）通过，含真实子角色正常发布的旧/新对照、混合策略拒绝、证明降级/改写、owner崩溃、撤权/角色退出与期限关闭。第一次相关组未取得完整汇总，保留中断日志和两项原500ms到期，不记整组通过；补跑九文件210/210（127.415秒）、门禁与格式13/13（1.924秒）通过，实际运行树只读权限预检通过；最初新增源文件664导致公网门禁拒绝的事实已补记，当前644，未恢复failed服务。普通MCP/Jobs、真实unit与公网未接入；新功能仍是本机原型，不是正式命令跨重启保活上线。** 各旧轮次结果仅代表对应历史。
 
@@ -441,6 +443,59 @@ C3-A应先解决的具体接线边界：①guard作为独立新进程时，如�
 2. 完成运行时后再做一次受限、真实本机合成unit验收：按原期限创建/登记/回退、原jobId维护接续、stop/panic/到期/撤权/硬退出；需具体维护范围确认，不随“继续”启停真实服务。
 3. 本机验收通过后，将正式执行后端统一接入普通bridge/lb，再分别验证Cloudflare Quick/Named和Funnel的连接/停止行为。最后讨论日常常驻/最后登录存活与公网窗口，不抢先做隧道使用体验旁支。
 
+### C3-A39：账本拒绝的精确诊断与真实发布复现（2026-10-29开发/测试，2026-10-30收尾）
+
+**交付：** 完成A38计划中的P0证据任务，并修复扩展回归发现的测试清理缺陷。没有改变账本拒绝条件、重开次数、16次state读取上限、原500/650ms、授权或租约；没有把新诊断当作恢复机制上线。
+
+**核查结论：**
+
+1. 正常原子发布也能触发保守拒绝：已打开旧ledger，刚完成`fd.stat()`，owner用`rename`发布新ledger；下一次按路径检查得到新inode，但此前stat结果仍是旧inode且nlink=1。现有reader仅在实际观察到旧fd失链时允许原有一次重开，因此这里仍拒绝。这与恶意权限变化、重复进入reader不同，过去却可能同为LEDGER_OBSERVATION。
+2. 在父进程reader用相同输入做修改前后对照：真实发布相同有效内容，原错误码、一次打开/一次关闭、不重开、旧fd实际失链均保持；改动前只缺诊断字段，改动后精确给出NAMED/IDENTITY或CURRENT/IDENTITY。另在真实控制子进程中，新旧两策略×两个位置共4项均复现同类拒绝，使用原coordinator发布ledger，没有伪造stat结果或许可。
+3. v4的IR1目前覆盖状态文件，不覆盖上述ledger身份复核，不能把状态恢复通过等同于账本也恢复。历史日志只有粗分类，无法反推每次LEDGER_OBSERVATION都发生在这两个位置；本次确认失败机制，未确认历史全部根因。
+4. 扩展组的`event review: proof change`在fixture正常登记前置就被旧模式STATE_FILE/CURRENT/IDENTITY拒绝，尚未执行proof改写，不属于“错误证明被接受”。该遗留项保留，没有换默认策略或改测试预期来刷绿。
+
+**主要修改：**
+
+- `src/worker-registration-ledger.cjs`：保留原错误码、校验顺序与I/O，仅给自有拒绝错误附加冻结的`ledgerObservation={point,check}`。区分BEFORE/AFTER/FINAL/NAMED/CURRENT的类型、UID、600模式、大小、链接及路径身份；另标记OPTIONS/INPUT、ENTRY/BUSY、BUFFER/SIZE。原生I/O/JSON异常、数据与重开限额错误仍走原路径，不伪造更细原因。
+- `src/worker-control-diagnostics.cjs`：为原LEDGER_OBSERVATION/LEDGER_FILE私有拒绝记录增加可选固定字段；旧记录与reason兼容。严格白名单、双详情/额外字段/不匹配reason拒绝，512字节上限及一次性best-effort输出保持；不输出路径、PID、inode、原始异常、令牌或stack。没有改公网MCP工具schema。
+- 三个测试文件及`test/fixtures/worker-registration-child-probe.cjs`新增39项：27项文件属性/身份矩阵、两项真实rename对照、buffer增长/重入/非法选项、恶意详情/旧记录/分块收集，以及四项真实子角色发布。只有测试argv显式加载probe时，可选择固定的ledger文件；默认状态文件测试和1500ms暂停上限保持，不提供生产开关。
+- `test/worker-staged.test.cjs`：原after-hook先确认guard存活再发SIGTERM，两者之间guard可能自然退出，导致kill报ESRCH并跳过ctrl/env清理。测试专用helper仅将ESRCH当作已退出；EPERM等仍抛出，原100×10ms等待保持，finally确保后续资源清理。新增确定性退出竞态/其它错误/已退出不发信号用例。未修改生产stop/panic或进程管理。
+
+**实际验证（Node24、nice=10、单并发，原日志保留）：**
+
+| 阶段 | 结果 | 边界/失败 |
+|---|---|---|
+| 修改前真实rename红测试 | 0/2，0.518秒，exit1 | 原拒绝、一次打开/关闭及真实失链断言已通过；仅新增detail断言失败 |
+| 初步ledger/诊断完整文件 | 30/30，1.673秒，exit0 | 此时尚未加完全部矩阵 |
+| A39诊断/真实子进程定向 | 39/39，22.761秒，exit0 | 不包含随后新增的清理用例 |
+| 登记重点组 | 53/55，251.018秒，exit1 | 两项失败均为原500ms（short absolute及DIAG1 timeout）的guard握手ECONNRESET；不延时、不重跑刷绿 |
+| 扩展十文件 | 254/256，148.025秒，exit1 | 上述旧模式状态文件拒绝，以及staged after-hook的kill ESRCH；不能记整组通过 |
+| 修复清理后staged完整文件 | 22/22，17.527秒，exit0 | 包含新增确定性清理测试、真实owner SIGKILL及未知lease拒绝；未重跑event用例冒充已修复 |
+| 静态/权限 | 通过 | npm run check、7个修改JS文件node --check、git diff --check；实际源码/依赖assertPublicReady只读预检通过，自建700空测试根已移除 |
+| 次日继续核验 | 源码/模式相同 | 七个代码/夹具/测试文件与测试后SHA-256及644权限快照一致，不重复跑长测试或更新历史计数 |
+
+复现诊断与清理测试：
+
+```bash
+LB_NODE=/home/cat/.local/opt/node-v24.21.0-linux-arm64/bin/node
+nice -n 10 "$LB_NODE" --test --test-concurrency=1 --test-name-pattern='A39:' \
+  test/worker-registration-ledger.test.cjs test/worker-control-diagnostics.test.cjs \
+  test/worker-control-registration.test.cjs
+nice -n 10 "$LB_NODE" --test --test-concurrency=1 test/worker-staged.test.cjs
+```
+
+完整登记/十文件命令保存在私有证据JSON，可按原命令复现，必须保留失败输出。证据目录：`~/.local/state/localbridge-linux/development-checks/ledger-observation-66be1f4e-0a1f-4065-99f2-812db11beed3/`（700/600），包含各阶段log、命令/退出码/耗时、静态/权限检查、源码hash与实机快照；没有运行全仓全量或公网MCP验收。staged包含本机loopback MCP与自己的真实子进程，systemd manager为替身，不是真实unit验收。
+
+**设备与收尾：** 10月29日开始load约0.05、可用内存约6.7GiB；测试低优先级串行，无真实硬件操作。测试前后普通MCP均failed/MainPID0，daemon均原PID10753 active，Linger=no、6793/18793/18794无监听、相关测试进程为空。原清理异常留下一个自己的700测试目录；核实UID、isolated-worker-v1标记、固定root/counter、测试时段及无Node argv/cwd/fd引用后已移除。首次宽泛argv扫描匹配到检查命令本身，未据此删除；改用上述实际引用核验后才处理，证据保留。10月30日恢复会话只读查询MCP/daemon均inactive/MainPID0；不能把昨日报告写成当前在线，未自行恢复。未改真实unit/账号/业务/QA/公网/linger或外部视觉工程，新手指南不写入开发记录。
+
+**下一C3-A40：限定账本复核的待评审方案；当前未授权实施、未改恢复规则。**
+
+- 优先评审默认关闭的本机reader原型，普通v3/v4 gate不自动选择，不直接修改协议、证明或普通Jobs。只有原登记paused、NAMED/CURRENT属性完整合法但身份不符时，才考虑一次原fd补查；不得以“路径看起来变了”为由直接读新文件。
+- 每个原操作ledger最多一次补查，先后完整复核原owner/root/权限/授权/截止与registry；旧fd必须仍为同一dev/ino、UID/600/普通文件、大小合法且nlink=0，才可丢弃并消耗原ledger重开额度。仍是state/ledger各一次、合计两次，state读取上限16不变；不得重置预算、重试lease/命令、刷新期限、缓存授权或返回旧快照成功。
+- 再次失链、旧fd仍链接、属性/代号/授权变化、撤权/到期、未知lease或无法核实均拒绝。必须覆盖正常发布、恶意替换、两次发布、state/ledger同时竞争及原期限负例；v3/v4和普通registry读取拒绝行为保持。
+- 此方案把限定位置的立即拒绝改为一次有界复核，按owner既定要求须讨论后才实现。若reader原型获准并通过，再单独设计实际角色的显式策略/证明绑定，不在旧策略名下悄悄启用；本机原型通过也不意味着真实unit或公网交付。
+- 原500ms成本继续独立追踪；READY/admission、owner/guard事件、正式跨MCP重启保活与生产接入仍未交付，不在诊断任务中顺带部署。
+
 ### C3-A38：显式v4独立读取并行与短窗口复核（2026-10-29，完成限定改进，遗留问题保留）
 
 **本次范围与结论：** 承接A37的短窗口成本排查，仅修改本机登记原型及测试。两个角色依次使用同一绝对截止；基线中第二角色在500ms耗尽前未完成ACK，主耗时在paused完整核验而非排队。不能以延长期限、少校验、缓存身份或失败后自动重跑解决。最终只对owner明确选择的v4并行独立只读检查；默认v3的原观察顺序及提前拒绝保留。没有新增用户命令或开启普通MCP的命令保活。
@@ -486,7 +541,7 @@ nice -n 10 "$LB_NODE" --test --test-concurrency=1 \
 
 **设备与收尾：** 起始load约0.4、可用内存约6.2GiB；测试单并发低优先级，无硬件任务。普通MCP前后均failed/MainPID0，私有daemon前后均active/PID10753，Linger=no；6793/18793/18794无监听、相关原型子进程为空，源文件/测试644。未恢复失败服务、改账号/业务/QA/网络或linger，未碰外部视觉工程；新手指南不写入这些开发记录。按owner请求将本次四文件保存为独立Git提交，不改写已有历史。
 
-**下一C3-A39（优先级）：**
+**历史下一C3-A39（本次已执行；结果及C3-A40待评审方案见上节）：**
 
 1. **P0：正常登记偶发拒绝的精确证据。** 先为ledger观测的命名/当前身份、属性与重入等拒绝点增加固定类别诊断及受控交错回归，复用无令牌输出约束；在原代码与最终策略同输入对照，区分正常原子发布、真正权限/身份异常和测试同步问题。当前LEDGER_OBSERVATION仍太粗，不能直接认定与历史STATE_FILE同因；默认v3正常发布的严格拒绝也不等于已经修好。
 2. **P1：原500ms的阶段成本。** 保留原500/650ms、完整核验与失败日志，分解重复只读核验耗时；不以本次若干通过替代稳定性结论，不自动推广v4或合并恢复预算。若需改变恢复/授权/期限或默认模式，先写具体方案讨论。
