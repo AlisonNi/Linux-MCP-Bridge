@@ -201,3 +201,37 @@ test('A39: invalid reader options retain their old error code and a fixed input 
   assert.throws(() => createPausedLedgerReader({ registry: {}, validate() {}, entries: [] }), {
     code: 'WORKER_PAUSED_LEDGER_UNVERIFIED', ledgerObservation: { point: 'OPTIONS', check: 'INPUT' } });
 });
+
+for (const [point, index] of [['NAMED', 2], ['CURRENT', 3]]) for (const kind of ['still-linked', 'unlinked-bad-mode'])
+  test(`A40 baseline: ${point} ${kind} old descriptor must remain refused`, async t => {
+    const f = await fixture(t), reader = f.reader(), open = fs.open;
+    let opens = 0, closes = 0, observation = null;
+    fs.open = async function(file, ...args) {
+      const h = await open.call(this, file, ...args);
+      if (file !== f.file) return h;
+      opens++; const stat = h.stat.bind(h), close = h.close.bind(h); let calls = 0;
+      h.stat = async () => {
+        const value = await stat();
+        if (++calls === index) {
+          assert.equal(value.nlink, 1); assert.equal(value.mode & 0o777, 0o600);
+          if (kind === 'still-linked') await fs.rename(f.file, f.file + '.retained');
+          else await fs.chmod(f.file, 0o644);
+          await f.replace();
+          const old = await stat(), named = await fs.lstat(f.file);
+          assert.equal(named.mode & 0o777, 0o600); assert.equal(named.nlink, 1);
+          assert.notEqual(named.ino, old.ino);
+          observation = { links: old.nlink, mode: old.mode & 0o777 };
+        }
+        return value; // Actual pre-publication stat, never synthetic metadata.
+      };
+      h.close = async () => { closes++; return close(); }; return h;
+    };
+    try {
+      await assert.rejects(reader.inspect(), { code: 'WORKER_PAUSED_LEDGER_UNVERIFIED', ledgerObservation: { point, check: 'IDENTITY' } });
+    } finally { fs.open = open; }
+    assert.deepEqual(observation, kind === 'still-linked' ? { links: 1, mode: 0o600 } : { links: 0, mode: 0o644 });
+    assert.equal(opens, 1); assert.equal(closes, 1);
+    assert.deepEqual(await fs.readFile(f.file), f.document);
+    assert.equal((await f.registry.inspect()).version, 2); // The new named file is valid; that alone cannot authorize recovery.
+    t.diagnostic(JSON.stringify({ ledgerRecheckNegative: { point, kind, observation, opens, closes } }));
+  });

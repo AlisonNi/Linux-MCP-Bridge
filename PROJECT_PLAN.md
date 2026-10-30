@@ -8,7 +8,9 @@
 
 Owner明确纠正：继续完善的是本仓库LocalBridge MCP，不能把外部视觉工程的Host测试和业务研发当作本项目待办。此前C2真实工程只用于验证MCP完整开发链；C2-D旁支已停止，本轮不再修改`/home/cat/Projs/yolo/`。下方保留历史事实，不将其Python/CTest数量计入LocalBridge质量基线。
 
-**2026-10-30 最新：C3-A39完成账本拒绝诊断与受控复现，修复测试清理ESRCH竞态；代码/测试于10月29日完成，今日核验持久证据并收尾。新增39项诊断及交错用例通过，另新增清理用例并取得staged全文件22/22。登记重点组53/55（两项原500ms超时）；扩展十文件254/256（旧模式状态身份拒绝及已修复的清理错误），不记为全绿。原子发布触发账本NAMED/CURRENT身份拒绝的机制已复现，但历史每次失败仍不能回溯定因。恢复规则、默认v3/v4、普通Jobs未改；当前真实MCP/daemon均inactive/MainPID0，未恢复或公开。下一步先评审限定账本复核方案。**
+**2026-10-30 最新：C3-A40完成限定账本复核的具体评审方案与4项实际文件操作负例，未实现或开启恢复。新增4/4（1.476秒）、相关四文件187/187（17.406秒）、npm run check及静态/diff检查通过。当前新旧gate与生产src均未改；MCP/daemon只读检查均inactive/MainPID0。C3-A41本机reader原型须在本节明确边界获确认后实施，原500ms和历史登记拒绝仍未解决。**
+
+**2026-10-30 前一步：C3-A39完成账本拒绝诊断与受控复现，修复测试清理ESRCH竞态；代码/测试于10月29日完成，今日核验持久证据并收尾。新增39项诊断及交错用例通过，另新增清理用例并取得staged全文件22/22。登记重点组53/55（两项原500ms超时）；扩展十文件254/256（旧模式状态身份拒绝及已修复的清理错误），不记为全绿。原子发布触发账本NAMED/CURRENT身份拒绝的机制已复现，但历史每次失败仍不能回溯定因。恢复规则、默认v3/v4、普通Jobs未改；当前真实MCP/daemon均inactive/MainPID0，未恢复或公开。下一步先评审限定账本复核方案。**
 
 **2026-10-29 前一步：C3-A38完成显式v4的受限并行读取与8项针对性回归，默认v3保持原串行检查及提前拒绝。最终登记重点组50/51（179.639秒），唯一失败为原500ms握手超时；相关九文件210/210（147.219秒）、静态检查与实际运行树只读权限预检通过。未根治短窗口或正常登记的偶发拒绝，不宣称全量通过。原服务failed/MainPID0、daemon PID10753 active、Linger=no及无相关监听保持；未启停真实unit或开放公网。详细中途失败、收窄决定、证据与下一优先项见C3-A38。**
 
@@ -443,6 +445,56 @@ C3-A应先解决的具体接线边界：①guard作为独立新进程时，如�
 2. 完成运行时后再做一次受限、真实本机合成unit验收：按原期限创建/登记/回退、原jobId维护接续、stop/panic/到期/撤权/硬退出；需具体维护范围确认，不随“继续”启停真实服务。
 3. 本机验收通过后，将正式执行后端统一接入普通bridge/lb，再分别验证Cloudflare Quick/Named和Funnel的连接/停止行为。最后讨论日常常驻/最后登录存活与公网窗口，不抢先做隧道使用体验旁支。
 
+### C3-A40 / LIR1：限定账本复核的评审方案与拒绝基线（2026-10-30）
+
+**本次已完成：** 细化A39留下的待评审方案，并在`test/worker-registration-ledger.test.cjs`新增4项实际文件操作负例；只改测试与文档，没有实现新的reader参数、共享额度或补查行为。owner要求改变安全机制前讨论，因此恢复实现需下一次具体确认；当前功能仍按原规则拒绝。
+
+**已验证的关键负例：** NAMED/CURRENT两个位置，各验证两种合法新路径不足以证明可恢复的情况。均真实返回发布前stat，再执行文件操作；没有伪造属性。
+
+| 情况 | 实际操作及观察 | 当前结果／未来仍须保持 |
+|---|---|---|
+| 旧fd仍链接 | 旧文件rename到保留名，再发布相同有效内容；新路径600/单链接/新inode，旧fd仍nlink=1且600 | IDENTITY拒绝，一次打开/关闭、不重开；不能把路径改变当成旧文件失链 |
+| 旧fd失链但权限改变 | 原文件chmod644，再原子发布相同有效内容；新路径600/单链接，旧fd实际nlink=0但644 | 当前仍IDENTITY拒绝、不重开；未来补查必须拒绝旧fd坏属性，不能仅检查nlink=0 |
+
+两种位置×两种情况全部通过；新路径随后由普通registry正常验证，说明“新文件看起来合法”不等于允许跳过旧fd复核。原有SLR2测试已覆盖跨reader共享state/ledger各一次重开及16次state上限，本次复用，没有重复编写同类预算测试。
+
+**LIR1具体候选接口与额度（待确认，尚未实现）：**
+
+1. 仅给`createPausedLedgerReader`设计可选`identityRecheck=false`，必须是boolean；默认false保留全部旧行为。true仅可与绑定同一registry的真实进程内budget一起使用，budget=null、伪造JSON或另一registry对象不能选择该例外。普通v3/v4 gate不传新选项，本阶段不改request/record/proof格式、MCP工具或Jobs。
+2. 在已有budget私有状态中增加独立ledger补查标记，拟由固定helper一次性领取；不复用/重置state的identityRechecked。标记必须在首次await前领取，并拒绝ledger已经重开或已经补查的budget；新建reader不能重置它。每个真实budget的ledger最多多一次fd.stat，state原补查额度不变；没有新增文件或持久配置。
+3. 仅NAMED/CURRENT路径属性全部合法、dev/ino与原fd观察不同，且现有validate/registry复核成功时可进入；类型、UID、600模式、大小或链接异常仍立即拒绝，不能为了身份复核绕过先前失败。
+4. 领取额度后，完整validate与registry检查；仅对原打开句柄追加一次stat。旧fd必须是原dev/ino、当前UID/600/普通文件、大小不超MAX_BYTES且nlink=0；仍链接、硬链接、坏属性、身份不符或I/O失败均拒绝。随后再完整validate/registry检查，不使用旧快照的JSON作为成功结果。
+5. 只有上述步骤成功才进入既有discard/close→claimPausedReopen→重新完整读取路径。原ledger一次重开、state一次重开、合计两次和state读取总上限16全部保持；不能新开第三次、重试close/lease/命令、清未知lease、放宽原截止或缓存授权。额度领取后即使失败也不退还，close失败不继续打开新文件。
+6. validate仍是现有原scope核验契约。独立reader原型并不能自行证明正式gate处于paused或某个lease已授权；本阶段只在本机注入validate与真实registry/budget验证算法，不能宣称已经获得正式运行授权。将来接真实角色时，必须另行绑定原操作、策略与证明，不能在v3/v4旧名称下静默开启。
+7. 诊断只考虑增加固定NAMED_RECHECK/CURRENT_RECHECK点位及原有固定check枚举；继续保留原coarse reason、一次输出、512字节和无路径/令牌约束。不增加远程选项、READY/admission，也不授予任意路径访问、命令执行或进程管理权限。
+
+**获准后的C3-A41验收矩阵：**
+
+| 场景 | 所需证据与预期 |
+|---|---|
+| 默认false与普通registry | A39/A40所有原拒绝和旧记录保持；不产生额外stat/重开 |
+| NAMED/CURRENT真实正常发布 | 显式true下，旧fd确实失链且属性合法，恰一次补查、一次重开，完整核验新ledger；不能伪造成功响应 |
+| 本次两类负例／属性异常 | 仍链接、硬链接、UID/600/类型/大小/身份不符均拒绝；新路径合法不能覆盖旧fd错误 |
+| 两次发布或两个reader | 同一budget不重复补查；重开后再失链拒绝，不出现第三次打开；reader重建不增加额度 |
+| state与ledger交错 | 两类各一次重开仍可使用，但不共享/重置补查标记；16次上限触达仍拒绝 |
+| 撤权、unpaused、原截止、异常scope/lease | 在补查前后及重开后原验证仍生效，不增加宽限或自动续期；lease验证依赖原scope契约，不另造“允许”标记 |
+| read/close/I/O异常或重入 | 原错误及关闭路径保持，不重试、不泄漏句柄、不返回旧数据 |
+| 正式链路边界 | 不接真实子角色新策略、不启停真实unit、不开放公网、不改业务/QA/账号/linger；独立reader通过不是上线验收 |
+
+**本次实际验证：** 4项新基线4/4（1.476秒），ledger/state/diagnostics/boundary四文件完整187/187（17.406秒），均exit0、fail/cancelled/skipped=0；两组结果有重叠，不相加称为独立用例总数。`npm run check`（9.463秒）、修改测试`node --check`、`git diff --check`通过。生产src无差异；没有重跑500ms或公网测试，也不宣称原遗留项已经修复。
+
+```bash
+LB_NODE=/home/cat/.local/opt/node-v24.21.0-linux-arm64/bin/node
+nice -n 10 "$LB_NODE" --test --test-concurrency=1 --test-name-pattern='A40 baseline:' test/worker-registration-ledger.test.cjs
+nice -n 10 "$LB_NODE" --test --test-concurrency=1 \
+  test/worker-registration-ledger.test.cjs test/worker-registration-state.test.cjs \
+  test/worker-control-diagnostics.test.cjs test/worker-registration-boundary.test.cjs
+```
+
+私有证据：`~/.local/state/localbridge-linux/development-checks/ledger-recheck-review-85a91269-ecae-4a93-ae27-1c4828d53e68/`（目录700/文件600），包含原命令、日志、退出码/耗时与只读状态记录。开始load约0.19、可用内存约6.7GiB，nice=10单并发，仅小型临时文件操作与本机回归，没有硬件或其他工程操作。真实服务状态单独记录，不以本机测试通过推断在线。
+
+**下一步与授权：** C3-A41仅拟实施上述默认关闭的本机reader原型及负例回归；确认前保持拒绝，不改src。需要确认的原因是NAMED/CURRENT的一种失败将从立即退出变为一次有界复核，属于owner此前明确要求先讨论的安全机制变化。确认只覆盖该原型，不自动扩展到真实角色、协议、生产unit或公网；原500ms、owner/guard事件、READY/admission及正式跨重启命令保活仍独立待办。
+
 ### C3-A39：账本拒绝的精确诊断与真实发布复现（2026-10-29开发/测试，2026-10-30收尾）
 
 **交付：** 完成A38计划中的P0证据任务，并修复扩展回归发现的测试清理缺陷。没有改变账本拒绝条件、重开次数、16次state读取上限、原500/650ms、授权或租约；没有把新诊断当作恢复机制上线。
@@ -488,7 +540,7 @@ nice -n 10 "$LB_NODE" --test --test-concurrency=1 test/worker-staged.test.cjs
 
 **设备与收尾：** 10月29日开始load约0.05、可用内存约6.7GiB；测试低优先级串行，无真实硬件操作。测试前后普通MCP均failed/MainPID0，daemon均原PID10753 active，Linger=no、6793/18793/18794无监听、相关测试进程为空。原清理异常留下一个自己的700测试目录；核实UID、isolated-worker-v1标记、固定root/counter、测试时段及无Node argv/cwd/fd引用后已移除。首次宽泛argv扫描匹配到检查命令本身，未据此删除；改用上述实际引用核验后才处理，证据保留。10月30日恢复会话只读查询MCP/daemon均inactive/MainPID0；不能把昨日报告写成当前在线，未自行恢复。未改真实unit/账号/业务/QA/公网/linger或外部视觉工程，新手指南不写入开发记录。
 
-**下一C3-A40：限定账本复核的待评审方案；当前未授权实施、未改恢复规则。**
+**历史下一C3-A40：评审准备已完成，具体LIR1方案及C3-A41授权边界见上节；恢复仍未实现。**
 
 - 优先评审默认关闭的本机reader原型，普通v3/v4 gate不自动选择，不直接修改协议、证明或普通Jobs。只有原登记paused、NAMED/CURRENT属性完整合法但身份不符时，才考虑一次原fd补查；不得以“路径看起来变了”为由直接读新文件。
 - 每个原操作ledger最多一次补查，先后完整复核原owner/root/权限/授权/截止与registry；旧fd必须仍为同一dev/ino、UID/600/普通文件、大小合法且nlink=0，才可丢弃并消耗原ledger重开额度。仍是state/ledger各一次、合计两次，state读取上限16不变；不得重置预算、重试lease/命令、刷新期限、缓存授权或返回旧快照成功。

@@ -903,6 +903,12 @@ start必须返回读回的完整原代描述，ready必须证明同代、原runt
 
 A7最终本机结果：十一文件针对性182/182（185.711秒）、全量537/537（492.280秒）通过，fail/cancelled/skipped均0，源码/权限前后及两轮间一致。静态和最终diff通过，实机只读核对原服务/daemon保持inactive、无v2 unit/相关端口/fixture残留。原始日志、命令与私有索引集中在PROJECT_PLAN A7；没有真实systemd启动/停止或公网动作，长窗口运行时与正式后端接入未交付。
 
+### C3-A40 / LIR1：评审方案与保守拒绝基线（2026-10-30）
+
+当前只修改测试和文档，未改变生产src或恢复行为。新增NAMED/CURRENT×两种实际文件操作负例：旧文件rename保留后发布新路径，旧fd仍600/nlink=1；或旧文件先chmod644再发布，旧fd失链但权限不合法。新路径均600/单链接且内容有效，当前仍拒绝、一次打开/关闭且无重开，说明路径有效不能代替旧fd复核。新增4/4（1.476秒）、相关四文件187/187（17.406秒）及静态检查通过；没有重跑500ms取最好结果，也没有公网或真实unit动作。
+
+PROJECT_PLAN C3-A40已明确默认false的identityRecheck、显式true须真实共享budget、ledger每budget仅一次额外fd.stat、原额度与state16上限不变、旧fd必须失链且全部属性有效、前后scope验证与close失败拒绝。未知lease/正式paused仍依赖原scope契约，独立reader不能自证授权；不改v3/v4 gate、request/proof、普通Jobs、READY或生产部署。下一C3-A41须先确认，因为它会将限定的立即拒绝改为有界复核；当前仅完成方案和负例基线，不能描述为新恢复功能已交付。
+
 ### C3-A39：账本诊断与发布竞态复现（2026-10-29测试，2026-10-30收尾）
 
 ledger原错误码及I/O/拒绝/重开规则保持，增加固定ledgerObservation点位与原因；私有reporter/parser仅接受白名单详情，保留旧记录、一次输出与512字节上限，不传播路径/原始异常/令牌。新增39项含27项属性/身份矩阵、真实rename前后对照及新旧角色×NAMED/CURRENT四项真实子进程用例，39/39通过。正常原子发布可以在fd.stat后、路径检查前换成新inode，旧快照仍显示nlink=1而拒绝；v4当前仅状态文件有IR1，ledger无此补查。证明了失败机制，不等于历史LEDGER_OBSERVATION每次同因，也没有启用恢复。
