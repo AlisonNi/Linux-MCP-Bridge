@@ -47,3 +47,24 @@ for (const policy of [OLD, IR1]) {
     }
   });
 }
+
+for (const policy of [OLD, IR1]) test(`PR2 boundary: ${policy} cannot enable ledger recovery through a self-consistent boolean bundle`, () => {
+  const f = values(policy);
+  assert.equal(Boolean(f.mode.ledgerIdentityRecheck), false);
+  assert.equal(Reflect.set(f.mode, 'ledgerIdentityRecheck', true), false);
+  for (const flag of [false, true]) {
+    const specs = Object.fromEntries(Object.entries(f.specs).map(([role, spec]) => [role, { ...spec, ledgerIdentityRecheck: flag }]));
+    const record = structuredClone(f.record);
+    if (f.mode.identityRecheck) record.controlRequestHashes = Object.fromEntries(Object.entries(specs).map(([role, spec]) => [role, hash(spec)]));
+    // Correct hashes alone must not authorize a capability absent from this version.
+    for (const spec of Object.values(specs)) assert.equal(registrationMode(spec), null);
+    assert.equal(recordMode(record), f.mode); assert.equal(matchesRequests(record, specs), false);
+    const changed = { ...record, ledgerIdentityRecheck: flag };
+    assert.equal(recordMode(changed), null); assert.throws(() => proofBinding(changed), /FORMAT_INVALID/);
+    const issued = { ...f.issued, ...(f.mode.identityRecheck ? { registrationRequestHash: hash(changed) } : {}), ledgerIdentityRecheck: flag };
+    assert.equal(matchesIssued(issued, changed), false);
+    assert.equal(matchesIssued({ ...f.issued, ledgerIdentityRecheck: flag }, f.record), false);
+  }
+  assert.equal(matchesRequests(f.record, f.specs), true); assert.equal(matchesIssued(f.issued, f.record), true);
+  assert.equal(Boolean(policyMode(policy).ledgerIdentityRecheck), false);
+});

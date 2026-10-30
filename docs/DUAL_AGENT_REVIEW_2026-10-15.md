@@ -903,6 +903,14 @@ start必须返回读回的完整原代描述，ready必须证明同代、原runt
 
 A7最终本机结果：十一文件针对性182/182（185.711秒）、全量537/537（492.280秒）通过，fail/cancelled/skipped均0，源码/权限前后及两轮间一致。静态和最终diff通过，实机只读核对原服务/daemon保持inactive、无v2 unit/相关端口/fixture残留。原始日志、命令与私有索引集中在PROJECT_PLAN A7；没有真实systemd启动/停止或公网动作，长窗口运行时与正式后端接入未交付。
 
+### C3-A42 / PR2：显式角色策略与证明绑定评审（2026-10-30）
+
+已核查owner→request→scope→coordinator→gate→bootstrap→commit→event-review链路，未改生产src。候选新模式registration-readonly-lir1-v1采用request5、record/issued/complete/commit3；原v3/v4及其它文件版本保持，新策略只由本机owner显式选择，不接受布尔权限字段。record3绑定两原request hash，issued/complete/commit3绑定完整record；摘要不是签名或授权，opaque permit、原scope与全部截止/lease核验保持。native入口有三处显式3/4条件须一起处理，不能仅扩版本白名单而落成binding-only。
+
+方案还明确reader识别目前只证明对象/registry，不能证明能力和预算一致。拟以私有WeakMap元数据只读匹配原策略的state/ledger选项，新v5提供任一paused reader时须完整配对并共享同一原budget；皆空仍用严格读取，不能误拒绝finished/registered观察；不新增I/O、不缓存scope、不暴露可变预算。当前固定gate未启用ledger原型，不把这个低层接线约束描述为公网漏洞；也不能把同UID隔离当作此方案交付。
+
+新增两项旧格式能力注入负例：即使两角色增加开关、重算一致摘要，旧请求/记录/issued仍拒绝，mode冻结且未修改的旧bundle仍有效。格式8/8（0.370秒）、相关六文件264/264（20.216秒）和静态检查通过；不声称新v5实现、真实新角色或公网通过。完整固定字段、传播点、reader约束、实现/验收矩阵与证据索引见PROJECT_PLAN C3-A42。下一C3-A43须获得超出reader范围的具体确认，才进行仅本机显式新策略/证明及替身manager回归；普通MCP/Jobs、真实unit、业务/QA、网络与linger均不在范围。
+
 ### C3-A41 / LIR1：默认关闭的reader原型（2026-10-30，已具体授权）
 
 owner明确同意仅本机原型与回归。ledger reader新增boolean identityRecheck=false；true须同registry真实共享budget，仅NAMED/CURRENT合法属性后的身份错位可领取一次额外原fd核验。前后validate/registry检查、原dev/ino/UID/600/类型/大小及nlink=0完整成立，才丢弃旧fd并使用原ledger重开额度；新ledger仍完整验证，不返回旧快照。budget私有ledger标记在await前领取且失败不退还，跨reader/并发不重置，state标记独立；原各文件一次重开与state16上限保持。只增加两个固定RECHECK诊断点，不放宽原日志约束。
