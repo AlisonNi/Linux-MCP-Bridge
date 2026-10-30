@@ -7,9 +7,9 @@ const crypto = require('node:crypto');
 const { startupFixture } = require('./fixtures/worker-native-startup-fixture.cjs');
 const { createEventReadinessReview } = require('../src/worker-event-readiness.cjs');
 const { createInstanceManager } = require('../src/worker-instances.cjs');
-async function fixture(t, hierarchy = 'unified-v2') {
+async function fixture(t, hierarchy = 'unified-v2', options = {}) {
   const f = await startupFixture(t, hierarchy);
-  const startup = await f.startup().start();
+  const startup = await f.startup(options).start();
   if (startup.status !== 'verified') await new Promise(resolve => setTimeout(resolve, 100));
   assert.equal(startup.status, 'verified', JSON.stringify({ startup,
     refusals: Object.fromEntries(Object.entries(f.children).map(([r, c]) => [r, c.diagnostic()])) }));
@@ -83,4 +83,16 @@ test('event review: concurrent inspections refuse busy and leave a later fresh r
   const pending = review.inspect(); await wait;
   await assert.rejects(review.inspect(), /BUSY/); release(); assert.equal((await pending).status, 'verified');
   assert.equal((await review.inspect()).status, 'verified');
+});
+
+for (const hierarchy of ['systemd-v1', 'unified-v2']) test(`PR2 event review: ${hierarchy} registered live snapshot remains denied for events, leases, READY and admission`, async t => {
+  const f = await fixture(t, hierarchy, { registrationPolicy: require('../src/worker-registration-policy.cjs').LIR1_REGISTRATION_POLICY }), before = await state(f), review = f.review();
+  const result = await review.inspect(); assert.equal(result.status, 'verified', JSON.stringify(result));
+  assert.equal(result.registeredSnapshotVerified, true); assert.equal(result.snapshotOnly, true); assert.equal(result.phase, 'registering');
+  for (const flag of ['eventChannelImplemented', 'eventExecutionAllowed', 'readyNotificationAllowed', 'controllerAdmissionAllowed', 'normalLeaseBeforeAdmissionAllowed', 'deploymentReady']) assert.equal(result[flag], false);
+  assert.deepEqual(await state(f), before); // Existing worker info-request audit is intentionally retained.
+  assert.ok(!JSON.stringify(result).includes(f.workspace.token)); assert.equal(f.calls.length, 3);
+  const status = await f.registry.read('launch-status.json');
+  await assert.rejects(createInstanceManager({ registry: f.registry, driver: f.driver }).acquire(status.generations), /STARTUP_INCOMPLETE/);
+  assert.equal(await f.registry.read('lease.json'), null); assert.equal((await review.inspect()).status, 'verified');
 });

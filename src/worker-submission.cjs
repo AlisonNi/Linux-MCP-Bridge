@@ -7,9 +7,9 @@ const crypto = require('node:crypto');
 const { isDeepStrictEqual: same } = require('node:util');
 const { openInstanceRegistry, isInstanceRegistry } = require('./worker-instances.cjs');
 const { sampleClock, createActivationVerifier } = require('./worker-activation.cjs');
-const { isPausedLedgerReader } = require('./worker-registration-ledger.cjs');
+const { isPausedLedgerReader, matchesPausedLedgerReader, sharesPausedReadBudget } = require('./worker-registration-ledger.cjs');
 const { registrationMode } = require('./worker-registration-policy.cjs');
-const { isPausedStateReader } = require('./worker-registration-state.cjs');
+const { isPausedStateReader, matchesPausedStateReader } = require('./worker-registration-state.cjs');
 const { loadPrototype, processIdentity } = require('./worker-prototype.cjs');
 const { authorizationFingerprint } = require('./worker-guard.cjs');
 const ENTRY = path.join(__dirname, 'worker-native-worker.cjs'), RESERVE_MS = 1500;
@@ -68,15 +68,19 @@ async function scope(registry, { self = false, allowBound = false, role = 'worke
   if (pausedLedgerReader && (!registrationView || !['controller', 'guard'].includes(role) || !isPausedLedgerReader(pausedLedgerReader, registry))) fail('SCOPE_CHANGED');
   if (pausedStateReader && (!registrationView || !['controller', 'guard'].includes(role) || !isPausedStateReader(pausedStateReader, registry))) fail('SCOPE_CHANGED');
   await registry.check();
-  if (pausedStateReader) {
-    const request = await registry.read('native-' + role + '-request.json');
-    if (!registrationMode(request)) fail('SCOPE_CHANGED');
+  // Compare genuine process-local capabilities before invoking a reader.
+  function validateReaders(spec) {
+    const mode = registrationMode(spec);
+    if (!mode || pausedStateReader && !matchesPausedStateReader(pausedStateReader, registry, mode.identityRecheck) ||
+        pausedLedgerReader && !matchesPausedLedgerReader(pausedLedgerReader, registry, mode.ledgerIdentityRecheck) ||
+        mode.ledgerIdentityRecheck && (pausedStateReader || pausedLedgerReader) &&
+          !sharesPausedReadBudget(pausedLedgerReader, pausedStateReader, registry, mode.identityRecheck)) fail('SCOPE_CHANGED');
   }
+  if (pausedStateReader || pausedLedgerReader) validateReaders(await registry.read('native-' + role + '-request.json'));
   const owner = await registry.read('launch-owner.json'), status = pausedStateReader ? await pausedStateReader.read() : await registry.read('launch-status.json');
   if (registrationView) {
     if (!['controller', 'guard'].includes(role)) fail('ROLE_INVALID');
-    const spec = await registry.read('native-' + role + '-request.json');
-    if (!registrationMode(spec)) fail('SCOPE_CHANGED');
+    validateReaders(await registry.read('native-' + role + '-request.json'));
   }
   const ledger = pausedLedgerReader ? await pausedLedgerReader.inspect() : await registry.inspect();
   const lease = denialOnlyMutationView || registrationView ? await pausedLease(registry) : await registry.read('lease.json');

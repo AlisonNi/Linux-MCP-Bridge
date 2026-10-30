@@ -8,7 +8,9 @@
 
 Owner明确纠正：继续完善的是本仓库LocalBridge MCP，不能把外部视觉工程的Host测试和业务研发当作本项目待办。此前C2真实工程只用于验证MCP完整开发链；C2-D旁支已停止，本轮不再修改`/home/cat/Projs/yolo/`。下方保留历史事实，不将其Python/CTest数量计入LocalBridge质量基线。
 
-**2026-10-30 最新：C3-A42完成实际角色的PR2/LIR1显式策略与证明绑定评审方案，并补两项旧格式能力注入拒绝测试。格式组8/8（0.370秒）、相关六文件264/264（20.216秒）及静态检查通过。候选控制请求v5/登记与证明v3尚未实现；本次仅测试与文档，无生产src变化。方案包含reader能力/共享budget与策略匹配检查，当前普通v3/v4不选择账本复核。C3-A43实际子角色接入超出此前reader授权，须具体确认后实施；不启停服务、不公开，也不宣称跨MCP重启保活上线。**
+**2026-10-30 最新：C3-A43已按owner具体授权完成仅本机显式v5/LIR1接入，相关15文件519/519（616.949秒）及静态检查通过，fail/cancelled/skipped均0；源码与测试前后摘要一致。控制请求5与登记/证明3贯穿真实Node子角色、私有RPC及替身manager，默认v3、原v4含义保持；新增reader能力及共享budget私有匹配。未接普通MCP/Jobs、不启停真实unit、不公开、不改业务/QA/账号/linger，正式跨MCP重启保活仍未交付。最终结果见下方C3-A43。**
+
+**2026-10-30 前一步：C3-A42完成实际角色的PR2/LIR1显式策略与证明绑定评审方案，并补两项旧格式能力注入拒绝测试。格式组8/8（0.370秒）、相关六文件264/264（20.216秒）及静态检查通过。候选控制请求v5/登记与证明v3尚未实现；本次仅测试与文档，无生产src变化。方案包含reader能力/共享budget与策略匹配检查，当前普通v3/v4不选择账本复核。C3-A43实际子角色接入超出此前reader授权，须具体确认后实施；不启停服务、不公开，也不宣称跨MCP重启保活上线。**
 
 **2026-10-30 前一步：C3-A41按owner明确授权完成默认关闭的LIR1本机reader原型。新增61项用例，最终ledger/state/诊断/boundary四文件248/248（21.316秒）、原v3/v4实际子角色兼容17/17（80.386秒）、静态及实际运行树只读预检通过。显式true且持有同registry真实共享budget时，限定身份错位可多核实原fd一次，再使用原ledger重开额度；原state/ledger各一次重开、state16上限及原截止保持。普通v3/v4 gate不选择此选项，普通MCP/Jobs未启用；两真实服务均inactive/MainPID0，未启停或公开。下一步先设计实际角色的显式策略/证明绑定，不静默启用旧策略，也不宣称正式跨重启保活交付。**
 
@@ -449,7 +451,64 @@ C3-A应先解决的具体接线边界：①guard作为独立新进程时，如�
 2. 完成运行时后再做一次受限、真实本机合成unit验收：按原期限创建/登记/回退、原jobId维护接续、stop/panic/到期/撤权/硬退出；需具体维护范围确认，不随“继续”启停真实服务。
 3. 本机验收通过后，将正式执行后端统一接入普通bridge/lb，再分别验证Cloudflare Quick/Named和Funnel的连接/停止行为。最后讨论日常常驻/最后登录存活与公网窗口，不抢先做隧道使用体验旁支。
 
-### C3-A42 / PR2：实际角色显式策略与证明绑定方案（2026-10-30，仅评审准备与兼容基线）
+### C3-A43 / PR2：显式v5/LIR1实际角色接入（2026-10-30，已授权，仅本机）
+
+**授权与交付：** owner已明确同意A42/PR2方案：实际子角色新增主动选择的控制request5、登记/issued/complete/commit3与reader策略/共享预算匹配。只用真实本机Node/私有RPC、私有临时registry和注入的systemd/proc/cgroup替身；不执行真实unit启动/停止，不注册公网选择工具，不修改普通MCP/Jobs、业务/QA、账号、网络或linger。此处“实际角色”指真实子进程，不代表实机systemd验收。
+
+**解决的具体问题：** A41低层reader能处理合法原子发布造成的账本身份错位，但旧v3/v4没有授权选择它；仅增加一个布尔开关会让旧请求与证明不能准确表达本次能力。现在用独立封闭策略绑定能力：两角色都须选择`registration-readonly-lir1-v1`，request必须为5，record和证明必须为3；旧v3/v4不能借额外字段、重算摘要或混用请求取得账本复核。
+
+| 模块 | 实际修改 |
+|---|---|
+| `src/worker-registration-policy.cjs` | 新增冻结LIR1模式和常量，request5/record3；旧模式明确ledgerIdentityRecheck=false。复用严格record/request/issued/commit helper，保持精确字段与完整record摘要绑定。 |
+| `src/worker-native-control.cjs` | 同步扩展request字段集合、版本白名单及registrationMode三处校验；未知/错配策略不降级为binding-only。 |
+| `src/worker-registration-gate.cjs` | 仅固定新模式给ledger reader传true；state与ledger仍由同一操作原budget创建，操作结束即丢弃reader引用。 |
+| `src/worker-registration-state.cjs`、`src/worker-registration-ledger.cjs` | WeakMap保存冻结registry/budget/选项元数据，增加纯内存能力匹配/共享预算核验；保持原isPausedReader接口，不暴露budget，不改变恢复算法。 |
+| `src/worker-submission.cjs` | 原request策略与真实reader选项匹配，在调用reader前拒绝错配。v5任一reader存在须完整配对且共享真实budget；皆空保留严格读取，正常finish/registered观察可继续。保留正常gate原请求读次数及既有观察顺序，不缓存scope。 |
+| 既有startup/coordinator/bootstrap/event-review | 固定helper已传播新模式及证明，无需复制算法或修改这些模块；新回归验证完整闭环与后置篡改拒绝。 |
+
+**不变的限制：** state/ledger每操作各一次重开；state读取总计最多16；账本补查一次、领取失败不退还；原owner/PID/boot/start、workspace/root、权限与wall/mono截止继续复核。未知lease/丢失ACK不接管、重发或清理；摘要不是签名，opaque permit仍不可由JSON复制替代。默认owner仍v3、v4仍只选state复核；正常`lb start`、Quick/Named/Funnel与Jobs后端未变化。
+
+**新测试与复现证据：**
+
+- 格式正向与三模式互斥、错版本/未知字段、旧boolean注入、证明降级及旧证明重放拒绝；现有旧格式负例继续保留。
+- systemd-v1/unified-v2两种替身层级下，真实controller/guard及worker完成登记，双request摘要、issued/complete/commit3都匹配同一record；不能借登记申请普通lease、READY或admission。
+- 真实子角色在NAMED/CURRENT观测后等待owner实际原子发布，再使用真实失链fd恢复；新模式各恰一次补查/重开，旧v3/v4账本对照仍拒绝。state的旧/新对照也保留。
+- 真实owner/coordinator状态与acquire账本相继发布时，同一replica gate操作完成两次限定恢复。记录stateOpens=9、ledgerOpens=3（旧句柄、一次重开、后续owner观察），不是单次inspect三次重开；gate核验约334ms，单次测量不等于500ms启动握手已解决。
+- 三策略分别验证错state/ledger能力、伪造对象/克隆、v5缺失一侧或不同真实budget在reader执行前拒绝；同budget正向、皆空严格观察及元数据匹配零I/O通过。
+- 丢失prepare/finish ACK、改record/peer hash、降级issued/complete/commit、owner/root/撤权/两角色退出、错误finish nonce与原截止后关闭保留拒绝，未生成伪成功或重试。
+- 新模式startup→只读event-review在两层级通过，输出仍snapshotOnly，eventExecution/READY/admission/deployment全部false；没有发送READY或消费事件。
+
+**最终验证：**
+
+| 检查 | 结果与范围 |
+|---|---|
+| 相关15文件串行回归 | **519/519，exit0，616.949秒**；fail/cancelled/skipped均0，覆盖上述新策略、默认旧策略及已有绑定/登记/启动/观察/reader/诊断/时限/沙箱RPC回归；不是全仓全量。 |
+| 原500ms两项 | 既有short absolute pause、DIAG1 timeout均原样通过；没有修改期限或其断言。单次整组成功不抹去历史失败，也不足以证明短窗口长期稳定性已根治。 |
+| 源码与测试快照 | 15文件回归前后全部已跟踪src/test的内容SHA-256与权限完全一致；没有运行期间修改源码或测试。 |
+| 静态与文档 | `npm run check` exit0（5.215秒）；11个修改CJS的`node --check`、代码文件无组/其他写权限、两文档bash块`bash -n`及最终`git diff --check`通过。 |
+| 实机只读收尾 | 普通MCP和私有daemon保持inactive/MainPID0；6793/18793/18794无监听，Linger=no，未启停服务或开放入口。 |
+
+开发阶段定向34/34（159.134秒）通过；该轮期间调整过scope旧读取顺序并补后续测试，不作为最终快照基线。随后组合/跨v4-v5混合与event-review五项5/5（29.016秒）通过，最终15文件已全部包含它们；这些组有重叠，不能相加作为独立测试总量。本次没有失败用例；未执行全仓全量、真实systemd manager或公网MCP验收。
+
+```bash
+LB_NODE=/home/cat/.local/opt/node-v24.21.0-linux-arm64/bin/node
+nice -n 10 "$LB_NODE" --test --test-concurrency=1 \
+  test/worker-registration-policy.test.cjs test/worker-registration-ledger.test.cjs \
+  test/worker-registration-state.test.cjs test/worker-registration-timing.test.cjs \
+  test/worker-registration-boundary.test.cjs test/worker-control-diagnostics.test.cjs \
+  test/worker-native-control.test.cjs test/worker-submission.test.cjs \
+  test/worker-control-binding.test.cjs test/worker-control-binding-review.test.cjs \
+  test/worker-control-observation.test.cjs test/worker-control-pair.test.cjs \
+  test/worker-control-registration.test.cjs test/worker-native-startup.test.cjs \
+  test/worker-event-readiness.test.cjs
+PATH=/home/cat/.local/opt/node-v24.21.0-linux-arm64/bin:$PATH npm run check
+```
+
+证据保存在`~/.local/state/localbridge-linux/development-checks/pr2-integration-1e9d9311-6b48-4927-9b7b-e0f788d38e2c/`（目录700/文件600），包含原始日志、命令、退出码、耗时和最终回归前后源码/测试摘要。开始load约0.35、available约6.7GiB；采用nice=10串行，不运行硬件、不复制业务工程。开始时普通MCP与私有daemon均inactive/MainPID0，Linger=no；结束仅只读复核，不恢复服务。
+
+**下一项C3-A44：** 本次相关回归无失败，历史短窗口失败仍保留待核查；优先核对原500ms握手与非定向登记稳定性。仅用现有诊断、少量串行本机新旧策略对照定位阶段和资源成本，区分短期限与文件发布冲突；不预先放宽窗口、重开/读取额度、lease、READY/admission或证明语义。如需安全/生命周期改变，先给具体方案再确认。owner/guard事件通道、READY、真实manager维护与正式后端接入仍独立待办，不自动开启公网或部署。
+
+### C3-A42 / PR2：实际角色显式策略与证明绑定方案（2026-10-30，历史评审；已授权实施见C3-A43）
 
 **本次交付边界：** 承接A41的“先设计，尚未授权接入”，完整核查owner→request→scope→coordinator→gate→bootstrap→commit→event-review链路。仅新增两项旧策略拒绝测试及本节方案，不新增runtime模式、版本、reader选择或MCP工具。候选格式如下，获具体确认后才实施C3-A43。
 

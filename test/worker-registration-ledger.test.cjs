@@ -479,3 +479,24 @@ test('LIR1: concurrent readers reserve one shared recheck before either scope va
     assert.deepEqual(counts.first, { opens: 2, closes: 2, rechecks: 1 });
   } finally { release.release(); if (completion) await completion; fs.open = open; }
 });
+
+test('PR2: matching uses private immutable metadata, never public flags or cloned budgets', async t => {
+  const f = await fixture(t), other = await fixture(t);
+  const { createPausedReadBudget, createPausedStateReader, matchesPausedStateReader } = require('../src/worker-registration-state.cjs');
+  const { matchesPausedLedgerReader, sharesPausedReadBudget } = require('../src/worker-registration-ledger.cjs');
+  const budget = createPausedReadBudget(f.registry), another = createPausedReadBudget(f.registry);
+  const state = (b = budget, identityRecheck = true) => createPausedStateReader({ registry: f.registry, budget: b,
+    identityRecheck, status: { phase: 'starting' }, validate: f.validate });
+  const ledger = f.reader({ budget, identityRecheck: true }), paired = state();
+  assert.equal(matchesPausedLedgerReader(ledger, f.registry, true), true);
+  assert.equal(matchesPausedLedgerReader(ledger, f.registry, false), false);
+  assert.equal(matchesPausedStateReader(paired, f.registry, true), true);
+  assert.equal(sharesPausedReadBudget(ledger, paired, f.registry, true), true);
+  for (const value of [null, {}, { ...paired, identityRecheck: true }, state(another), state(budget, false)])
+    assert.equal(sharesPausedReadBudget(ledger, value, f.registry, true), false);
+  assert.equal(sharesPausedReadBudget({ ...ledger }, paired, f.registry, true), false);
+  assert.equal(sharesPausedReadBudget(ledger, paired, other.registry, true), false);
+  assert.equal(Reflect.set(ledger, 'identityRecheck', false), false);
+  assert.equal(Reflect.set(paired, 'budget', another), false);
+  assert.equal(f.validations, 0); // Metadata matching performs no IO/validation/recovery.
+});

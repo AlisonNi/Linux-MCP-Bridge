@@ -91,8 +91,8 @@ function createNativeControlSubmitter({ registry, role, command, clock = sampleC
   });
 }
 function validateControlRequest(spec, initial, registry, role) {
-  if (!spec || Object.keys(spec).sort().join(',') !== (spec.version >= 2 ? 'bindingPolicy,' : '') + 'context,dispatch,generationId,launchId,owner,' + ([3, 4].includes(spec.version) ? 'registrationPolicy,' : '') + 'role,runtimeUs,startupUs,unit,version' ||
-      ![1, 2, 3, 4].includes(spec.version) || [3, 4].includes(spec.version) && !registrationMode(spec) || spec.version >= 2 && spec.bindingPolicy !== BINDING_POLICY || spec.role !== role || !same(spec.owner, initial.owner) || !same(spec.context, registry.context) ||
+  if (!spec || Object.keys(spec).sort().join(',') !== (spec.version >= 2 ? 'bindingPolicy,' : '') + 'context,dispatch,generationId,launchId,owner,' + ([3, 4, 5].includes(spec.version) ? 'registrationPolicy,' : '') + 'role,runtimeUs,startupUs,unit,version' ||
+      ![1, 2, 3, 4, 5].includes(spec.version) || [3, 4, 5].includes(spec.version) && !registrationMode(spec) || spec.version >= 2 && spec.bindingPolicy !== BINDING_POLICY || spec.role !== role || !same(spec.owner, initial.owner) || !same(spec.context, registry.context) ||
       spec.launchId !== initial.owner.launchId || spec.generationId !== initial.entry.generationId || spec.unit !== initial.entry.unit) fail('ENTRY_INVALID');
   const grant = nativeLaunchBudget(initial.owner.clockAnchor, registry.context, spec.dispatch);
   const limit = (Math.floor(grant.remainingMs) - RESERVE) * 1000;

@@ -109,7 +109,13 @@ function createPausedStateReader({ registry, budget, validate, status, sawRegist
     } finally { busy = false; }
   }
   const reader = Object.freeze({ read, get latest() { return latest && structuredClone(latest); } });
-  readers.set(reader, registry); return reader;
+  readers.set(reader, Object.freeze({ registry, budget, identityRecheck })); return reader;
 }
-function isPausedStateReader(reader, registry) { return isInstanceRegistry(registry) && readers.get(reader) === registry; }
-module.exports = { createPausedReadBudget, isPausedReadBudget, claimPausedReopen, claimPausedLedgerIdentityRecheck, createPausedStateReader, isPausedStateReader };
+function isPausedStateReader(reader, registry) { return isInstanceRegistry(registry) && readers.get(reader)?.registry === registry; }
+// Pure process-local matching: never exposes the budget or reads disk.
+function matchesPausedStateReader(reader, registry, identityRecheck, budget = null) {
+  const meta = readers.get(reader);
+  return isPausedStateReader(reader, registry) && meta.identityRecheck === identityRecheck &&
+    (budget === null || isPausedReadBudget(budget, registry) && meta.budget === budget);
+}
+module.exports = { createPausedReadBudget, isPausedReadBudget, claimPausedReopen, claimPausedLedgerIdentityRecheck, createPausedStateReader, isPausedStateReader, matchesPausedStateReader };

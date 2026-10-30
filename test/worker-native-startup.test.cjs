@@ -109,3 +109,14 @@ test('PR1: invalid local policy cannot create an owner or dispatch anything', as
     assert.throws(() => f.startup({ registrationPolicy }), /OPTIONS_INVALID/);
   assert.equal(f.calls.length, 0); assert.equal(await f.registry.read('launch-owner.json'), null);
 });
+
+test('PR2: explicit startup selects v5 for both roles and read-only event review accepts bound v3 evidence', async t => {
+  const { LIR1_REGISTRATION_POLICY } = require('../src/worker-registration-policy.cjs');
+  const { createEventReadinessReview } = require('../src/worker-event-readiness.cjs');
+  const f = await startupFixture(t), result = await f.startup({ registrationPolicy: LIR1_REGISTRATION_POLICY }).start();
+  assert.equal(result.status, 'verified', JSON.stringify({ result, refusals: Object.fromEntries(Object.entries(f.children).map(([r, c]) => [r, c.diagnostic()])) }));
+  for (const role of ['controller', 'guard']) assert.equal((await f.registry.read('native-' + role + '-request.json')).version, 5);
+  const review = await createEventReadinessReview({ registry: f.registry, driver: f.driver }).inspect();
+  assert.equal(review.status, 'verified'); assert.equal(review.eventExecutionAllowed, false);
+  assert.equal(review.controllerAdmissionAllowed, false); assert.equal(review.readyNotificationAllowed, false);
+});

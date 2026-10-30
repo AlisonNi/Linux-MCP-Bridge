@@ -6,6 +6,7 @@ const path = require('node:path');
 const { pairFixture } = require('./fixtures/worker-control-pair-fixture.cjs');
 const { createControlPairBinding } = require('../src/worker-control-pair.cjs');
 const { REGISTRATION_POLICY, IR1_REGISTRATION_POLICY } = require('../src/worker-native-control.cjs');
+const { LIR1_REGISTRATION_POLICY, policyMode } = require('../src/worker-registration-policy.cjs');
 const { createControlRegistration } = require('../src/worker-control-registration.cjs');
 const { createInstanceManager } = require('../src/worker-instances.cjs');
 const { createInstanceProtocol } = require('../src/worker-instance-events.cjs');
@@ -72,12 +73,12 @@ async function atomic(f, name, value) {
   await fs.writeFile(tmp, JSON.stringify(value), { mode: 0o600 }); await fs.rename(tmp, file);
 }
 async function pause(f, ms = 15000, change = x => x, observe = () => {}) {
-  const requests = f.registrationPolicy === IR1_REGISTRATION_POLICY ? {
+  const requests = policyMode(f.registrationPolicy)?.identityRecheck ? {
     controller: await f.registry.read('native-controller-request.json'), guard: await f.registry.read('native-guard-request.json')
   } : null;
   const now = sampleClock(), status = await f.registry.read('launch-status.json'), ledger = await f.registry.inspect();
-  const record = change({ version: requests ? 2 : 1,
-    ...(requests ? { registrationPolicy: IR1_REGISTRATION_POLICY,
+  const record = change({ version: policyMode(f.registrationPolicy).recordVersion,
+    ...(requests ? { registrationPolicy: f.registrationPolicy,
       controlRequestHashes: { controller: hash(requests.controller), guard: hash(requests.guard) } } : {}), registrationId: crypto.randomUUID(), contextHash: hash(f.registry.context), entriesHash: hash(ledger.entries),
     launchId: status.launchId, generations: status.generations, until: new Date(now.wallMs + ms).toISOString(),
     untilMonotonicUs: (BigInt(now.monotonicUs) + BigInt(ms) * 1000n).toString() });
@@ -1129,8 +1130,8 @@ for (const reject of [false, true]) test(`A38: v4 request pair ${reject ? 'drain
   await unchangedRegistration(f, gate, record);
 });
 
-for (const point of ['NAMED', 'CURRENT']) for (const policy of [REGISTRATION_POLICY, IR1_REGISTRATION_POLICY])
-  test(`A39: actual child ledger ${point} ${policy} reports its unchanged refusal`, async t => {
+for (const point of ['NAMED', 'CURRENT']) for (const policy of [REGISTRATION_POLICY, IR1_REGISTRATION_POLICY, LIR1_REGISTRATION_POLICY])
+  test(`A39: actual child ledger ${point} ${policy} preserves its fixed recovery policy`, async t => {
     const f = await fixture(t, 'unified-v2', policy, { childProbe: { role: 'controller' } });
     const probe = f.controls.controller.probe, rename = fs.rename; let published = false;
     fs.rename = async function(from, to) {
@@ -1147,7 +1148,17 @@ for (const point of ['NAMED', 'CURRENT']) for (const policy of [REGISTRATION_POL
         }
         return value;
       } }).register();
-      assert.equal(published, true); assert.equal(result.status, 'unverified');
+      assert.equal(published, true);
+      if (policy === LIR1_REGISTRATION_POLICY) {
+        assert.equal(result.status, 'verified', JSON.stringify({ result, refusal: f.refusals(), events: probe.events }));
+        assert.equal(probe.events.filter(e => e.probe === 'rechecked').length, 1);
+        assert.equal(probe.events.find(e => e.probe === 'rechecked').links, 0);
+        assert.equal(probe.events.filter(e => e.probe === 'reopened').length, 1);
+        assert.equal((await f.controls.controller.info()).registrationState, 'registered');
+        assert.equal(result.controllerAdmitted, false); assert.equal(result.readyNotificationSent, false);
+        return;
+      }
+      assert.equal(result.status, 'unverified');
       await assert.rejects(f.controls.controller.info());
       const refusal = f.controls.controller.diagnostic();
       assert.equal(refusal?.reason, 'LEDGER_OBSERVATION', JSON.stringify({ refusal, result, events: probe.events }));
@@ -1158,3 +1169,268 @@ for (const point of ['NAMED', 'CURRENT']) for (const policy of [REGISTRATION_POL
       t.diagnostic(JSON.stringify({ actualLedgerChild: { point, policy, refusal } }));
     } finally { fs.rename = rename; probe.send({ probe: 'release' }); }
   });
+
+for (const hierarchy of ['systemd-v1', 'unified-v2']) test(`PR2: ${hierarchy} actual v5 controls complete bound v3 proofs without admission`, async t => {
+  const f = await fixture(t, hierarchy, LIR1_REGISTRATION_POLICY), result = await f.coordinator().register();
+  assert.equal(result.status, 'verified', JSON.stringify({ result, refusals: f.refusals(), timings: f.timings() }));
+  const record = await f.registry.read('native-registration-request.json'); assert.equal(record.version, 3);
+  assert.equal(record.registrationPolicy, LIR1_REGISTRATION_POLICY);
+  for (const role of ['controller', 'guard']) {
+    const spec = await f.registry.read('native-' + role + '-request.json'), info = await f.controls[role].info();
+    assert.equal(spec.version, 5); assert.equal(record.controlRequestHashes[role], hash(spec));
+    assert.equal(info.registrationPolicy, LIR1_REGISTRATION_POLICY); assert.equal(info.registrationState, 'registered');
+    assert.equal(info.admissionClosed, true); assert.equal(info.readyNotificationSent, false);
+  }
+  for (const name of ['bootstrap-issued.json', 'bootstrap-complete.json', 'native-registration-commit.json']) {
+    const value = await f.registry.read(name); assert.equal(value.version, 3); assert.equal(value.registrationRequestHash, hash(record));
+  }
+  await assert.rejects(f.manager.acquire(f.generations), /STARTUP_INCOMPLETE/);
+  for (const flag of ['readyNotificationSent', 'controllerAdmitted', 'deploymentReady']) assert.equal(result[flag], false);
+});
+for (const which of ['mixed', 'old-owner', 'new-owner']) test(`PR2: ${which} mode refuses before record publication and prepare`, async t => {
+  const policy = which === 'mixed' ? { controller: REGISTRATION_POLICY, guard: LIR1_REGISTRATION_POLICY } :
+    which === 'old-owner' ? LIR1_REGISTRATION_POLICY : REGISTRATION_POLICY;
+  const f = await fixture(t, 'unified-v2', policy); let calls = 0;
+  const result = await f.coordinator(null, { registrationPolicy: which === 'new-owner' ? LIR1_REGISTRATION_POLICY : REGISTRATION_POLICY,
+    barrierRequest: async () => { calls++; throw new Error('NO_PREPARE'); } }).register();
+  assert.equal(result.status, 'unverified'); assert.equal(calls, 0);
+  assert.equal(await f.registry.read('native-registration-request.json'), null);
+  assert.equal(await f.registry.read('bootstrap-issued.json'), null);
+});
+for (const action of ['prepare-registration', 'finish-registration']) test(`PR2: lost ${action} ACK remains unknown without retry or fallback`, async t => {
+  const f = await fixture(t, 'unified-v2', LIR1_REGISTRATION_POLICY); let lost = 0;
+  const result = await f.coordinator(null, { barrierRequest: async (...args) => {
+    const value = await controlBarrierRequest(...args);
+    if (args[0].endsWith('guard-control.sock') && args[2] === action) { lost++; throw new Error('LOST_REPLY'); }
+    return value;
+  } }).register();
+  assert.equal(lost, 1, JSON.stringify({ result, refusals: f.refusals() })); assert.equal(result.status, 'unverified');
+  assert.deepEqual(action === 'prepare-registration' ? result.prepared : result.finished, { controller: true, guard: 'unknown' });
+  assert.equal(await f.registry.read('native-registration-commit.json'), null);
+});
+for (const changed of ['record-policy', 'record-peer-hash', 'proof-downgrade', 'proof-record-hash', 'commit-downgrade'])
+  test(`PR2: ${changed} cannot finish or preserve a verified registered view`, async t => {
+    const f = await fixture(t, 'unified-v2', LIR1_REGISTRATION_POLICY); let injected = false;
+    const result = await f.coordinator(null, { barrierRequest: async (...args) => {
+      if (!injected && args[0].endsWith('controller-control.sock') && args[2] === (changed.startsWith('record') ? 'prepare-registration' : 'finish-registration') && changed !== 'commit-downgrade') {
+        const name = changed.startsWith('record') ? 'native-registration-request.json' : 'bootstrap-complete.json';
+        const value = await f.registry.read(name);
+        if (changed === 'record-policy') value.registrationPolicy = REGISTRATION_POLICY;
+        else if (changed === 'record-peer-hash') value.controlRequestHashes.guard = '0'.repeat(64);
+        else if (changed === 'proof-downgrade') {
+          value.version = 1; delete value.registrationRequestHash;
+          const issued = await f.registry.read('bootstrap-issued.json'); issued.version = 1; delete issued.registrationRequestHash;
+          await atomic(f, 'bootstrap-issued.json', issued);
+        }
+        else value.registrationRequestHash = '0'.repeat(64);
+        await atomic(f, name, value); injected = true;
+      }
+      return controlBarrierRequest(...args);
+    } }).register();
+    if (changed === 'commit-downgrade') {
+      assert.equal(result.status, 'verified', JSON.stringify({ result, refusals: f.refusals() }));
+      const value = await f.registry.read('native-registration-commit.json'); value.version = 1; delete value.registrationRequestHash;
+      await atomic(f, 'native-registration-commit.json', value);
+      for (const role of ['controller', 'guard']) await assert.rejects(f.controls[role].info());
+    } else {
+      assert.equal(injected, true); assert.equal(result.status, 'unverified');
+      assert.equal(await f.registry.read('native-registration-commit.json'), null);
+    }
+  });
+for (const point of ['NAMED', 'CURRENT']) for (const policy of [REGISTRATION_POLICY, LIR1_REGISTRATION_POLICY])
+  test(`PR2: actual child ${point} publication ${policy === LIR1_REGISTRATION_POLICY ? 'recovers with LIR1' : 'remains refused by default'}`, async t => {
+    const f = await fixture(t, 'unified-v2', policy, { childProbe: { role: 'controller' } });
+    const probe = f.controls.controller.probe, rename = fs.rename; let published = false;
+    fs.rename = async function(from, to) {
+      const result = await rename.call(this, from, to);
+      if (to === path.join(f.directory, 'launch-status.json')) { published = true; probe.send({ probe: 'release' }); }
+      return result;
+    };
+    try {
+      const result = await f.coordinator(null, { barrierRequest: async (...args) => {
+        const value = await controlBarrierRequest(...args);
+        if (args[0].endsWith('guard-control.sock') && args[2] === 'prepare-registration') {
+          probe.send({ probe: 'arm', point }); await probe.wait('armed');
+          const observation = await probe.wait('paused'); assert.equal(observation.links, 1);
+        }
+        return value;
+      } }).register();
+      assert.equal(published, true);
+      if (policy === LIR1_REGISTRATION_POLICY) {
+        assert.equal(result.status, 'verified', JSON.stringify({ result, refusals: f.refusals(), events: probe.events }));
+        assert.equal(probe.events.filter(e => e.probe === 'rechecked').length, 1);
+        assert.equal(probe.events.find(e => e.probe === 'rechecked').links, 0);
+        assert.equal(probe.events.filter(e => e.probe === 'reopened').length, 1);
+        assert.equal((await f.controls.controller.info()).registrationState, 'registered');
+      } else {
+        assert.equal(result.status, 'unverified');
+        assert.equal(probe.events.some(e => e.probe === 'rechecked'), false);
+        assert.equal(await f.registry.read('native-registration-commit.json'), null);
+      }
+      assert.equal(result.controllerAdmitted, false); assert.equal(result.readyNotificationSent, false);
+      t.diagnostic(JSON.stringify({ actualChildPublication: { point, policy, status: result.status, events: probe.events } }));
+    } finally { fs.rename = rename; if (published) probe.send({ probe: 'release' }); }
+  });
+
+test('PR2: a peer request changed after commit closes the original registered view', async t => {
+  const f = await fixture(t, 'unified-v2', LIR1_REGISTRATION_POLICY), result = await f.coordinator().register();
+  assert.equal(result.status, 'verified', JSON.stringify({ result, refusals: f.refusals() }));
+  const spec = await f.registry.read('native-guard-request.json'); spec.runtimeUs--;
+  await atomic(f, 'native-guard-request.json', spec);
+  await assert.rejects(f.controls.controller.info());
+});
+
+for (const change of ['owner', 'root', 'authorization', 'controller-exit', 'guard-exit', 'finish-nonce'])
+  test(`PR2: ${change} during v5 registration cannot create a commit or replay`, async t => {
+    const f = await fixture(t, 'unified-v2', LIR1_REGISTRATION_POLICY); let changed = false, prepares = 0;
+    const result = await f.coordinator(async args => {
+      prepares++;
+      if (change === 'owner') { const value = await f.registry.read('launch-owner.json'); value.owner.startTime = '1'; await atomic(f, 'launch-owner.json', value); }
+      else if (change === 'root') { await fs.rename(f.root, f.root + '-old'); await fs.mkdir(f.root, { mode: 0o700 }); }
+      else if (change === 'authorization') { const value = await f.registry.read('prototype.json'); value.workspaces[0].commands = false; await atomic(f, 'prototype.json', value); }
+      else if (change.endsWith('-exit')) { const role = change.split('-')[0]; f.controls[role].terminate(); await f.controls[role].exited; }
+      changed = true; return f.prepare(args);
+    }, { barrierRequest: (...args) => {
+      if (change === 'finish-nonce' && args[2] === 'finish-registration') { changed = true; args[3] = { ...args[3], nonce: 'wrong' }; }
+      return controlBarrierRequest(...args);
+    } }).register();
+    assert.equal(changed, true, JSON.stringify({ result, refusals: f.refusals() })); assert.equal(prepares, 1);
+    assert.equal(result.status, 'unverified'); assert.equal(await f.registry.read('native-registration-commit.json'), null);
+    assert.equal(result.controllerAdmitted, false); assert.equal(result.readyNotificationSent, false);
+  });
+test('PR2: v5 pause expires at its original deadline without completion or admission', async t => {
+  const f = await fixture(t, 'unified-v2', LIR1_REGISTRATION_POLICY), status = await f.registry.read('launch-status.json'), ledger = await f.registry.inspect();
+  const specs = Object.fromEntries(await Promise.all(['controller', 'guard'].map(async role => [role, await f.registry.read('native-' + role + '-request.json')])));
+  const now = sampleClock(), record = { version: 3, registrationPolicy: LIR1_REGISTRATION_POLICY,
+    controlRequestHashes: Object.fromEntries(Object.entries(specs).map(([role, spec]) => [role, hash(spec)])),
+    registrationId: crypto.randomUUID(), contextHash: hash(f.registry.context), entriesHash: hash(ledger.entries), launchId: status.launchId,
+    generations: status.generations, until: new Date(now.wallMs + 1500).toISOString(), untilMonotonicUs: (BigInt(now.monotonicUs) + 1500000n).toString() };
+  await atomic(f, 'native-registration-request.json', record);
+  try {
+    for (const role of ['controller', 'guard']) await controlBarrierRequest(path.join(f.directory, role + '-control.sock'), f.workspace.token, 'prepare-registration',
+      { registrationId: record.registrationId, requestHash: hash(specs[role]), generationId: status.generations[role] });
+  } catch (error) { assert.ok(['ECONNRESET', 'ECONNREFUSED', 'ENOENT'].includes(error.code)); }
+  await new Promise(resolve => setTimeout(resolve, Math.max(0, Date.parse(record.until) - Date.now()) + 150));
+  for (const role of ['controller', 'guard']) { await f.controls[role].exited; assert.equal(f.controls[role].diagnostic()?.reason, 'CLOCK_BUDGET'); await assert.rejects(f.controls[role].info()); }
+  assert.equal(await f.registry.read('native-registration-commit.json'), null);
+  assert.equal((await f.info()).runtimeInstanceId, f.context.workerRuntimeInstanceId);
+});
+
+
+for (const policy of [REGISTRATION_POLICY, IR1_REGISTRATION_POLICY, LIR1_REGISTRATION_POLICY])
+  test(`PR2 reader matching: ${policy} rejects mismatched or forged readers before recovery`, async t => {
+    const f = await fixture(t, 'unified-v2', policy), mode = policyMode(policy);
+    const { nativeLaunchScope } = require('../src/worker-submission.cjs');
+    const { createPausedReadBudget, createPausedStateReader, isPausedStateReader } = require('../src/worker-registration-state.cjs');
+    const { createPausedLedgerReader, isPausedLedgerReader } = require('../src/worker-registration-ledger.cjs');
+    const status = await f.registry.read('launch-status.json'), entries = (await f.registry.inspect()).entries;
+    const budget = createPausedReadBudget(f.registry); let reads = 0;
+    const validate = async () => { reads++; };
+    const state = (identityRecheck, b = budget) => createPausedStateReader({ registry: f.registry, budget: b, status, validate, identityRecheck });
+    const ledger = (identityRecheck, b = budget) => createPausedLedgerReader({ registry: f.registry, budget: b, entries, validate, identityRecheck });
+    const goodState = state(mode.identityRecheck), goodLedger = ledger(mode.ledgerIdentityRecheck);
+    const opts = { role: 'controller', allowBound: true, registrationView: true };
+    assert.equal(isPausedStateReader(goodState, f.registry), true); assert.equal(isPausedLedgerReader(goodLedger, f.registry), true);
+    for (const pair of [
+      { pausedStateReader: state(!mode.identityRecheck), pausedLedgerReader: goodLedger },
+      { pausedStateReader: goodState, pausedLedgerReader: ledger(!mode.ledgerIdentityRecheck) },
+      { pausedStateReader: { ...goodState }, pausedLedgerReader: goodLedger },
+      { pausedStateReader: goodState, pausedLedgerReader: { ...goodLedger } },
+      ...(mode.ledgerIdentityRecheck ? [
+        { pausedStateReader: goodState }, { pausedLedgerReader: goodLedger },
+        { pausedStateReader: goodState, pausedLedgerReader: ledger(true, createPausedReadBudget(f.registry)) }
+      ] : [])
+    ]) {
+      reads = 0;
+      await assert.rejects(nativeLaunchScope(f.registry, { ...opts, ...pair }), /SCOPE_CHANGED/);
+      assert.equal(reads, 0); // A bad pairing must not consume any read/recovery budget.
+    }
+    await nativeLaunchScope(f.registry, { ...opts, pausedStateReader: goodState, pausedLedgerReader: goodLedger });
+    assert.ok(reads > 0);
+    // Finished observations use strict reads, not a fabricated new recovery pair.
+    await nativeLaunchScope(f.registry, opts);
+    assert.equal(await f.registry.read('native-registration-commit.json'), null);
+  });
+
+test('PR2 collision: genuine state and ledger NAMED publications share the original operation budget', async t => {
+  const f = await fixture(t, 'unified-v2', LIR1_REGISTRATION_POLICY);
+  const { nativeLaunchScope } = require('../src/worker-submission.cjs');
+  const { createRegistrationGate } = require('../src/worker-registration-gate.cjs');
+  const initial = await nativeLaunchScope(f.registry, { role: 'controller', allowBound: true });
+  const spec = await f.registry.read('native-controller-request.json');
+  const gate = createRegistrationGate({ registry: f.registry, role: 'controller', initial, spec,
+    own: initial.entry.observed.processIdentity, validateBudget() {}, async stop() {} });
+  t.after(() => gate.dispose());
+  const stateOpened = signal(), statePublished = signal(), ledgerOpened = signal(), ledgerPublished = signal(), gateFinished = signal();
+  let stateArmed = false, ledgerArmed = false, checkResult, publishedActive = false, ledgerNotified = false;
+  const probe = registrationProbe(f, {
+    async afterOpen(kind, handle) {
+      if (kind === 'state' && stateArmed || kind === 'ledger' && ledgerArmed || !['state', 'ledger'].includes(kind)) return;
+      if (kind === 'state') stateArmed = true; else ledgerArmed = true;
+      const stat = handle.stat.bind(handle); let calls = 0;
+      handle.stat = async () => {
+        const observed = await stat();
+        if (++calls === 2) {
+          assert.equal(observed.nlink, 1);
+          probe.event(kind === 'state' ? 'state-open' : 'ledger-open');
+          (kind === 'state' ? stateOpened : ledgerOpened).release();
+          await (kind === 'state' ? statePublished : ledgerPublished).wait();
+        } else if (calls === 3) assert.equal(observed.nlink, 0);
+        return observed;
+      };
+    },
+    async beforeRename(kind) { if (kind === 'ledger' && stateArmed) await ledgerOpened.wait(); },
+    async afterRename(kind) {
+      if (kind === 'state' && stateArmed) { probe.event('state-published'); statePublished.release(); }
+      if (kind === 'ledger' && ledgerArmed && !ledgerNotified) {
+        ledgerNotified = true; publishedActive = (await f.registry.inspect()).execution?.state === 'active';
+        probe.event('ledger-active-published'); ledgerPublished.release();
+        // Isolate exactly the two approved publications. Complete must not add a
+        // second ledger replacement before the replica has verified the active view.
+        await gateFinished.wait();
+      }
+    }
+  });
+  try {
+    const coordinator = f.coordinator(null, { barrierRequest: async (...args) => {
+      const ack = await controlBarrierRequest(...args);
+      if (args[0].endsWith('guard-control.sock') && args[2] === 'prepare-registration') {
+        await gate.handle('prepare-registration', { registrationId: ack.registrationId,
+          requestHash: hash(spec), generationId: initial.entry.generationId }, async () => initial.entry);
+        checkResult = probe.run(() => gate.check()).then(() => {
+          probe.event('internal-verified'); gateFinished.release(); return { verified: true };
+        }, error => { gateFinished.release(); return { verified: false, code: error.code }; });
+        await stateOpened.wait();
+      }
+      return ack;
+    } });
+    const result = await coordinator.register();
+    assert.ok(checkResult, JSON.stringify({ setup: 'no-replica-check', result, refusals: f.refusals() }));
+    const check = await checkResult;
+    assert.equal(check.verified, true, JSON.stringify(check));
+    assert.equal(result.status, 'verified', JSON.stringify({ result, refusals: f.refusals() }));
+    assert.equal(publishedActive, true);
+    assert.equal(probe.snapshot().counts.ledgerOpens, 3); // One lost handle, one reopen, one owner observation.
+    assert.ok(probe.snapshot().counts.stateOpens <= 16);
+    const status = await f.registry.read('launch-status.json'); assert.equal(status.phase, 'registering');
+    for (const flag of ['readyNotificationSent', 'controllerAdmitted', 'deploymentReady']) assert.equal(result[flag], false);
+    const report = { collision: probe.snapshot(), coordinatorStatus: result.status, replicaVerified: true };
+    assert.ok(!JSON.stringify(report).includes(f.workspace.token)); assert.ok(!JSON.stringify(report).includes(f.directory));
+    t.diagnostic(JSON.stringify(report));
+  } finally {
+    stateOpened.release(); statePublished.release(); ledgerOpened.release(); ledgerPublished.release(); gateFinished.release();
+    if (checkResult) await checkResult; probe.restore();
+  }
+});
+
+for (const policy of [
+  { controller: IR1_REGISTRATION_POLICY, guard: LIR1_REGISTRATION_POLICY },
+  { controller: LIR1_REGISTRATION_POLICY, guard: IR1_REGISTRATION_POLICY }
+]) test(`PR2: mixed v4/v5 ${policy.controller} controller refuses before publication`, async t => {
+  const f = await fixture(t, 'unified-v2', policy); let prepares = 0;
+  const result = await f.coordinator(null, { registrationPolicy: LIR1_REGISTRATION_POLICY,
+    barrierRequest: async () => { prepares++; throw new Error('UNEXPECTED_PREPARE'); } }).register();
+  assert.equal(result.status, 'unverified'); assert.equal(prepares, 0);
+  for (const file of ['native-registration-request.json', 'bootstrap-issued.json', 'native-registration-commit.json'])
+    assert.equal(await f.registry.read(file), null);
+});

@@ -4,11 +4,13 @@ const crypto = require('node:crypto');
 const { isDeepStrictEqual: same } = require('node:util');
 const REGISTRATION_POLICY = 'registration-readonly-v1';
 const IR1_REGISTRATION_POLICY = 'registration-readonly-ir1-v1';
-const OLD = Object.freeze({ policy: REGISTRATION_POLICY, requestVersion: 3, recordVersion: 1, identityRecheck: false });
-const IR1 = Object.freeze({ policy: IR1_REGISTRATION_POLICY, requestVersion: 4, recordVersion: 2, identityRecheck: true });
+const LIR1_REGISTRATION_POLICY = 'registration-readonly-lir1-v1';
+const OLD = Object.freeze({ policy: REGISTRATION_POLICY, requestVersion: 3, recordVersion: 1, identityRecheck: false, ledgerIdentityRecheck: false });
+const IR1 = Object.freeze({ policy: IR1_REGISTRATION_POLICY, requestVersion: 4, recordVersion: 2, identityRecheck: true, ledgerIdentityRecheck: false });
+const LIR1 = Object.freeze({ policy: LIR1_REGISTRATION_POLICY, requestVersion: 5, recordVersion: 3, identityRecheck: true, ledgerIdentityRecheck: true });
 const hash = v => crypto.createHash('sha256').update(JSON.stringify(v)).digest('hex');
 const keys = (v, expected) => v && typeof v === 'object' && !Array.isArray(v) && Object.keys(v).sort().join(',') === expected.split(',').sort().join(',');
-function policyMode(policy) { return policy === REGISTRATION_POLICY ? OLD : policy === IR1_REGISTRATION_POLICY ? IR1 : null; }
+function policyMode(policy) { return policy === REGISTRATION_POLICY ? OLD : policy === IR1_REGISTRATION_POLICY ? IR1 : policy === LIR1_REGISTRATION_POLICY ? LIR1 : null; }
 function registrationMode(spec) {
   const mode = policyMode(spec?.registrationPolicy);
   return mode && spec.version === mode.requestVersion &&
@@ -16,7 +18,7 @@ function registrationMode(spec) {
     spec.bindingPolicy === 'pinned-readonly-v1' && ['controller', 'guard'].includes(spec.role) ? mode : null;
 }
 function recordMode(record) {
-  const mode = record?.version === 1 ? OLD : record?.version === 2 ? IR1 : null;
+  const mode = record?.version === 1 ? OLD : record?.version === 2 ? IR1 : record?.version === 3 ? LIR1 : null;
   const base = 'version,registrationId,contextHash,entriesHash,launchId,generations,until,untilMonotonicUs';
   if (!mode || !keys(record, base + (mode.identityRecheck ? ',registrationPolicy,controlRequestHashes' : ''))) return null;
   if (mode.identityRecheck && (record.registrationPolicy !== mode.policy || !keys(record.controlRequestHashes, 'controller,guard') ||
@@ -51,5 +53,5 @@ function matchesIssued(issued, record) {
 function commitRecord(record, proofHash, finished = { controller: true, guard: true }) {
   return { ...proofBinding(record), registrationId: record.registrationId, proofHash, finished };
 }
-module.exports = { REGISTRATION_POLICY, IR1_REGISTRATION_POLICY, policyMode, registrationMode, recordMode,
+module.exports = { REGISTRATION_POLICY, IR1_REGISTRATION_POLICY, LIR1_REGISTRATION_POLICY, policyMode, registrationMode, recordMode,
   matchesRequests, proofBinding, matchesIssued, commitRecord };

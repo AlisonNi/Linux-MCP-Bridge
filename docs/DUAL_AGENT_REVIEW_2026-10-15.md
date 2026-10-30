@@ -903,6 +903,12 @@ start必须返回读回的完整原代描述，ready必须证明同代、原runt
 
 A7最终本机结果：十一文件针对性182/182（185.711秒）、全量537/537（492.280秒）通过，fail/cancelled/skipped均0，源码/权限前后及两轮间一致。静态和最终diff通过，实机只读核对原服务/daemon保持inactive、无v2 unit/相关端口/fixture残留。原始日志、命令与私有索引集中在PROJECT_PLAN A7；没有真实systemd启动/停止或公网动作，长窗口运行时与正式后端接入未交付。
 
+### C3-A43 / PR2：显式v5本机实际角色接入（2026-10-30）
+
+已获owner具体授权并实现。固定新策略registration-readonly-lir1-v1只由本机owner显式选择；request5、record/issued/complete/commit3通过既有封闭helper绑定两原角色请求及完整record，默认v3与原v4含义保持。native入口三处版本/策略检查一起更新，不允许未知模式退到binding-only。gate仅新模式选择ledger补查；scope通过不可伪造的私有reader元数据核对能力，新模式任一reader存在须同budget配对，皆空仍严格读。原state/ledger各一次重开、state16、补查一次、原权限/身份/截止与unknown lease规则保持。
+
+真实Node子角色及私有RPC配合两种manager层级替身完成登记/证明/event-review；真实NAMED/CURRENT发布的账本旧模式拒绝、新模式恢复已有正向证据；状态与账本在同一操作相继发布也通过。混合v4/v5、错reader/预算、证明降级、后置请求变更、撤权/原期限等拒绝场景已补回归。最终相关15文件519/519（616.949秒）通过，fail/cancelled/skipped均0、源码与测试前后快照一致；npm run check（5.215秒）、修改文件/文档语法与diff检查通过。历史两项500ms场景此次原样通过，仍不能据此声称长期稳定性根治。普通MCP与私有daemon保持inactive/MainPID0，无相关端口监听、Linger=no。具体命令和私有证据见PROJECT_PLAN C3-A43。未操作真实unit、普通MCP/Jobs、公网/业务/QA/账号/linger；不宣称正式命令跨MCP重启保活或READY已交付。
+
 ### C3-A42 / PR2：显式角色策略与证明绑定评审（2026-10-30）
 
 已核查owner→request→scope→coordinator→gate→bootstrap→commit→event-review链路，未改生产src。候选新模式registration-readonly-lir1-v1采用request5、record/issued/complete/commit3；原v3/v4及其它文件版本保持，新策略只由本机owner显式选择，不接受布尔权限字段。record3绑定两原request hash，issued/complete/commit3绑定完整record；摘要不是签名或授权，opaque permit、原scope与全部截止/lease核验保持。native入口有三处显式3/4条件须一起处理，不能仅扩版本白名单而落成binding-only。

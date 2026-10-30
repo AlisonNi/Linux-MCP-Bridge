@@ -104,7 +104,8 @@ function createRegistrationGate({ registry, role, initial, spec, own, validateBu
         status: initial.status, sawRegistering: state.sawRegistering === true, identityRecheck: mode.identityRecheck });
     }
     const pausedLedgerReader = paused ?
-      (operationReader ||= createPausedLedgerReader({ registry, entries: state.entries, validate: validatePausedRead, budget: operationBudget })) : null;
+      (operationReader ||= createPausedLedgerReader({ registry, entries: state.entries, validate: validatePausedRead, budget: operationBudget,
+        identityRecheck: mode.ledgerIdentityRecheck })) : null;
     const raw = await nativeLaunchScope(registry, { role, allowBound: true, registrationView: true, pausedLedgerReader,
       pausedStateReader: paused ? operationStateReader : null });
     const { registrationLedger: ledger, deniedLeaseSnapshot: lease, ...current } = raw;

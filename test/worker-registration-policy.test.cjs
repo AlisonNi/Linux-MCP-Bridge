@@ -2,7 +2,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const crypto = require('node:crypto');
-const { REGISTRATION_POLICY: OLD, IR1_REGISTRATION_POLICY: IR1, policyMode, registrationMode, recordMode,
+const { REGISTRATION_POLICY: OLD, IR1_REGISTRATION_POLICY: IR1, LIR1_REGISTRATION_POLICY: LIR1, policyMode, registrationMode, recordMode,
   matchesRequests, proofBinding, matchesIssued, commitRecord } = require('../src/worker-registration-policy.cjs');
 const hash = v => crypto.createHash('sha256').update(JSON.stringify(v)).digest('hex');
 function values(policy) {
@@ -16,10 +16,10 @@ function values(policy) {
   const issued = { ...proofBinding(record), permitId: 'permit', launchId: 'launch', contextHash: record.contextHash, generations, registrationId: 'registration' };
   return { mode, specs, record, issued };
 }
-for (const policy of [OLD, IR1]) {
+for (const policy of [OLD, IR1, LIR1]) {
   test(`PR1 format: ${policy} maps to exactly one request version and immutable mode`, () => {
     const f = values(policy); assert.ok(Object.isFrozen(f.mode)); assert.equal(registrationMode(f.specs.controller), f.mode);
-    for (const version of [0, 1, 2, 3, 4, 5]) if (version !== f.mode.requestVersion)
+    for (const version of [0, 1, 2, 3, 4, 5, 6]) if (version !== f.mode.requestVersion)
       assert.equal(registrationMode({ ...f.specs.controller, version }), null);
     for (const extra of [{ identityRecheck: true }, { token: 'private' }]) assert.equal(registrationMode({ ...f.specs.controller, ...extra }), null);
     for (const value of [null, true, {}, '__proto__', 'unknown']) assert.equal(policyMode(value), null);
@@ -67,4 +67,30 @@ for (const policy of [OLD, IR1]) test(`PR2 boundary: ${policy} cannot enable led
   }
   assert.equal(matchesRequests(f.record, f.specs), true); assert.equal(matchesIssued(f.issued, f.record), true);
   assert.equal(Boolean(policyMode(policy).ledgerIdentityRecheck), false);
+});
+
+for (const policy of [OLD, IR1]) test(`PR2: v5 evidence cannot be downgraded or replay ${policy}`, () => {
+  const f = values(LIR1), prior = values(policy);
+  assert.equal(f.mode.ledgerIdentityRecheck, true);
+  assert.equal(matchesRequests(f.record, { ...f.specs, guard: prior.specs.guard }), false);
+  assert.equal(matchesIssued(prior.issued, f.record), false);
+  assert.equal(matchesIssued(f.issued, prior.record), false);
+  assert.equal(recordMode({ ...f.record, version: prior.record.version }), null);
+  assert.equal(matchesIssued({ ...f.issued, version: prior.mode.recordVersion }, f.record), false);
+  const changed = { ...f.record, registrationId: 'another' };
+  assert.equal(matchesIssued(f.issued, changed), false);
+  assert.equal(registrationMode({ ...f.specs.controller, ledgerIdentityRecheck: true }), null);
+});
+
+test('PR2: each fixed mode rejects every other mode and unknown record versions', () => {
+  for (const policy of [OLD, IR1, LIR1]) {
+    const f = values(policy);
+    for (const peer of [OLD, IR1, LIR1].filter(p => p !== policy)) {
+      const other = values(peer);
+      assert.equal(matchesRequests(f.record, { ...f.specs, guard: other.specs.guard }), false);
+      assert.equal(matchesIssued(f.issued, other.record), false);
+      assert.equal(registrationMode({ ...f.specs.controller, version: other.mode.requestVersion }), null);
+    }
+    for (const version of [0, 4, 99, '3']) assert.equal(recordMode({ ...f.record, version }), null);
+  }
 });

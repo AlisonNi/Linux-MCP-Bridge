@@ -5,7 +5,7 @@ const { constants } = require('node:fs');
 const path = require('node:path');
 const { isDeepStrictEqual: same } = require('node:util');
 const { isInstanceRegistry, MAX_BYTES } = require('./worker-instances.cjs');
-const { isPausedReadBudget, claimPausedReopen, claimPausedLedgerIdentityRecheck } = require('./worker-registration-state.cjs');
+const { isPausedReadBudget, claimPausedReopen, claimPausedLedgerIdentityRecheck, matchesPausedStateReader } = require('./worker-registration-state.cjs');
 const readers = new WeakMap();
 const fail = (suffix = 'UNVERIFIED', point, check) => { throw Object.assign(new Error('WORKER_PAUSED_LEDGER_UNVERIFIED'), {
   code: 'WORKER_PAUSED_LEDGER_' + suffix, ...(point ? { ledgerObservation: Object.freeze({ point, check }) } : {}) }); };
@@ -83,7 +83,15 @@ function createPausedLedgerReader({ registry, validate, entries, budget = null, 
       }
     } finally { busy = false; }
   }
-  const reader = Object.freeze({ inspect }); readers.set(reader, registry); return reader;
+  const reader = Object.freeze({ inspect }); readers.set(reader, Object.freeze({ registry, budget, identityRecheck })); return reader;
 }
-function isPausedLedgerReader(reader, registry) { return readers.get(reader) === registry && isInstanceRegistry(registry); }
-module.exports = { createPausedLedgerReader, isPausedLedgerReader };
+function isPausedLedgerReader(reader, registry) { return readers.get(reader)?.registry === registry && isInstanceRegistry(registry); }
+function matchesPausedLedgerReader(reader, registry, identityRecheck) {
+  return isPausedLedgerReader(reader, registry) && readers.get(reader).identityRecheck === identityRecheck;
+}
+function sharesPausedReadBudget(ledgerReader, stateReader, registry, stateIdentityRecheck) {
+  if (!isPausedLedgerReader(ledgerReader, registry)) return false;
+  const { budget } = readers.get(ledgerReader);
+  return isPausedReadBudget(budget, registry) && matchesPausedStateReader(stateReader, registry, stateIdentityRecheck, budget);
+}
+module.exports = { createPausedLedgerReader, isPausedLedgerReader, matchesPausedLedgerReader, sharesPausedReadBudget };
