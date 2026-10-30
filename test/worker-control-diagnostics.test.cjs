@@ -160,3 +160,15 @@ test('A39: bounded chunk collector keeps only the sanitized ledger observation',
   assert.deepEqual(read().ledgerObservation, { point: 'NAMED', check: 'IDENTITY' });
   assert.ok(!JSON.stringify(read()).includes('private'));
 });
+
+test('LIR1: recheck details round-trip only as bounded ledger diagnostics', () => {
+  for (const point of ['NAMED_RECHECK', 'CURRENT_RECHECK']) for (const check of ['TYPE', 'UID', 'MODE', 'SIZE', 'LINKS', 'IDENTITY']) {
+    let line; createControlRefusalReporter('guard', x => { line = x; }).report('poll', 'paused', {
+      code: 'WORKER_PAUSED_LEDGER_UNVERIFIED', ledgerObservation: { point, check }, message: 'secret /private' });
+    const parsed = parseControlRefusal(line);
+    assert.deepEqual(parsed.ledgerObservation, { point, check }); assert.ok(Object.isFrozen(parsed.ledgerObservation));
+    assert.ok(Buffer.byteLength(line) < 512); assert.ok(!line.includes('secret')); assert.ok(!line.includes('/private'));
+    assert.equal(parseControlRefusal('LB_CONTROL_REFUSAL ' + JSON.stringify({ ...parsed, ledgerObservation: { point, check: 'RETRY' } })), null);
+    assert.equal(parseControlRefusal('LB_CONTROL_REFUSAL ' + JSON.stringify({ ...parsed, ledgerObservation: { point, check, raw: 'secret' } })), null);
+  }
+});

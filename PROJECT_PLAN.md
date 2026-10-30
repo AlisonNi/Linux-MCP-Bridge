@@ -8,7 +8,9 @@
 
 Owner明确纠正：继续完善的是本仓库LocalBridge MCP，不能把外部视觉工程的Host测试和业务研发当作本项目待办。此前C2真实工程只用于验证MCP完整开发链；C2-D旁支已停止，本轮不再修改`/home/cat/Projs/yolo/`。下方保留历史事实，不将其Python/CTest数量计入LocalBridge质量基线。
 
-**2026-10-30 最新：C3-A40完成限定账本复核的具体评审方案与4项实际文件操作负例，未实现或开启恢复。新增4/4（1.476秒）、相关四文件187/187（17.406秒）、npm run check及静态/diff检查通过。当前新旧gate与生产src均未改；MCP/daemon只读检查均inactive/MainPID0。C3-A41本机reader原型须在本节明确边界获确认后实施，原500ms和历史登记拒绝仍未解决。**
+**2026-10-30 最新：C3-A41按owner明确授权完成默认关闭的LIR1本机reader原型。新增61项用例，最终ledger/state/诊断/boundary四文件248/248（21.316秒）、原v3/v4实际子角色兼容17/17（80.386秒）、静态及实际运行树只读预检通过。显式true且持有同registry真实共享budget时，限定身份错位可多核实原fd一次，再使用原ledger重开额度；原state/ledger各一次重开、state16上限及原截止保持。普通v3/v4 gate不选择此选项，普通MCP/Jobs未启用；两真实服务均inactive/MainPID0，未启停或公开。下一步先设计实际角色的显式策略/证明绑定，不静默启用旧策略，也不宣称正式跨重启保活交付。**
+
+**2026-10-30 前一步：C3-A40完成限定账本复核的具体评审方案与4项实际文件操作负例，未实现或开启恢复。新增4/4（1.476秒）、相关四文件187/187（17.406秒）、npm run check及静态/diff检查通过。当前新旧gate与生产src均未改；MCP/daemon只读检查均inactive/MainPID0。C3-A41本机reader原型须在本节明确边界获确认后实施，原500ms和历史登记拒绝仍未解决。**
 
 **2026-10-30 前一步：C3-A39完成账本拒绝诊断与受控复现，修复测试清理ESRCH竞态；代码/测试于10月29日完成，今日核验持久证据并收尾。新增39项诊断及交错用例通过，另新增清理用例并取得staged全文件22/22。登记重点组53/55（两项原500ms超时）；扩展十文件254/256（旧模式状态身份拒绝及已修复的清理错误），不记为全绿。原子发布触发账本NAMED/CURRENT身份拒绝的机制已复现，但历史每次失败仍不能回溯定因。恢复规则、默认v3/v4、普通Jobs未改；当前真实MCP/daemon均inactive/MainPID0，未恢复或公开。下一步先评审限定账本复核方案。**
 
@@ -445,7 +447,57 @@ C3-A应先解决的具体接线边界：①guard作为独立新进程时，如�
 2. 完成运行时后再做一次受限、真实本机合成unit验收：按原期限创建/登记/回退、原jobId维护接续、stop/panic/到期/撤权/硬退出；需具体维护范围确认，不随“继续”启停真实服务。
 3. 本机验收通过后，将正式执行后端统一接入普通bridge/lb，再分别验证Cloudflare Quick/Named和Funnel的连接/停止行为。最后讨论日常常驻/最后登录存活与公网窗口，不抢先做隧道使用体验旁支。
 
+### C3-A41 / LIR1：默认关闭的账本有界复核本机原型（2026-10-30，已具体授权并完成）
+
+**授权与范围：** owner明确回复“同意，仅本机原型与回归”，覆盖C3-A40/LIR1方案。本次实现独立reader算法、共享额度与固定诊断，不接真实角色的新策略，不改普通MCP/Jobs、request/record/proof、真实unit、业务/QA、网络、账号或linger。
+
+**实现与安全边界：**
+
+- `src/worker-registration-ledger.cjs`新增`identityRecheck=false`，必须是boolean；显式true还要求绑定同一registry的真实进程内budget，null/JSON伪造/其他registry均拒绝。默认false维持原拒绝；没有把源文件存在或传入普通JSON当成授权。
+- 只在NAMED/CURRENT属性全部合法而路径身份不同的情况下考虑一次原fd补查；先领取共享额度，再完整validate/registry检查。原fd追加stat必须核实原dev/ino、当前UID/600/普通文件、大小合法且nlink=0；之后再次完整validate/registry检查。仍链接、坏属性、scope撤销/到期、异常I/O均拒绝。
+- 补查成功只丢弃/关闭旧句柄，随后走原claimPausedReopen和完整读取新ledger；不返回旧buffer或旧parsed ledger。新文件仍执行路径/属性/JSON/context/entries及原scope验证；新数据错误不能被旧快照成功覆盖。read/stat/close失败均不自动重试。
+- `src/worker-registration-state.cjs`为原budget增加独立ledgerIdentityRechecked标记及固定领取helper，首次await前领取，已补查或已ledger重开就拒绝。失败不退还，跨reader重建和并发都不能重置；state的identityRechecked保持独立。原state/ledger各一次重开、合计两次恢复及state读取上限16不变，不刷新期限或缓存授权。
+- 额度限制的是额外补查与恢复，不是所有正常读取的总次数：每次inspect最多初始打开加一次恢复；同budget多次正常观察可以有多次初始open，但合计不能多领取一次ledger恢复。并发测试中两次初始读取加一次恢复共3次open，只有一个reader获准追加stat/重开，不将其误称为单次inspect第三次打开。
+- `src/worker-control-diagnostics.cjs`只扩展固定NAMED_RECHECK/CURRENT_RECHECK及原check枚举；冻结详情、原reason/旧记录、一次性输出、512字节、无原始异常/路径/令牌约束保持。
+- scope授权仍来自现有validate契约。原型测试可注入暂停/撤权/截止/拒绝回调，不能据reader成功宣称已自行核实正式gate或真实lease；正式角色的原操作、策略与证明绑定仍未设计/接入。当前`worker-registration-gate.cjs`构造ledger reader不传新选项，v4仍仅为状态文件选择IR1。
+
+**验证与证据：** 新增60项ledger用例及1项诊断用例。真实rename覆盖NAMED/CURRENT，旧fd真实失链后才恢复；真实“旧fd仍链接/失链但644”、新路径symlink/hardlink/mode/size异常拒绝。UID/类型/身份等不可便捷制造的属性负例使用测试内stat替身，不冒充真实系统权限变化。其它覆盖伪造budget/非法选项、两次发布、跨reader共享、state/ledger先后恢复、16次上限、并发领取、scope前后拒绝、坏JSON/context/entries、I/O与close错误。
+
+| 阶段 | 实际结果 | 解释 |
+|---|---|---|
+| 修改前正向红测试 | 0/2，0.437秒，exit1 | 默认旧代码拒绝两种真实发布，不存在已实现的补查能力 |
+| 初步三文件完整组 | 186/186，3.078秒，exit0 | 当时仅增加两项正向用例，不冒充最终覆盖 |
+| 中途LIR1定向 | 46/46，2.362秒，exit0 | 尚未补完交错与并发矩阵 |
+| 增加矩阵后四文件 | 247/247，24.184秒，exit0 | 后续补并发预算争用用例 |
+| **最终四文件完整组** | **248/248，21.316秒，exit0** | 包含全部61项新增及原ledger/state/诊断/boundary回归；fail/cancelled/skipped=0 |
+| **实际旧角色兼容组** | **17/17，80.386秒，exit0** | 原v3/v4登记、A28读取数、A38错误/UID及A39四项子角色账本拒绝；未为旧角色启用LIR1 |
+| 静态与权限 | 通过 | npm run check、5个修改JS的node --check、git diff --check；实际源码/依赖只读assertPublicReady通过，自建700空根已移除 |
+
+并发测试不是重复刷绿：第一个reader领取额度后暂停scope核验，第二个reader真实发布另一份有效账本，必须在追加stat前拒绝；释放第一个后，只完成它的一次恢复。每组测试使用同一真实budget，不凭任意operationId或JSON认领。
+
+```bash
+LB_NODE=/home/cat/.local/opt/node-v24.21.0-linux-arm64/bin/node
+nice -n 10 "$LB_NODE" --test --test-concurrency=1 \
+  test/worker-registration-ledger.test.cjs test/worker-registration-state.test.cjs \
+  test/worker-control-diagnostics.test.cjs test/worker-registration-boundary.test.cjs
+nice -n 10 "$LB_NODE" --test --test-concurrency=1 \
+  --test-name-pattern='A28 profile|A38:|A39: actual child ledger|PR1: (systemd-v1|unified-v2)|registration: (systemd-v1|unified-v2)' \
+  test/worker-control-registration.test.cjs
+```
+
+私有证据：`~/.local/state/localbridge-linux/development-checks/ledger-recheck-prototype-93bede83-6701-4182-a7c0-1536b9222bc9/`（700/600），含各阶段命令、日志、退出码/耗时、静态/运行树预检、源码权限hash和只读状态记录。没有运行全仓全量、新策略真实子角色、公网MCP或真实systemd验收；兼容组是原策略的真实Node/私有RPC与替身manager，不是部署验收。原500ms没有重跑，也没有修复或稳定性保证。
+
+**设备与收尾：** 开始load约1.55、可用内存约6.6GiB；nice=10单并发，无真实硬件、安装依赖或外部工程操作。MCP/daemon前后均inactive/MainPID0，Linger=no、6793/18793/18794无监听，相关fixture进程清空；修改源码/测试均644。没有恢复真实服务或新增工作区/账号，指南不写入这些原型过程。
+
+**下一C3-A42（先设计，尚未授权接入）：**
+
+1. **P0：实际角色的显式策略与证明绑定方案。** 核对owner→request→scope→coordinator→gate→bootstrap→commit→event-review传播点，设计独立的新策略/版本及固定字段矩阵；两角色必须一致，证明绑定同一原登记与请求，混用、降级与重放拒绝。v3/v4保持原含义，不仅凭一个普通布尔字段在旧协议下开启新恢复行为。
+2. 列出新旧角色的真实发布、撤权/到期、state/ledger交错、unknown lease及有限额度的验收场景，先形成可审阅方案。实际子角色的新策略/登记格式接入会超出当前仅reader授权，须具体讨论后实施；不因原型通过自动修改gate或启动服务。
+3. **P1：遗留短窗口与完整生命周期。** 原500ms、owner/guard事件、READY/admission、正式Jobs后端与跨MCP重启命令保活仍独立待办；先完成本机闭环，再讨论真实unit及分别的公网入口验收，不抢先部署。
+
 ### C3-A40 / LIR1：限定账本复核的评审方案与拒绝基线（2026-10-30）
+
+**历史评审说明：** 下节保留授权前方案；owner已具体同意C3-A41本机原型，实际实现与验证见上节，普通v3/v4仍未启用。
 
 **本次已完成：** 细化A39留下的待评审方案，并在`test/worker-registration-ledger.test.cjs`新增4项实际文件操作负例；只改测试与文档，没有实现新的reader参数、共享额度或补查行为。owner要求改变安全机制前讨论，因此恢复实现需下一次具体确认；当前功能仍按原规则拒绝。
 

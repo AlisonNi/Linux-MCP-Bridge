@@ -11,7 +11,7 @@ const fileFailure = (point, check) => { throw Object.assign(new Error('WORKER_PA
   code: 'WORKER_PAUSED_STATE_FILE_INVALID', stateFile: Object.freeze({ point, check }) }); };
 function createPausedReadBudget(registry) {
   if (!isInstanceRegistry(registry)) fail('OPTIONS_INVALID');
-  const budget = Object.freeze({}); budgets.set(budget, { registry, reopened: new Set(), attempts: 0, identityRechecked: false }); return budget;
+  const budget = Object.freeze({}); budgets.set(budget, { registry, reopened: new Set(), attempts: 0, identityRechecked: false, ledgerIdentityRechecked: false }); return budget;
 }
 function isPausedReadBudget(budget, registry) { return isInstanceRegistry(registry) && budgets.get(budget)?.registry === registry; }
 function claimPausedReopen(budget, registry, kind) {
@@ -20,6 +20,13 @@ function claimPausedReopen(budget, registry, kind) {
   // Two fixed files, one claim each, shared across every reader in this operation.
   if (state.reopened.has(kind)) return kind;
   state.reopened.add(kind); return null;
+}
+// Local opt-in ledger prototype only; never resets the state reader allowance.
+function claimPausedLedgerIdentityRecheck(budget, registry) {
+  if (!isPausedReadBudget(budget, registry)) fail('OPTIONS_INVALID');
+  const state = budgets.get(budget);
+  if (state.ledgerIdentityRechecked || state.reopened.has('ledger')) return false;
+  state.ledgerIdentityRechecked = true; return true;
 }
 function attempt(budget, registry) {
   if (!isPausedReadBudget(budget, registry)) fail('OPTIONS_INVALID');
@@ -105,4 +112,4 @@ function createPausedStateReader({ registry, budget, validate, status, sawRegist
   readers.set(reader, registry); return reader;
 }
 function isPausedStateReader(reader, registry) { return isInstanceRegistry(registry) && readers.get(reader) === registry; }
-module.exports = { createPausedReadBudget, isPausedReadBudget, claimPausedReopen, createPausedStateReader, isPausedStateReader };
+module.exports = { createPausedReadBudget, isPausedReadBudget, claimPausedReopen, claimPausedLedgerIdentityRecheck, createPausedStateReader, isPausedStateReader };

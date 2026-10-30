@@ -903,6 +903,16 @@ start必须返回读回的完整原代描述，ready必须证明同代、原runt
 
 A7最终本机结果：十一文件针对性182/182（185.711秒）、全量537/537（492.280秒）通过，fail/cancelled/skipped均0，源码/权限前后及两轮间一致。静态和最终diff通过，实机只读核对原服务/daemon保持inactive、无v2 unit/相关端口/fixture残留。原始日志、命令与私有索引集中在PROJECT_PLAN A7；没有真实systemd启动/停止或公网动作，长窗口运行时与正式后端接入未交付。
 
+### C3-A41 / LIR1：默认关闭的reader原型（2026-10-30，已具体授权）
+
+owner明确同意仅本机原型与回归。ledger reader新增boolean identityRecheck=false；true须同registry真实共享budget，仅NAMED/CURRENT合法属性后的身份错位可领取一次额外原fd核验。前后validate/registry检查、原dev/ino/UID/600/类型/大小及nlink=0完整成立，才丢弃旧fd并使用原ledger重开额度；新ledger仍完整验证，不返回旧快照。budget私有ledger标记在await前领取且失败不退还，跨reader/并发不重置，state标记独立；原各文件一次重开与state16上限保持。只增加两个固定RECHECK诊断点，不放宽原日志约束。
+
+新增61项，最终四文件248/248（21.316秒）及旧角色兼容17/17（80.386秒）通过，静态与实际运行树只读权限预检通过。真实rename正向、真实仍链接/坏mode负例、属性替身矩阵、scope前后拒绝、错误/关闭、两次发布、数据变化、state/ledger交错及并发领取均验证。并发测试两次初始读取仅一个能补查并恢复，不能重复领取；额度限制额外恢复，不把多个正常观察的open合计误称单次inspect第三次打开。
+
+正式gate构造ledger reader仍不传新选项，因此v3/v4未启用，A39子角色账本发布仍按原策略拒绝。原型的validate契约不等于自行证明正式paused/lease授权；无普通MCP/Jobs、request/proof、真实unit、业务/QA/公网/linger变更，MCP/daemon前后均inactive/MainPID0、相关端口无监听、fixture进程清空。全量/公网/新策略真实子角色及原500ms未测或未修复，不能以本地reader通过宣称正式命令保活交付。
+
+详细阶段结果、源码与私有证据索引、实际命令见PROJECT_PLAN C3-A41。下一C3-A42先设计实际角色显式新策略与证明绑定及负例矩阵；获得超出reader范围的具体确认后才接入，不能静默改变旧v3/v4恢复含义。
+
 ### C3-A40 / LIR1：评审方案与保守拒绝基线（2026-10-30）
 
 当前只修改测试和文档，未改变生产src或恢复行为。新增NAMED/CURRENT×两种实际文件操作负例：旧文件rename保留后发布新路径，旧fd仍600/nlink=1；或旧文件先chmod644再发布，旧fd失链但权限不合法。新路径均600/单链接且内容有效，当前仍拒绝、一次打开/关闭且无重开，说明路径有效不能代替旧fd复核。新增4/4（1.476秒）、相关四文件187/187（17.406秒）及静态检查通过；没有重跑500ms取最好结果，也没有公网或真实unit动作。

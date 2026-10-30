@@ -5,12 +5,13 @@ const { constants } = require('node:fs');
 const path = require('node:path');
 const { isDeepStrictEqual: same } = require('node:util');
 const { isInstanceRegistry, MAX_BYTES } = require('./worker-instances.cjs');
-const { isPausedReadBudget, claimPausedReopen } = require('./worker-registration-state.cjs');
+const { isPausedReadBudget, claimPausedReopen, claimPausedLedgerIdentityRecheck } = require('./worker-registration-state.cjs');
 const readers = new WeakMap();
 const fail = (suffix = 'UNVERIFIED', point, check) => { throw Object.assign(new Error('WORKER_PAUSED_LEDGER_UNVERIFIED'), {
   code: 'WORKER_PAUSED_LEDGER_' + suffix, ...(point ? { ledgerObservation: Object.freeze({ point, check }) } : {}) }); };
-function createPausedLedgerReader({ registry, validate, entries, budget = null }) {
-  if (!isInstanceRegistry(registry) || typeof validate !== 'function' || !Array.isArray(entries) || budget !== null && !isPausedReadBudget(budget, registry)) fail('UNVERIFIED', 'OPTIONS', 'INPUT');
+function createPausedLedgerReader({ registry, validate, entries, budget = null, identityRecheck = false }) {
+  if (!isInstanceRegistry(registry) || typeof validate !== 'function' || !Array.isArray(entries) || budget !== null && !isPausedReadBudget(budget, registry) || typeof identityRecheck !== 'boolean' ||
+      identityRecheck && !isPausedReadBudget(budget, registry)) fail('UNVERIFIED', 'OPTIONS', 'INPUT');
   let reopened = false, busy = false;
   const expected = structuredClone(entries);
   function requireFile(st, point, links, suffix = 'UNVERIFIED') {
@@ -18,6 +19,16 @@ function createPausedLedgerReader({ registry, validate, entries, budget = null }
     const check = !st.isFile() ? 'TYPE' : st.uid !== process.getuid() ? 'UID' :
       (st.mode & 0o777) !== 0o600 ? 'MODE' : !(st.size <= MAX_BYTES) ? 'SIZE' : !links.includes(st.nlink) ? 'LINKS' : null;
     if (check) fail(suffix, point, check);
+  }
+  async function recheckIdentity(h, observed, point) {
+    // Claim synchronously across every reader sharing this genuine operation budget.
+    if (!identityRecheck || !claimPausedLedgerIdentityRecheck(budget, registry)) fail('UNVERIFIED', point, 'IDENTITY');
+    await validate(); await registry.check();
+    const checked = await h.stat(), detail = point + '_RECHECK';
+    requireFile(checked, detail, [0]);
+    if (checked.dev !== observed.dev || checked.ino !== observed.ino) fail('UNVERIFIED', detail, 'IDENTITY');
+    await validate(); await registry.check();
+    // Caller discards this descriptor, then consumes the original reopen allowance.
   }
   async function inspect() {
     if (busy) fail('UNVERIFIED', 'ENTRY', 'BUSY'); busy = true;
@@ -41,18 +52,24 @@ function createPausedLedgerReader({ registry, validate, entries, budget = null }
             else {
               const named = await fs.lstat(file);
               requireFile(named, 'NAMED', [1]);
-              if (named.dev !== after.dev || named.ino !== after.ino) fail('UNVERIFIED', 'NAMED', 'IDENTITY');
-              const ledger = registry.validateLedger(JSON.parse(buffer.subarray(0, size).toString('utf8')));
-              if (!same(ledger.entries, expected)) fail('DATA_CHANGED');
-              await validate(); await registry.check();
-              const final = await h.stat();
-              requireFile(final, 'FINAL', [0, 1]);
-              if (final.nlink === 0) replaced = true;
-              else {
-                const current = await fs.lstat(file);
-                requireFile(current, 'CURRENT', [1]);
-                if (current.dev !== final.dev || current.ino !== final.ino) fail('UNVERIFIED', 'CURRENT', 'IDENTITY');
-                return ledger;
+              if (named.dev !== after.dev || named.ino !== after.ino) {
+                await recheckIdentity(h, after, 'NAMED'); replaced = true;
+              }
+              if (!replaced) {
+                const ledger = registry.validateLedger(JSON.parse(buffer.subarray(0, size).toString('utf8')));
+                if (!same(ledger.entries, expected)) fail('DATA_CHANGED');
+                await validate(); await registry.check();
+                const final = await h.stat();
+                requireFile(final, 'FINAL', [0, 1]);
+                if (final.nlink === 0) replaced = true;
+                else {
+                  const current = await fs.lstat(file);
+                  requireFile(current, 'CURRENT', [1]);
+                  if (current.dev !== final.dev || current.ino !== final.ino) {
+                    await recheckIdentity(h, final, 'CURRENT'); replaced = true;
+                  }
+                  if (!replaced) return ledger;
+                }
               }
             }
           }
