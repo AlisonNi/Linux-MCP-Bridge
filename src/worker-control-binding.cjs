@@ -6,7 +6,7 @@ const path = require('node:path');
 const { performance } = require('node:perf_hooks');
 const { isDeepStrictEqual: same } = require('node:util');
 const { isInstanceRegistry } = require('./worker-instances.cjs');
-const { isSystemdInstanceDriver } = require('./worker-systemd.cjs');
+const { isNativeProductDriver, isSystemdInstanceDriver } = require('./worker-systemd.cjs');
 const { createControlObservation, readControlInfo, controlBarrierRequest } = require('./worker-control-observation.cjs');
 const { inspectNativeControlStart, controlBindingHash, BINDING_POLICY } = require('./worker-native-control.cjs');
 const { registrationMode } = require('./worker-registration-policy.cjs');
@@ -35,7 +35,7 @@ function createControlBinding({ registry, driver, rpcInfo = readControlInfo } = 
         })]); check(); return value; } finally { clearTimeout(timer); }
       }
       try {
-        initial = await bounded(() => inspectNativeControlStart(registry, role));
+        initial = await bounded(() => inspectNativeControlStart(registry, role, { nativeProduct: isNativeProductDriver(driver, registry) }));
         if (!(initial.spec.version === 2 || registrationMode(initial.spec)) || initial.spec.bindingPolicy !== BINDING_POLICY) fail('POLICY_REQUIRED');
         await once(registry, 'native-' + role + '-binding-probe.json', { version: 1, requestHash: initial.requestHash, generationId: initial.entry.generationId });
         recordClaimed = true;
@@ -66,7 +66,7 @@ function createControlBinding({ registry, driver, rpcInfo = readControlInfo } = 
         stage = 'pre-bind'; await info('reserved');
         const finalObservation = await bounded(() => driver.discoverControl(role));
         if (!same(finalObservation.observed, expected) || finalObservation.requestHash !== initial.requestHash ||
-            finalObservation.generationId !== initial.entry.generationId || !same(initial, await bounded(() => inspectNativeControlStart(registry, role))) ||
+            finalObservation.generationId !== initial.entry.generationId || !same(initial, await bounded(() => inspectNativeControlStart(registry, role, { nativeProduct: isNativeProductDriver(driver, registry) }))) ||
             !same(await socket(), originalSocket)) fail('SCOPE_CHANGED');
         stage = 'prepare';
         const prepared = await bounded(() => controlBarrierRequest(socketPath, initial.workspace.token, 'prepare-binding',
@@ -85,7 +85,7 @@ function createControlBinding({ registry, driver, rpcInfo = readControlInfo } = 
         const activation = await bounded(() => driver.verifyActivation(expected, { phase }));
         if (activation.phaseVerified !== true || activation.role !== role || activation.phase !== phase || activation.deadline !== registry.context.deadline)
           fail('ACTIVATION_UNVERIFIED');
-        const current = await bounded(() => inspectNativeControlStart(registry, role, { allowBound: true }));
+        const current = await bounded(() => inspectNativeControlStart(registry, role, { allowBound: true, nativeProduct: isNativeProductDriver(driver, registry) }));
         if (!same({ ...current, entry: initial.entry }, initial) || !same(current.entry.observed, expected) || !same(await socket(), originalSocket)) fail('SCOPE_CHANGED');
         check();
         const result = { version: 1, status: 'verified', role, phase, identityBoundVerified: true, bound: true,

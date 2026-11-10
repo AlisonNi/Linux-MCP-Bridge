@@ -6,7 +6,7 @@ const path = require('node:path');
 const { performance } = require('node:perf_hooks');
 const { isDeepStrictEqual: same } = require('node:util');
 const { isInstanceRegistry } = require('./worker-instances.cjs');
-const { isSystemdInstanceDriver } = require('./worker-systemd.cjs');
+const { isNativeProductDriver, isSystemdInstanceDriver } = require('./worker-systemd.cjs');
 const { inspectNativeControlStart, BINDING_POLICY, controlBindingHash } = require('./worker-native-control.cjs');
 const { createControlObservation, readControlInfo, controlBarrierRequest } = require('./worker-control-observation.cjs');
 const ROLES = ['controller', 'guard'];
@@ -54,7 +54,7 @@ function createControlPairBinding({ registry, driver } = {}) {
       }
       try {
         for (const role of ROLES) {
-          states[role] = await bounded(() => inspectNativeControlStart(registry, role)); bound[role] = false;
+          states[role] = await bounded(() => inspectNativeControlStart(registry, role, { nativeProduct: isNativeProductDriver(driver, registry) })); bound[role] = false;
           if (!(states[role].spec.version === 2 || registrationMode(states[role].spec)) || states[role].spec.bindingPolicy !== BINDING_POLICY) fail();
         }
         if (!same(states.controller.owner, states.guard.owner) || !same(states.controller.status, states.guard.status)) fail();
@@ -71,7 +71,7 @@ function createControlPairBinding({ registry, driver } = {}) {
           if (p.status !== 'verified' || p.generationId !== states[role].entry.generationId || p.requestHash !== states[role].requestHash) fail();
           await info(role, 'reserved');
         }
-        for (const role of ROLES) if (!same(states[role], await bounded(() => inspectNativeControlStart(registry, role)))) fail();
+        for (const role of ROLES) if (!same(states[role], await bounded(() => inspectNativeControlStart(registry, role, { nativeProduct: isNativeProductDriver(driver, registry) })))) fail();
         stage = 'prepare';
         // Both live controls acknowledge denial-only pause before any shared mutation lock.
         for (const role of ROLES) {
@@ -102,7 +102,7 @@ function createControlPairBinding({ registry, driver } = {}) {
           await info(role, 'bound');
           const phase = role === 'guard' ? 'standby' : 'running', activation = await bounded(() => driver.verifyActivation(expected, { phase }));
           if (activation.phaseVerified !== true || activation.role !== role || activation.phase !== phase || activation.deadline !== registry.context.deadline) fail();
-          const current = await bounded(() => inspectNativeControlStart(registry, role, { allowBound: true }));
+          const current = await bounded(() => inspectNativeControlStart(registry, role, { allowBound: true, nativeProduct: isNativeProductDriver(driver, registry) }));
           if (!same({ ...current, entry: states[role].entry }, states[role]) || !same(current.entry.observed, expected)) fail();
         }
         check(); const result = { version: 1, status: 'verified', controlsBoundVerified: true, bound,

@@ -552,12 +552,12 @@ test('DIAG2: original paused controls report private configuration attributes wi
 
 // These hooks run only in this test process. Real control children do not inherit
 // fs.open replacement; their independent refusal evidence is tested by DIAG1/2.
-function assertReproductionReason(error, expected) {
+function assertReproductionReason(error, expected, details = {}) {
   const { createControlRefusalReporter, parseControlRefusal } = require('../src/worker-control-diagnostics.cjs');
   const lines = [];
   createControlRefusalReporter('controller', line => lines.push(line)).report('poll', 'paused', error);
   assert.equal(lines.length, 1);
-  assert.deepEqual(parseControlRefusal(lines[0]), { version: 1, role: 'controller', stage: 'poll', phase: 'paused', reason: expected });
+  assert.deepEqual(parseControlRefusal(lines[0]), { version: 1, role: 'controller', stage: 'poll', phase: 'paused', reason: expected, ...details });
 }
 async function pausedReplica(t, onPrepareTiming = () => {}, policy = REGISTRATION_POLICY) {
   const f = await fixture(t, 'unified-v2', policy);
@@ -655,7 +655,8 @@ for (const action of ['unlink', 'replace']) test(`A25 reproduction: in-flight le
     await assert.rejects(gate.check(), error => {
       assert.equal(error.code, 'WORKER_NATIVE_SCOPE_CHANGED');
       assert.equal(error.privateState, undefined); // pausedLease is not Registry.read.
-      assertReproductionReason(error, 'ENTRY_SCOPE'); return true;
+      assert.deepEqual(error.leaseObservation, { point: 'STAT', check: 'LINKS' });
+      assertReproductionReason(error, 'ENTRY_SCOPE', { leaseObservation: { point: 'STAT', check: 'LINKS' } }); return true;
     });
     assert.equal(opens, 1);
   } finally { fs.open = original; }
@@ -1042,13 +1043,15 @@ test('PR1: v4 pause expires at its original deadline without completion or admis
   assert.equal((await f.info()).runtimeInstanceId, f.context.workerRuntimeInstanceId);
 });
 
-// Fixed parent-process read hooks; private child roles keep their real checks.
+// Intercept the current proc reader, not a bypassed readFile implementation.
+// Keep every observation-order, sibling-drain and UID assertion unchanged.
+const proc = require('../src/worker-proc.cjs');
 for (const policy of [REGISTRATION_POLICY, IR1_REGISTRATION_POLICY]) {
   test(`A38: ${policy} preserves its fixed process observation order`, async t => {
-    const { f, gate, record } = await pausedReplica(t, undefined, policy), original = fs.readFile;
+    const { f, gate, record } = await pausedReplica(t, undefined, policy), original = proc.readProcText;
     const owner = await f.registry.read('launch-owner.json'), release = signal();
     let waiting = false, overlap = false, injected = false;
-    fs.readFile = async function(file, ...args) {
+    proc.readProcText = async function(file, ...args) {
       // Synchronize at invocation, not after I/O: completion order is unrelated
       // to whether the two checks were started concurrently.
       if (file === '/proc/' + owner.owner.pid + '/status' && !injected) {
@@ -1066,14 +1069,14 @@ for (const policy of [REGISTRATION_POLICY, IR1_REGISTRATION_POLICY]) {
       return original.call(this, file, ...args);
     };
     try { await gate.check(); assert.equal(injected, true); assert.equal(overlap, policy === IR1_REGISTRATION_POLICY); }
-    finally { release.release(); fs.readFile = original; }
+    finally { release.release(); proc.readProcText = original; }
     await unchangedRegistration(f, gate, record);
   });
   test(`A38: ${policy} process error preserves its sibling and first-rejection policy`, async t => {
-    const { f, gate } = await pausedReplica(t, undefined, policy), original = fs.readFile;
+    const { f, gate } = await pausedReplica(t, undefined, policy), original = proc.readProcText;
     const owner = await f.registry.read('launch-owner.json');
     const failure = new Error('TEST_PROCESS_READ'); let injected = false, drained = false;
-    fs.readFile = async function(file, ...args) {
+    proc.readProcText = async function(file, ...args) {
       if (file === '/proc/' + owner.owner.pid + '/status' && !injected) { injected = true; throw failure; }
       if (file === '/proc/' + f.controls.controller.pid + '/status' && injected) {
         await original.call(this, file, ...args);
@@ -1085,15 +1088,15 @@ for (const policy of [REGISTRATION_POLICY, IR1_REGISTRATION_POLICY]) {
     try {
       await assert.rejects(gate.check(), error => error === failure);
       assert.equal(drained, policy === IR1_REGISTRATION_POLICY); assert.equal(gate.registered, false);
-    } finally { fs.readFile = original; }
+    } finally { proc.readProcText = original; }
     assert.equal(await f.registry.read('native-registration-commit.json'), null);
   });
   test(`A38: ${policy} rejects a mismatching effective UID in either process`, async t => {
-    const { f, gate } = await pausedReplica(t, undefined, policy), original = fs.readFile;
+    const { f, gate } = await pausedReplica(t, undefined, policy), original = proc.readProcText;
     const owner = await f.registry.read('launch-owner.json');
     for (const pid of [owner.owner.pid, f.controls.controller.pid]) {
       let injected = false;
-      fs.readFile = async function(file, ...args) {
+      proc.readProcText = async function(file, ...args) {
         const value = await original.call(this, file, ...args);
         if (file === '/proc/' + pid + '/status') {
           injected = true;
@@ -1102,7 +1105,7 @@ for (const policy of [REGISTRATION_POLICY, IR1_REGISTRATION_POLICY]) {
         return value;
       };
       try { await assert.rejects(gate.check()); assert.equal(injected, true); assert.equal(gate.registered, false); }
-      finally { fs.readFile = original; }
+      finally { proc.readProcText = original; }
     }
     assert.equal(await f.registry.read('native-registration-commit.json'), null);
   });

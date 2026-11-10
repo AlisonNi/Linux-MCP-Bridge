@@ -186,6 +186,8 @@ async function attachPrototypeBackend({ configPath, socketPath, expectedRuntimeI
 }
 
 async function startWorkerMcp(options) {
+  const port = options?.port ?? 0;
+  if (!Number.isInteger(port) || port < 0 || port > 65535) throw refusal('WORKER_ATTACH_INVALID');
   const backend = await attachPrototypeBackend(options);
   const audit = new AuditLog(path.join(backend.directory, 'mcp-audit.jsonl'));
   await audit.checkLocation([backend.workspace.root]);
@@ -194,7 +196,7 @@ async function startWorkerMcp(options) {
   const bridge = createApp({ configPath: backend.configPath, audit, commandBackend: backend, getServiceDeadline: () => backend.deadline });
   let http;
   try {
-    http = await new Promise((resolve, reject) => { const server = bridge.app.listen(0, '127.0.0.1', () => resolve(server)); server.once('error', reject); });
+    http = await new Promise((resolve, reject) => { const server = bridge.app.listen(port, '127.0.0.1', () => resolve(server)); server.once('error', reject); });
   } catch (error) { await bridge.close(); throw error; }
   let stopping, handingOff, httpClosing, resolveCompletion, rejectCompletion;
   const completion = new Promise((resolve, reject) => { resolveCompletion = resolve; rejectCompletion = reject; });

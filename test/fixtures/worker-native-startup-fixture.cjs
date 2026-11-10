@@ -5,19 +5,30 @@ const os = require('node:os');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const { spawn } = require('node:child_process');
-const { collectControlRefusal } = require('./worker-control-diagnostics.cjs');
+const { collectControlRefusal, collectRegistrationTiming } = require('./worker-control-diagnostics.cjs');
 const { openInstanceRegistry } = require('../../src/worker-instances.cjs');
 const { processIdentity, MARKER, WorkerClient } = require('../../src/worker-prototype.cjs');
 const { authorizationFingerprint } = require('../../src/worker-guard.cjs');
 const { createSystemdInstanceDriver } = require('../../src/worker-systemd.cjs');
 const { createNativeStartup } = require('../../src/worker-native-startup.cjs');
 const { readControlInfo } = require('../../src/worker-control-observation.cjs');
-async function startupFixture(t, hierarchy = 'unified-v2', duration = 45000) {
+const { stopFixtureProcess } = require('./worker-fixture-process.cjs');
+async function startupFixture(t, hierarchy = 'unified-v2', duration = 45000, { eventGuard = false, terminalRoles = false, productRoles = false, nativeProduct = false } = {}) {
   const base = await fs.mkdtemp(path.join(os.tmpdir(), '.lb-native-startup-'));
   const root = path.join(base, 'p'), directory = path.join(base, 's'), children = {}, props = {}, calls = [], queries = [];
+  const trace = [], origin = process.hrtime.bigint(); let droppedTrace = 0;
+  const record = (kind, role, detail) => {
+    if (trace.length >= 96) { droppedTrace++; return; }
+    trace.push({ sequence: trace.length + 1, elapsedMs: Math.min(120000, Number((process.hrtime.bigint() - origin) / 1000000n)), kind,
+      ...(role ? { role } : {}), ...(detail ? { detail } : {}) });
+  };
+  const observers = [];
   t.after(async () => {
-    for (const c of Object.values(children)) if (c.child.exitCode === null && c.child.signalCode === null) c.child.kill('SIGTERM');
-    await Promise.all(Object.values(children).map(c => c.exited)); await fs.rm(base, { recursive: true, force: true });
+    try {
+      const results = await Promise.allSettled(Object.values(children).map(c => stopFixtureProcess(c.child, c.exited)));
+      if (results.some(r => r.status === 'rejected')) throw new Error('FIXTURE_CLEANUP_UNVERIFIED');
+      await fs.rm(base, { recursive: true, force: true }); record('cleanup');
+    } finally { for (const restore of observers.reverse()) restore(); }
   });
   await fs.mkdir(root, { mode: 0o700 }); await fs.mkdir(directory, { mode: 0o700 });
   const st = await fs.stat(root), self = await processIdentity(), deadline = new Date(Date.now() + duration).toISOString(), uid = process.getuid();
@@ -31,21 +42,30 @@ async function startupFixture(t, hierarchy = 'unified-v2', duration = 45000) {
   const prefix = `/user.slice/user-${uid}.slice/user@${uid}.service/app.slice/`;
   const mount = hierarchy === 'unified-v2' ? '/sys/fs/cgroup' : '/sys/fs/cgroup/systemd';
   const groups = value => hierarchy === 'unified-v2' ? '0::' + value + '\n' : '1:name=systemd:' + value + '\n';
-  const f = { root, directory, registry, context, workspace, children, props, calls, queries, beforeSubmit: null, afterSubmit: null, beforeQuery: null };
+  const f = { root, directory, registry, context, workspace, children, props, calls, queries, trace, record, observers, traceDropped: () => droppedTrace, beforeSubmit: null, afterSubmit: null, beforeQuery: null };
   const command = async (exe, args) => {
+    if (nativeProduct && exe === '/usr/bin/systemctl') return f.nativeCommand(exe, args);
     if (exe !== '/usr/bin/systemd-run' || args[0] !== '--user') throw new Error('FIXTURE_EXEC_REFUSED');
     const unit = args.find(a => a.startsWith('--unit=')).slice(7), entry = (await registry.inspect()).entries.find(e => e.unit === unit);
     if (!entry) throw new Error('FIXTURE_TARGET_REFUSED');
-    const role = entry.role; calls.push(role);
+    const role = entry.role; calls.push(role); record('submit', role);
     if (f.beforeSubmit) { const result = await f.beforeSubmit(role, args); if (result) return result; }
     const offset = args.indexOf('--');
-    const child = spawn(args[offset + 1], args.slice(offset + 2), { stdio: ['ignore', 'pipe', 'pipe'] }); const diagnostic = collectControlRefusal(child.stderr);
-    const exited = new Promise(resolve => child.once('exit', resolve));
+    const terminal = terminalRoles && ['controller', 'guard'].includes(role);
+    const wrapper = terminal || eventGuard && role === 'guard';
+    const argv = terminal ? [path.join(__dirname, productRoles ? 'worker-product-role.cjs' : 'worker-terminal-entry.cjs'), role, directory] :
+      wrapper ? [path.join(__dirname, 'worker-event-entry.cjs'), directory] : args.slice(offset + 2);
+    const leaseRace = f.leaseRacePreload === true && role === 'controller';
+    const childArgv = leaseRace ? ['--require', path.join(__dirname, 'worker-lease-race-preload.cjs'), ...argv] : argv;
+    const child = spawn(args[offset + 1], childArgv, { ...(nativeProduct ? { env: { ...process.env, NOTIFY_SOCKET: f.notifySocket } } : {}), stdio: wrapper || leaseRace ? ['ignore', 'pipe', 'pipe', 'ipc'] : ['ignore', 'pipe', 'pipe'] }); const diagnostic = collectControlRefusal(child.stderr, value => record('refusal', role, value));
+    const timing = collectRegistrationTiming(child.stderr, value => record('registration-timing', role, value));
+    const exited = new Promise(resolve => child.once('exit', () => { record('exit', role); resolve(); }));
     const ready = new Promise((resolve, reject) => {
       let text = ''; const timer = setTimeout(() => reject(new Error('FIXTURE_ENTRY_TIMEOUT')), 3500);
       child.once('exit', () => { clearTimeout(timer); reject(new Error('FIXTURE_ENTRY_EXIT')); });
       child.stdout.on('data', b => { text += b; if (text.includes('\n')) { clearTimeout(timer); resolve(); } });
     }).then(async () => {
+      record('entry', role);
       const spec = await registry.read('native-' + role + '-request.json'), dispatch = role === 'worker' ? spec.dispatchMonotonicUs : spec.dispatch.monotonicUs;
       const guard = role === 'guard';
       props[role] = { Id: unit, LoadState: 'loaded', ActiveState: guard ? 'activating' : 'active', SubState: guard ? 'start' : 'running',
@@ -56,16 +76,18 @@ async function startupFixture(t, hierarchy = 'unified-v2', duration = 45000) {
         TimeoutStopUSec: guard ? '5s' : '15s', InactiveExitTimestampMonotonic: dispatch,
         ActiveEnterTimestampMonotonic: guard ? '0' : (BigInt(dispatch) + 1000n).toString() };
     });
-    ready.catch(() => {}); children[role] = { child, exited, ready, diagnostic };
+    ready.catch(() => {}); children[role] = { child, exited, ready, diagnostic, timing };
     await f.afterSubmit?.(role); return { stdout: '', stderr: '' };
   };
   const query = async (exe, args) => {
+    if (nativeProduct && args[1] !== 'show') return f.nativeCommand(exe, args);
     if (exe !== '/usr/bin/systemctl' || args[0] !== '--user' || args[1] !== 'show') throw new Error('FIXTURE_NATIVE_ACTION_REFUSED');
     const entry = (await registry.inspect()).entries.find(e => e.unit === args[2]); if (!entry || !children[entry.role]) throw new Error('FIXTURE_QUERY_REFUSED');
-    await children[entry.role].ready; queries.push(entry.role); await f.beforeQuery?.(entry.role);
+    await children[entry.role].ready; if (nativeProduct) await f.refreshNative?.(entry.role).catch(error => { f.queryFailure = error.code || error.message; throw error; }); queries.push(entry.role); await f.beforeQuery?.(entry.role);
     return { stdout: Object.entries(props[entry.role]).map(([k, v]) => k + '=' + v).join('\n') + '\n', stderr: '' };
   };
-  const readText = file => {
+  const readText = async file => {
+    if (nativeProduct && f.nativeRead) { const value = await f.nativeRead(file); if (value !== undefined) return value; }
     if (file === '/proc/self/cgroup') return groups(own);
     if (file === '/proc/self/mountinfo') return hierarchy === 'unified-v2' ? '32 20 0:24 / /sys/fs/cgroup rw - cgroup2 cgroup rw\n' : '32 20 0:24 / /sys/fs/cgroup/systemd rw - cgroup cgroup rw,name=systemd\n';
     if (file === mount + '/cgroup.procs') return process.pid + '\n';
@@ -76,7 +98,8 @@ async function startupFixture(t, hierarchy = 'unified-v2', duration = 45000) {
     return fs.readFile(file, 'utf8');
   };
   const readdir = async file => { if (Object.values(props).some(p => file === mount + p.ControlGroup)) return []; throw new Error('FIXTURE_PATH_REFUSED'); };
-  f.driver = createSystemdInstanceDriver({ registry, command: query, readText, readdir, stagedGuardPolicy: true });
+  f.readText = readText; f.readdir = readdir; f.query = query;
+  f.driver = createSystemdInstanceDriver({ registry, command: nativeProduct ? async (...args) => { try { return await query(...args); } catch (error) { f.queryFailure = { code: error.code, name: error.name, detail: /^FIXTURE_[A-Z_]+$/.test(error.message) ? error.message : undefined }; throw error; } } : query, readText, readdir, stagedGuardPolicy: true, nativeProduct });
   f.command = command; f.startup = (options = {}) => createNativeStartup({ registry, command, driver: f.driver, ...options });
   f.info = role => role === 'worker' ? new WorkerClient(path.join(directory, 'worker.sock'), workspace.token).call('info') : readControlInfo(path.join(directory, role + '-control.sock'), workspace.token);
   return f;

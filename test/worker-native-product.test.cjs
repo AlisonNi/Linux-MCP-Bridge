@@ -1,0 +1,138 @@
+'use strict';
+const test = require('node:test'), assert = require('node:assert/strict');
+const fs = require('node:fs/promises'), path = require('node:path');
+const { nativeProductFixture } = require('./fixtures/worker-native-product-fixture.cjs');
+const { mcpClient } = require('../scripts/worker-mcp-check.cjs');
+const { createNativeProduct } = require('../src/worker-native-product.cjs');
+const { createTerminalLabDriver, verifyNativeTerminalAction } = require('../src/worker-terminal.cjs');
+const { createSystemdInstanceDriver } = require('../src/worker-systemd.cjs');
+test('native product: actual fixed roles, same PID READY, asynchronous controller/worker exit', { timeout: 35000 }, async t => {
+  const f = await nativeProductFixture(t);
+  const http = require('node:http'), originalRequest = http.request, attempts = [], dropped = new Set();
+  const mock = t.mock.method(http, 'request', function (options, callback) {
+    if (!options.socketPath?.includes('/native-product-')) return originalRequest.call(this, options, callback);
+    let kind;
+    const req = originalRequest.call(this, options, res => { callback(res); if (kind === 'prepare' && !dropped.has(options.socketPath)) { dropped.add(options.socketPath); res.destroy(new Error('LOST_PREPARE_ACK')); } });
+    const end = req.end; req.end = function (body, ...args) { kind = JSON.parse(body).kind; if (kind === 'prepare') attempts.push(options.socketPath); return end.call(this, body, ...args); }; return req;
+  });
+  const session = await f.product().start(); mock.mock.restore(); assert.equal(attempts.length, 2); assert.equal(dropped.size, 2);
+  const first = await session.status(), client = await mcpClient(session.port, f.workspace.token);
+  const [cSpec, gSpec, manifest] = await Promise.all(['native-controller-request.json', 'native-guard-request.json', 'native-product-v1.json']
+    .map(file => f.registry.read(file)));
+  // The controller must survive the whole manifest cleanup window, not a smaller
+  // hardcoded 45s. Allow a few seconds of sampling jitter between the two submits.
+  const derivedStartupUs = gSpec.startupUs - manifest.guardStartupSlackMs * 1000;
+  assert.ok(Math.abs(cSpec.runtimeUs - derivedStartupUs - manifest.cleanupMs * 1000) < 5000000,
+    JSON.stringify({ controller: cSpec.runtimeUs, guard: gSpec.startupUs, manifest }));
+  assert.equal(gSpec.runtimeUs, manifest.cleanupMs * 1000);
+  const lock = await fs.stat(path.join(f.directory, 'jobs/.lock'));
+  await client.call('write_file', { path: 'task.sh', expectedVersion: 'new', content: 'printf x >> counter; while [ ! -f release ]; do sleep 0.05; done; echo DONE' });
+  const job = (await client.call('run_command', { command: 'bash task.sh', timeoutSeconds: 30 })).structuredContent;
+  assert.equal(job.sandboxed, true); assert.equal(job.completed, false);
+  const second = await session.handoff();
+  const next = await mcpClient(session.port, f.workspace.token);
+  assert.equal((await next.call('list_commands')).structuredContent.jobs[0].jobId, job.jobId);
+  await next.call('write_file', { path: 'release', expectedVersion: 'new', content: 'go' });
+  assert.equal((await next.call('get_command_output', { jobId: job.jobId, waitMs: 3000 })).structuredContent.success, true);
+  assert.equal(await fs.readFile(path.join(f.root, 'counter'), 'utf8'), 'x');
+  assert.equal((await fs.stat(path.join(f.directory, 'jobs/.lock'))).ino, lock.ino);
+  assert.equal(first.port, second.port); assert.equal(first.workerRuntimeInstanceId, second.workerRuntimeInstanceId);
+  assert.notEqual(first.runtimeInstanceId, second.runtimeInstanceId);
+  assert.equal((await f.registry.read('launch-status.json')).phase, 'registering');
+  const closed = await session.stop();
+  assert.equal(closed.phase, 'closed', JSON.stringify({ ...closed, queryFailure: f.queryFailure, stopCalls: f.stopCalls }));
+  const packet = await f.received;
+  assert.equal(packet.message, 'READY=1'); assert.equal(packet.credentials[0][0], f.children.guard.child.pid);
+  assert.equal(packet.credentials[0][1], process.getuid());
+  assert.deepEqual(f.stopCalls, ['controller', 'worker']); assert.equal(closed.terminal.verified, true);
+  assert.equal(await f.registry.read('lease.json'), null);
+});
+test('native product refuses forged authority, foreign observer and lab wrapping', async t => {
+  const f = await nativeProductFixture(t);
+  assert.throws(() => createTerminalLabDriver(f.driver), /LAB_DRIVER_REQUIRED/);
+  const ordinary = createSystemdInstanceDriver({ registry: f.registry, command: f.query });
+  assert.throws(() => createNativeProduct({ registry: f.registry, driver: ordinary, command: f.command, transportDirectory: f.transportDirectory }), /UNVERIFIED/);
+  await assert.rejects(() => verifyNativeTerminalAction(f.registry, {}, {}, {}, 'stop', {}), /PERMIT_INVALID/);
+  assert.deepEqual(f.stopCalls, []);
+});
+test('native READY packet without manager acceptance never permits a stop', { timeout: 30000 }, async t => {
+  const f = await nativeProductFixture(t); f.suppressReady = true;
+  const session = await f.product().start(); const result = await session.stop();
+  assert.equal(result.phase, 'unverified'); assert.deepEqual(f.stopCalls, []);
+  assert.equal((await f.received).credentials[0][0], f.children.guard.child.pid);
+  assert.equal(result.terminal.readyObserved, false);
+  assert.ok(await f.registry.read('lease.json'));
+});
+test('native lost stop acknowledgment preserves unknown and never resubmits', { timeout: 30000 }, async t => {
+  const f = await nativeProductFixture(t); const session = await f.product().start(); f.loseStopAck = true;
+  const result = await session.stop(); assert.equal(result.phase, 'unverified');
+  assert.deepEqual(f.stopCalls, ['controller']); await session.stop(); assert.deepEqual(f.stopCalls, ['controller']);
+  assert.ok(await f.registry.read('lease.json'));
+});
+test('native manifest mutation closes admission, retains evidence and cannot forge cleanup', { timeout: 30000 }, async t => {
+  const f = await nativeProductFixture(t); const session = await f.product().start();
+  const file = path.join(f.directory, 'native-product-v1.json'); const value = JSON.parse(await fs.readFile(file));
+  value.cleanupMs = 60001; await fs.writeFile(file, JSON.stringify(value));
+  await assert.rejects(() => session.status()); const result = await session.stop();
+  assert.equal(result.phase, 'unverified'); assert.deepEqual(f.stopCalls, []);
+});
+test('native residual group cannot retire a controller or stop the worker', { timeout: 35000 }, async t => {
+  const f = await nativeProductFixture(t); const session = await f.product().start(); f.residual = true;
+  const result = await session.stop(); assert.equal(result.phase, 'unverified');
+  assert.equal(result.terminal.controllerExitVerified, false); assert.deepEqual(f.stopCalls, ['controller']);
+  assert.ok(await f.registry.read('lease.json')); assert.equal(await f.registry.read('terminal-closed-v1.json'), null);
+});
+test('native expiry closes MCP at original T while prearmed cleanup may survive T', { timeout: 30000 }, async t => {
+  const f = await nativeProductFixture(t, { duration: 18000 }), session = await f.product().start(), state = await session.status();
+  const original = f.context.deadline;
+  await new Promise(resolve => setTimeout(resolve, Math.max(0, Date.parse(original) - Date.now() + 200)));
+  await assert.rejects(fetch('http://127.0.0.1:' + state.port + '/healthz', { signal: AbortSignal.timeout(1000) }));
+  const closed = await session.stop('expired');
+  assert.equal(closed.phase, 'closed', JSON.stringify(closed)); assert.equal(f.context.deadline, original);
+  assert.equal((await f.registry.read('terminal-result-v1.json')).readyObserved, true);
+  assert.equal((await f.received).credentials[0][0], f.children.guard.child.pid);
+  await assert.rejects(session.handoff());
+});
+test('native command revocation keeps only original cleanup permission', { timeout: 30000 }, async t => {
+  const f = await nativeProductFixture(t), session = await f.product().start();
+  const file = path.join(f.directory, 'prototype.json'), config = JSON.parse(await fs.readFile(file));
+  config.workspaces[0].commands = false; await fs.writeFile(file, JSON.stringify(config));
+  await assert.rejects(session.handoff()); const result = await session.stop('revoked');
+  assert.equal(result.phase, 'closed', JSON.stringify(result));
+  assert.equal(f.stopCalls[0], 'controller'); assert.ok(f.stopCalls.filter(x => x === 'worker').length <= 1);
+  assert.equal(result.terminal.workerExitVerified, true);
+});
+test('native replacement invocation is never stopped or adopted', { timeout: 30000 }, async t => {
+  const f = await nativeProductFixture(t), session = await f.product().start();
+  f.props.controller.InvocationID = 'f'.repeat(32);
+  const result = await session.stop(); assert.equal(result.phase, 'unverified'); assert.deepEqual(f.stopCalls, []);
+  assert.ok(await f.registry.read('lease.json'));
+});
+test('native owner death closes original entry without manufacturing an E2 permit', { timeout: 30000 }, async t => {
+  const { fork } = require('node:child_process');
+  const { live, key } = require('../src/worker-product-scope.cjs');
+  const owner = fork(path.join(__dirname, 'fixtures/worker-native-product-owner.cjs'), [], { stdio: ['ignore', 'ignore', 'ignore', 'ipc'] });
+  const exited = new Promise(resolve => owner.once('exit', resolve)); let report;
+  t.after(async () => {
+    if (owner.exitCode === null && owner.signalCode === null) { owner.kill('SIGKILL'); await exited; }
+    if (report) {
+      for (const identity of [...report.identities, ...report.resources]) { try { await live(key(identity)); process.kill(identity.pid, 'SIGTERM'); } catch {} }
+      if (!path.dirname(report.directory).startsWith('/tmp/.lb-native-startup-')) throw new Error('FIXTURE_PATH_REFUSED');
+      await fs.rm(path.dirname(report.directory), { recursive: true, force: true });
+    }
+  });
+  report = await new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error('NATIVE_OWNER_TIMEOUT')), 18000);
+    owner.once('message', m => { clearTimeout(timer); m.ready ? resolve(m) : reject(new Error('NATIVE_OWNER_REFUSED')); });
+    owner.once('exit', () => { clearTimeout(timer); reject(new Error('NATIVE_OWNER_EXIT')); });
+  });
+  owner.kill('SIGKILL'); await exited;
+  const end = Date.now() + 10000;
+  for (;;) {
+    let living = false; for (const id of report.identities) { try { await live(key(id)); living = true; } catch {} }
+    if (!living) break; assert.ok(Date.now() < end); await new Promise(resolve => setTimeout(resolve, 40));
+  }
+  await assert.rejects(fs.lstat(path.join(report.directory, 'terminal-claim-v1.json')), { code: 'ENOENT' });
+  await assert.rejects(fs.lstat(path.join(report.directory, 'terminal-closed-v1.json')), { code: 'ENOENT' });
+  await assert.rejects(fetch('http://127.0.0.1:' + report.port + '/healthz', { signal: AbortSignal.timeout(1000) }));
+});

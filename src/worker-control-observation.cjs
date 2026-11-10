@@ -6,7 +6,7 @@ const http = require('node:http');
 const { performance } = require('node:perf_hooks');
 const { isDeepStrictEqual: same } = require('node:util');
 const { isInstanceRegistry } = require('./worker-instances.cjs');
-const { isSystemdInstanceDriver } = require('./worker-systemd.cjs');
+const { isNativeProductDriver, isSystemdInstanceDriver } = require('./worker-systemd.cjs');
 const { inspectNativeControlStart } = require('./worker-native-control.cjs');
 const fail = suffix => { const code = 'WORKER_CONTROL_OBSERVATION_' + suffix; throw Object.assign(new Error(code), { code }); };
 function readInfo(socketPath, token) {
@@ -24,7 +24,7 @@ function readInfo(socketPath, token) {
   });
 }
 function controlBarrierRequest(socketPath, token, action, input) {
-  if (!['prepare-binding', 'finish-binding', 'prepare-registration', 'finish-registration'].includes(action)) return Promise.reject(new Error('BARRIER_ACTION_REFUSED'));
+  if (!['prepare-binding', 'finish-binding', 'prepare-registration', 'finish-registration', 'prepare-registration-release', 'finish-registration-release'].includes(action)) return Promise.reject(new Error('BARRIER_ACTION_REFUSED'));
   return new Promise((resolve, reject) => {
     const payload = JSON.stringify(input); let timer;
     if (Buffer.byteLength(payload) > 2048) return reject(new Error('BARRIER_INPUT_LIMIT'));
@@ -56,7 +56,7 @@ function createControlObservation({ registry, driver, rpcInfo = readInfo } = {})
         })]); check(); return value; } finally { clearTimeout(timer); }
       }
       try {
-        const initial = await bounded(() => inspectNativeControlStart(registry, role));
+        const initial = await bounded(() => inspectNativeControlStart(registry, role, { nativeProduct: isNativeProductDriver(driver, registry) }));
         stage = 'discovery'; const first = await bounded(() => driver.discoverControl(role));
         if (first.requestHash !== initial.requestHash || first.generationId !== initial.entry.generationId ||
             first.role !== role || first.phase !== (role === 'guard' ? 'standby' : 'running') || first.phaseVerified !== true ||
@@ -75,7 +75,7 @@ function createControlObservation({ registry, driver, rpcInfo = readInfo } = {})
             info.deadline !== registry.context.deadline || info.admissionClosed !== true || info.readyNotificationSent !== false ||
             info.deploymentReady !== false || !same(await socket(), socketIdentity)) fail('RPC_IDENTITY_UNVERIFIED');
         stage = 'final-check'; const second = await bounded(() => driver.discoverControl(role));
-        if (!same(first, second) || !same(initial, await bounded(() => inspectNativeControlStart(registry, role))) ||
+        if (!same(first, second) || !same(initial, await bounded(() => inspectNativeControlStart(registry, role, { nativeProduct: isNativeProductDriver(driver, registry) }))) ||
             !same(await socket(), socketIdentity)) fail('SNAPSHOT_CHANGED');
         check(); return Object.freeze({ version: 1, status: 'verified', snapshotOnly: true, identityVerified: true, phaseVerified: true,
           role, phase: first.phase, generationId: first.generationId, requestHash: first.requestHash,

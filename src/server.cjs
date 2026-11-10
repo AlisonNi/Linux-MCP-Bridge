@@ -10,7 +10,7 @@ const { z } = require('zod');
 const files = require('./files.cjs');
 const search = require('./search.cjs');
 const git = require('./git.cjs');
-const { loadConfig, matchWorkspace } = require('./config.cjs');
+const { loadConfig, matchWorkspace, missingWorkspaceRoots } = require('./config.cjs');
 const { AuditLog, defaultAuditPath } = require('./audit.cjs');
 const { assertPublicReady } = require('./public.cjs');
 const { Jobs, LIMITS } = require('./jobs.cjs');
@@ -24,6 +24,7 @@ const { outputSchema, describeInputs } = require('./tool-schemas.cjs');
 const { installToolCalls } = require('./tool-calls.cjs');
 const { buildInfo } = require('./build-info.cjs');
 const { accessWindow, ACCESS_WINDOW_TOOLS } = require('./access-window.cjs');
+const { describeCommandRecovery } = require('./command-recovery.cjs');
 const VERSION = '0.5.2-dev';
 
 function makeServer(workspace, active, audit, jobs, owner, desktop, runtimeInstanceId, getAccessWindow) {
@@ -76,6 +77,9 @@ function makeServer(workspace, active, audit, jobs, owner, desktop, runtimeInsta
   }
   tool('connection_info', 'Read first: runtime identity, accessWindow close-time budget, limits, errorContract and command recovery. Save progress when endingSoon. Distinguish tool errors from executed commands with nonzero exit codes.', {}, (_a, w) => ({ version: VERSION, transport: 'streamable-http', sessionIdleSeconds: 1800,
     runtimeInstanceId, agentExperienceVersion: 9, buildInfo, commandPersistence: backend ? 'worker-prototype' : 'memory',
+    commandRecovery: describeCommandRecovery({ workerPrototype: !!backend,
+      executionRuntimeInstanceId: backend ? backend.workerRuntimeInstanceId : runtimeInstanceId,
+      commandsEnabled: commandPolicy(w).enabled, archiveEnabled: !!jobs.archive, archiveAvailable: jobs.archive?.available === true }),
     ...(backend ? { commandBackend: backend } : {}), jobOwnership: 'workspace', interactiveShell: false,
     errorContract: { toolFailure: 'isError=true with structuredContent.error; also serialized in content[1]',
       domainCode: 'error.code', category: 'error.category', recovery: 'error.recovery',
@@ -382,6 +386,17 @@ function createApp({ configPath, audit, maxSessions = 24, publicGuard = null, co
 async function start({ configPath = process.env.LOCALBRIDGE_CONFIG_PATH, auditPath = process.env.LOCALBRIDGE_AUDIT_PATH || defaultAuditPath(),
   port = Number(process.env.LOCALBRIDGE_PORT ?? 6793), getServiceDeadline } = {}) {
   const workspaces = await loadConfig(configPath);
+  // loadConfig isolates entries whose root is unreachable. With none left there
+  // is no usable credential: refuse loudly instead of dereferencing an empty
+  // list or listening with a service that answers 404 to every MCP request.
+  if (!workspaces.some(w => w.enabled)) {
+    const missing = await missingWorkspaceRoots(configPath).catch(() => []);
+    const cause = missing.length
+      ? missing.length + ' configured root(s) unreachable (UNREACHABLE-ROOT: ' + missing.filter(m => m.enabled).map(m => m.id).join(', ') + ')'
+      : 'all configured workspaces are disabled';
+    throw new Error('SERVER_NO_ENABLED_WORKSPACE: ' + cause +
+      '; run scripts/lb list, restore the path or scripts/lb remove ID, then start again');
+  }
   if (workspaces.some(w => w.publicReadOnly)) {
     if (workspaces.length !== 1 || !workspaces[0].publicReadOnly || !workspaces[0].enabled ||
         Date.parse(workspaces[0].expiresAt) <= Date.now()) throw new Error('PUBLIC_CONFIG_INVALID: unexpired separate test config required');
@@ -393,8 +408,9 @@ async function start({ configPath = process.env.LOCALBRIDGE_CONFIG_PATH, auditPa
   const audit = new AuditLog(auditPath);
   await audit.checkLocation(workspaces.map(w => w.root));
   await audit.record({ event: 'bridge.starting' });
-  const bridge = createApp({ configPath, audit, getServiceDeadline, archiveDirectory: path.join(path.dirname(auditPath), 'jobs'), publicGuard: workspaces[0].publicReadOnly ?
-    { id: workspaces[0].id, root: workspaces[0].root, deadline: Date.parse(workspaces[0].expiresAt) } : null });
+  const publicWorkspace = workspaces.find(w => w.publicReadOnly) || null;
+  const bridge = createApp({ configPath, audit, getServiceDeadline, archiveDirectory: path.join(path.dirname(auditPath), 'jobs'), publicGuard: publicWorkspace ?
+    { id: publicWorkspace.id, root: publicWorkspace.root, deadline: Date.parse(publicWorkspace.expiresAt) } : null });
   const http = await new Promise((resolve, reject) => {
     const server = bridge.app.listen(port, '127.0.0.1', () => resolve(server));
     server.once('error', reject);

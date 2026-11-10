@@ -279,15 +279,20 @@ class Funnel {
     return this.stopping ||= this.close();
   }
   async close() {
-    const deadline = performance.now() + this.cleanupMs;
     this.desired = false; this.controller.abort(); this.probeController?.abort(); clearInterval(this.healthTimer);
     this.state = 'stopping'; this.url = null; this.changed();
+    // Task join and child teardown already have their own bounded timeouts. Only
+    // start the rule-removal verification budget afterwards, otherwise a slow
+    // teardown consumes the entire window and the loop below never runs once.
     await this.task?.catch(() => {});
-    const exited = await this.endChild(); let verified = false;
-    while (performance.now() < deadline) {
-      const timeout = Math.max(1, Math.ceil(Math.min(this.queryMs, deadline - performance.now())));
+    const exited = await this.endChild();
+    const deadline = performance.now() + this.cleanupMs;
+    let verified = false;
+    while (true) {
+      const timeout = Math.max(1, Math.ceil(Math.min(this.queryMs, Math.max(1, deadline - performance.now()))));
       try { if (empty(await this.rules(true, timeout))) { verified = true; break; } }
       catch { break; }
+      if (performance.now() >= deadline) break;
       await delay(Math.min(this.pollMs, Math.max(0, deadline - performance.now())));
     }
     this.cleanup = { state: verified && exited ? 'verified' : 'warning', code: verified && exited ? null : 'FUNNEL_CLEANUP_UNVERIFIED' };

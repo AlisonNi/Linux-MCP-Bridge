@@ -14,10 +14,9 @@ const { createNativeWorkerSubmitter } = require('../../src/worker-submission.cjs
 const { createSystemdInstanceDriver } = require('../../src/worker-systemd.cjs');
 async function fixture(t, hierarchy = 'unified-v2', runtimeMaxUs = null) {
   const base = await fs.mkdtemp(path.join(os.tmpdir(), '.lb-ready-check-'));
-  let child, exited;
+  let child, exited, closed;
   t.after(async () => {
-    if (child && child.exitCode === null && child.signalCode === null) child.kill('SIGTERM');
-    if (exited) await exited;
+    await require('./worker-fixture-process.cjs').stopFixtureProcess(child, closed || exited);
     await fs.rm(base, { recursive: true, force: true });
   });
   const root = path.join(base, 'p'), directory = path.join(base, 's');
@@ -38,7 +37,7 @@ async function fixture(t, hierarchy = 'unified-v2', runtimeMaxUs = null) {
   let ready;
   await createNativeWorkerSubmitter({ registry, command: async () => {
     child = spawn(process.execPath, [path.resolve(__dirname, '../../src/worker-native-worker.cjs'), directory], { stdio: ['ignore', 'pipe', 'pipe'] });
-    exited = new Promise(resolve => child.once('exit', resolve)); child.stderr.resume();
+    exited = new Promise(resolve => child.once('exit', resolve)); closed = new Promise(resolve => child.once('close', resolve)); child.stderr.resume();
     ready = new Promise((resolve, reject) => {
       let out = ''; const timer = setTimeout(() => reject(new Error('READY_FIXTURE_TIMEOUT')), 3500);
       child.stdout.on('data', b => { out += b; if (out.includes('\n')) { clearTimeout(timer); resolve(); } });

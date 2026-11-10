@@ -326,3 +326,66 @@ test('v2 integration: real MCP handoff with a fresh controller registration pres
   assert.equal((await registry.inspect()).execution.state, 'complete');
   assert.ok(!(await fs.readFile(path.join(directory, 'ledger.json'), 'utf8')).includes(env.workspace.token));
 });
+
+// The stat size is an allocation hint. These races must still be read through
+// EOF (or the original MAX_BYTES + 1 sentinel), never trusted as final length.
+async function observeRead(t, f, text, { afterStat, chunk, readError, closeError } = {}) {
+  const file = path.join(f.directory, 'allocation-check.json');
+  await fs.writeFile(file, text, { mode: 0o600 });
+  const original = fs.open, observations = { lengths: [], reads: 0, closes: 0 };
+  fs.open = async function(name, ...args) {
+    const h = await original.call(this, name, ...args);
+    if (name !== file) return h;
+    const stat = h.stat.bind(h), read = h.read.bind(h), close = h.close.bind(h);
+    h.stat = async (...args) => { const s = await stat(...args); if (afterStat) await afterStat(file); return s; };
+    h.read = async (buffer, offset, length, position) => {
+      observations.reads++; observations.lengths.push(buffer.length);
+      if (readError) throw readError;
+      return read(buffer, offset, chunk ? Math.min(chunk, length) : length, position);
+    };
+    h.close = async () => { observations.closes++; await close(); if (closeError) throw closeError; };
+    return h;
+  };
+  t.after(() => { fs.open = original; });
+  return { observations, run: () => f.registry.read('allocation-check.json') };
+}
+test('registry allocation: small UTF-8 metadata remains fresh and reads EOF with a small buffer', async t => {
+  const f = await fixture(t), text = JSON.stringify({ text: '中文 🛠️' });
+  const r = await observeRead(t, f, text, { chunk: 3 });
+  assert.deepEqual(await r.run(), JSON.parse(text));
+  assert.ok(r.observations.reads > 2); assert.equal(r.observations.closes, 1);
+  assert.ok(r.observations.lengths.every(n => n === Buffer.byteLength(text) + 1));
+  await fs.writeFile(path.join(f.directory, 'allocation-check.json'), '{"new":true}');
+  assert.deepEqual(await r.run(), { new: true }); assert.equal(r.observations.closes, 2);
+});
+for (const initial of ['', '{}']) test(`registry allocation: growth from ${initial.length} bytes is read through EOF`, async t => {
+  const f = await fixture(t), text = JSON.stringify({ value: 'x'.repeat(4096) });
+  const r = await observeRead(t, f, initial, { afterStat: file => fs.writeFile(file, text) });
+  assert.deepEqual(await r.run(), JSON.parse(text));
+  assert.equal(r.observations.lengths[0], initial.length + 1);
+  assert.equal(Math.max(...r.observations.lengths), MAX_BYTES + 1);
+  assert.equal(r.observations.reads, 3);
+  assert.equal(r.observations.closes, 1);
+});
+for (const bytes of [MAX_BYTES, MAX_BYTES + 1]) test(`registry allocation: growth to ${bytes} bytes keeps original size boundary`, async t => {
+  const f = await fixture(t), text = ' '.repeat(bytes - 2) + '{}';
+  const r = await observeRead(t, f, '{}', { afterStat: file => fs.writeFile(file, text) });
+  if (bytes === MAX_BYTES) assert.deepEqual(await r.run(), {});
+  else await assert.rejects(r.run(), e => e.code === 'WORKER_V2_PRIVATE_STATE_INVALID' && e.privateState.check === 'SIZE');
+  assert.equal(Math.max(...r.observations.lengths), MAX_BYTES + 1);
+  assert.equal(r.observations.closes, 1);
+});
+for (const text of ['', '{']) test(`registry allocation: truncated or invalid JSON (${text.length} bytes) still refuses`, async t => {
+  const f = await fixture(t), r = await observeRead(t, f, '{"previous":true}', { afterStat: file => fs.writeFile(file, text) });
+  await assert.rejects(r.run(), e => e.privateState.check === 'JSON');
+  assert.equal(r.observations.closes, 1);
+});
+test('registry allocation: read failures close the handle and preserve diagnostic and close failure precedence', async t => {
+  const f = await fixture(t), r = await observeRead(t, f, '{}', { readError: new Error('private read') });
+  await assert.rejects(r.run(), e => e.privateState.check === 'READ' && !e.message.includes('private read'));
+  assert.equal(r.observations.closes, 1);
+});
+test('registry allocation: a close failure is never swallowed after a successful read', async t => {
+  const f = await fixture(t), error = new Error('close failed'), r = await observeRead(t, f, '{}', { closeError: error });
+  await assert.rejects(r.run(), e => e === error); assert.equal(r.observations.closes, 1);
+});

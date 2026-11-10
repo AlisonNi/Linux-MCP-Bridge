@@ -6,7 +6,7 @@
 const fs = require('node:fs/promises');
 const path = require('node:path');
 const { start } = require('./server.cjs');
-const { loadConfig } = require('./config.cjs');
+const { loadConfig, missingWorkspaceRoots } = require('./config.cjs');
 const { Tunnel } = require('./tunnel.cjs');
 const { Funnel } = require('./funnel.cjs');
 const { AuditLog, defaultAuditPath } = require('./audit.cjs');
@@ -59,9 +59,15 @@ async function runBridge({ configPath = process.env.LOCALBRIDGE_CONFIG_PATH, aud
   } : {}), ...tunnelOptions, mode };
   if (workspaces.some(w => w.publicReadOnly)) throw new Error('BRIDGE_CONFIG_INVALID: short-lived public test configs belong to scripts/public-session.sh');
   const enabled = workspaces.filter(w => w.enabled);
-  if (!enabled.length) throw new Error('BRIDGE_CONFIG_INVALID: no enabled workspace');
+  const unreachable = (await missingWorkspaceRoots(configPath).catch(() => [])).filter(m => m.enabled);
+  if (!enabled.length) throw new Error('BRIDGE_CONFIG_INVALID: no enabled, reachable workspace' +
+    (unreachable.length ? '; UNREACHABLE-ROOT: ' + unreachable.map(m => m.name + ' (' + m.id + ')').join(', ') +
+      '; restore the path or scripts/lb remove ID' : '; enable a workspace locally'));
   if (wantTunnel) {
     if (ack !== PUBLIC_ACK) throw new Error('PUBLIC_ACK_REQUIRED: explicit local opt-in needed to expose all enabled workspaces');
+    // A public opening must be complete: never expose a config whose enabled
+    // share is currently isolated because its root is unreachable.
+    if (unreachable.length) throw new Error('PUBLIC_WORKSPACE_ROOT_MISSING: ' + unreachable.map(m => m.name + ' (' + m.id + ')').join(', '));
     for (const w of enabled) await assertPublicReady({ workspaceRoot: w.root });
   }
   const audit = new AuditLog(auditPath);

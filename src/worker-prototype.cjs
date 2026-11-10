@@ -1,6 +1,7 @@
 'use strict';
 // Explicitly local-only prototype. Never selected by the normal server/bridge entrypoints.
 const fs = require('node:fs/promises');
+const { readProcText } = require('./worker-proc.cjs');
 const path = require('node:path');
 const http = require('node:http');
 const crypto = require('node:crypto');
@@ -13,9 +14,11 @@ const agent = require('./agent.cjs');
 const { outputSchema } = require('./tool-schemas.cjs');
 const MARKER = 'isolated-worker-v1';
 async function processIdentity(pid = process.pid) {
-  const stat = await fs.readFile('/proc/' + pid + '/stat', 'utf8');
+  const statPath = '/proc/' + pid + '/stat';
+  // Retain the historical non-numeric internal-call behavior (for example self).
+  const stat = /^\/proc\/[1-9]\d*\/stat$/.test(statPath) ? await readProcText(statPath) : await fs.readFile(statPath, 'utf8');
   const fields = stat.slice(stat.lastIndexOf(')') + 2).trim().split(/\s+/);
-  return { pid, bootId: (await fs.readFile('/proc/sys/kernel/random/boot_id', 'utf8')).trim(), startTime: fields[19], state: fields[0] };
+  return { pid, bootId: (await readProcText('/proc/sys/kernel/random/boot_id')).trim(), startTime: fields[19], state: fields[0] };
 }
 const jobId = z.string().min(1).max(80);
 const schemas = {

@@ -6,6 +6,7 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const { startupFixture } = require('./fixtures/worker-native-startup-fixture.cjs');
 const { createEventReadinessReview } = require('../src/worker-event-readiness.cjs');
+const { REGISTRATION_POLICY } = require('../src/worker-registration-policy.cjs');
 const { createInstanceManager } = require('../src/worker-instances.cjs');
 async function fixture(t, hierarchy = 'unified-v2', options = {}) {
   const f = await startupFixture(t, hierarchy);
@@ -29,8 +30,8 @@ async function state(f) {
 async function atomic(f, file, value) {
   const target = path.join(f.directory, file); await fs.writeFile(target + '.test', JSON.stringify(value), { mode: 0o600 }); await fs.rename(target + '.test', target);
 }
-for (const hierarchy of ['systemd-v1', 'unified-v2']) test(`event review: ${hierarchy} registered live snapshot remains denied for events, leases, READY and admission`, async t => {
-  const f = await fixture(t, hierarchy), before = await state(f), review = f.review();
+for (const hierarchy of ['systemd-v1', 'unified-v2']) test(`event review explicit v3: ${hierarchy} registered live snapshot remains denied for events, leases, READY and admission`, async t => {
+  const f = await fixture(t, hierarchy, { registrationPolicy: REGISTRATION_POLICY }), before = await state(f), review = f.review();
   const result = await review.inspect(); assert.equal(result.status, 'verified', JSON.stringify(result));
   assert.equal(result.registeredSnapshotVerified, true); assert.equal(result.snapshotOnly, true); assert.equal(result.phase, 'registering');
   for (const flag of ['eventChannelImplemented', 'eventExecutionAllowed', 'readyNotificationAllowed', 'controllerAdmissionAllowed', 'normalLeaseBeforeAdmissionAllowed', 'deploymentReady']) assert.equal(result[flag], false);

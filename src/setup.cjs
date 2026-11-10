@@ -4,7 +4,7 @@ const fs = require('node:fs/promises');
 const path = require('node:path');
 const os = require('node:os');
 const crypto = require('node:crypto');
-const { defaultPath, loadConfig } = require('./config.cjs');
+const { defaultPath, loadConfig, missingWorkspaceRoots } = require('./config.cjs');
 const { AuditLog, defaultAuditPath } = require('./audit.cjs');
 const { upgradeConfig, commandPolicy } = require('./command-policy.cjs');
 async function init(rootArgument, name = 'RK3588 project', configPath = process.env.LOCALBRIDGE_CONFIG_PATH || defaultPath(),
@@ -107,19 +107,25 @@ async function createQaWorkspace(name = 'LocalBridge QA', configPath = process.e
   return { ...result, desktop: false, autoCleanup: false };
 }
 async function listWorkspaces(configPath = process.env.LOCALBRIDGE_CONFIG_PATH || defaultPath()) {
-  return (await loadConfig(configPath)).map(w => ({ id: w.id, name: w.name, root: w.root, enabled: w.enabled, write: w.write,
+  const listed = (await loadConfig(configPath)).map(w => ({ id: w.id, name: w.name, root: w.root, enabled: w.enabled, write: w.write,
     commands: w.commands, shell: w.shell, commandMode: w.commandMode, legacyConfig: w.legacyConfig, desktop: w.desktop,
     ...(w.publicReadOnly ? { publicReadOnly: true, expiresAt: w.expiresAt } : {}) }));
+  // An unreachable entry is listed for local repair; it is never given a URL.
+  const missing = await missingWorkspaceRoots(configPath).catch(() => []);
+  return [...listed, ...missing.map(m => ({ id: m.id, name: m.name, root: m.root, enabled: m.enabled,
+    write: false, commands: false, shell: false, commandMode: 'unreachable', legacyConfig: false, desktop: false, missing: true }))];
 }
 async function removeWorkspace(id, configPath = process.env.LOCALBRIDGE_CONFIG_PATH || defaultPath(), auditPath = process.env.LOCALBRIDGE_AUDIT_PATH || defaultAuditPath()) {
   if (typeof id !== 'string' || !/^[a-zA-Z0-9_-]{1,80}$/.test(id)) throw new Error('Invalid workspace id');
   const workspaces = await loadConfig(configPath);
-  if (!workspaces.some(w => w.id === id)) throw new Error('Workspace not found');
-  if (workspaces.length === 1) throw new Error('LAST_WORKSPACE: use disable instead, or delete the config file locally');
-  const audit = new AuditLog(auditPath);
-  await audit.checkLocation(workspaces.map(w => w.root));
   const before = await fs.readFile(configPath);
   const config = upgradeConfig(JSON.parse(before.toString('utf8')));
+  // Resolve against the raw config so an unreachable entry (for example an
+  // unmounted drive) can still be removed; rewriteConfig revalidates the result.
+  if (!config.workspaces.some(w => w.id === id)) throw new Error('Workspace not found');
+  if (config.workspaces.length <= 1) throw new Error('LAST_WORKSPACE: use disable instead, or delete the config file locally');
+  const audit = new AuditLog(auditPath);
+  await audit.checkLocation(workspaces.map(w => w.root));
   config.workspaces = config.workspaces.filter(w => w.id !== id);
   await audit.record({ event: 'config.change.requested', workspaceId: id, tool: 'remove' });
   await rewriteConfig(configPath, before, config);
@@ -167,6 +173,7 @@ if (require.main === module) {
       const isBase = typeof args[0] === 'string' && args[0].startsWith('https://');
       const urls = await showUrl(isBase || args[0] === undefined ? 6793 : Number(args[0]), undefined, isBase ? args[0] : null);
       for (const item of urls) console.log(item.name + ' [' + item.id + ']: ' + item.url);
+      for (const m of await missingWorkspaceRoots().catch(() => [])) console.log(m.name + ' [' + m.id + ']: no URL, root unreachable: ' + m.root);
       console.log('Keep this bearer URL private. Do not paste it into logs or public repositories.');
     } else if (action === 'qa-create') {
       const r = await createQaWorkspace(args[0]);
@@ -178,7 +185,12 @@ if (require.main === module) {
     } else if (action === 'list') {
       for (const w of await listWorkspaces()) console.log([w.id, 'enabled=' + w.enabled, 'write=' + w.write, 'commands=' + w.commands,
         'shell=' + w.shell, 'mode=' + w.commandMode, 'desktop=' + w.desktop, w.name, w.root].join('  ') +
+        (w.missing ? '  UNREACHABLE-ROOT: restore the path or remove this entry' : '') +
         (w.legacyConfig ? '  legacy-config: execution boundary preserved' : '') + (w.publicReadOnly ? '  public-test expires ' + w.expiresAt : ''));
+    } else if (action === 'unreachable') {
+      const missing = await missingWorkspaceRoots();
+      for (const m of missing) console.log('UNREACHABLE-ROOT ' + m.name + ' [' + m.id + '] enabled=' + m.enabled + ': ' + m.root);
+      if (missing.length) console.log('Repair: restore the path and run scripts/lb list, or scripts/lb remove ID to delete the entry. A public opening refuses while an enabled root is unreachable.');
     } else if (action === 'remove') {
       const r = await removeWorkspace(args[0]);
       console.log('Removed workspace ' + r.id + '. Its MCP address no longer works.');
@@ -192,7 +204,7 @@ if (require.main === module) {
       if (action === 'set-desktop' && result.desktop) console.log('WARNING: desktop=true lets remote clients read and operate accessible (GTK) windows on this screen, including the terminal. Turn off with: set-desktop ' + result.id + ' off');
       if (result.tokenChanged) console.log('Old MCP address revoked. Run show-url privately to obtain the replacement.');
     } else {
-      throw new Error('Usage: node src/setup.cjs init /absolute/project/path [name] | add /absolute/project/path [name] | list | qa-create [name] | remove WORKSPACE_ID | init-public /absolute/test/path TTL_MINUTES (requires separate LOCALBRIDGE_CONFIG_PATH) | show-url [port|https://tunnel-host] | rotate|disable|enable WORKSPACE_ID | set-write|set-commands|set-shell|set-desktop WORKSPACE_ID on|off');
+      throw new Error('Usage: node src/setup.cjs init /absolute/project/path [name] | add /absolute/project/path [name] | list | unreachable | qa-create [name] | remove WORKSPACE_ID | init-public /absolute/test/path TTL_MINUTES (requires separate LOCALBRIDGE_CONFIG_PATH) | show-url [port|https://tunnel-host] | rotate|disable|enable WORKSPACE_ID | set-write|set-commands|set-shell|set-desktop WORKSPACE_ID on|off');
     }
   })().catch(e => { console.error('Setup refused: ' + e.message); process.exitCode = 1; });
 }

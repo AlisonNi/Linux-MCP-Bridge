@@ -1,6 +1,7 @@
 'use strict';
 // Worker-only native submission prototype. No native command implementation is selected by default.
 const fs = require('node:fs/promises');
+const proc = require('./worker-proc.cjs');
 const { constants } = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
@@ -44,7 +45,7 @@ async function ownerAlive(owner, registry, self, pausedLedgerReader = null) {
   const pid = owner?.owner?.pid;
   if (!Number.isSafeInteger(pid) || pid <= 0 || self && pid !== process.pid) fail('OWNER_CHANGED');
   const p = await processIdentity(pid);
-  const uid = (await fs.readFile('/proc/' + pid + '/status', 'utf8')).match(/^Uid:\s+(\d+)\s+(\d+)\s+(\d+)\s+(\d+)\s*$/m);
+  const uid = (await proc.readProcText('/proc/' + pid + '/status')).match(/^Uid:\s+(\d+)\s+(\d+)\s+(\d+)\s+(\d+)\s*$/m);
   const ledger = pausedLedgerReader ? await pausedLedgerReader.inspect() : await registry.inspect();
   if (!['pid', 'bootId', 'startTime'].every(k => p[k] === owner.owner[k]) || ['Z', 'X'].includes(p.state) ||
       !uid || uid.slice(1).some(v => Number(v) !== process.getuid()) ||
@@ -56,17 +57,24 @@ async function pausedLease(registry) {
   try {
     h = await fs.open(path.join(registry.directory, 'lease.json'), constants.O_RDONLY | constants.O_NOFOLLOW);
     const st = await h.stat();
-    if (!st.isFile() || st.uid !== process.getuid() || (st.mode & 0o777) !== 0o600 || st.nlink !== 1 || st.size > 65536) fail('SCOPE_CHANGED');
+    // Keep the original strict predicates and code; attach only fixed diagnostics.
+    const check = !st.isFile() ? 'TYPE' : st.uid !== process.getuid() ? 'UID' :
+      (st.mode & 0o777) !== 0o600 ? 'MODE' : st.nlink !== 1 ? 'LINKS' : st.size > 65536 ? 'SIZE' : null;
+    if (check) {
+      const error = Object.assign(new Error('WORKER_NATIVE_SCOPE_CHANGED'), { code: 'WORKER_NATIVE_SCOPE_CHANGED',
+        leaseObservation: Object.freeze({ point: 'STAT', check }) }); throw error;
+    }
     const buffer = Buffer.alloc(65537); let size = 0;
     while (size < buffer.length) { const r = await h.read(buffer, size, buffer.length - size, null); if (!r.bytesRead) break; size += r.bytesRead; }
     if (size > 65536) fail('SCOPE_CHANGED');
     try { const value = JSON.parse(buffer.subarray(0, size).toString('utf8')); return value && typeof value === 'object' ? value : UNPARSED_BINDING_LEASE; } catch { return UNPARSED_BINDING_LEASE; }
   } catch (e) { if (e.code === 'ENOENT') return null; throw e; } finally { await h?.close(); }
 }
-async function scope(registry, { self = false, allowBound = false, role = 'worker', denialOnlyMutationView = false, registrationView = false, pausedLedgerReader = null, pausedStateReader = null } = {}) {
+async function scope(registry, { self = false, allowBound = false, role = 'worker', denialOnlyMutationView = false, registrationView = false, pausedLedgerReader = null, pausedStateReader = null, registrationLeasePause = null } = {}) {
   if (!['worker', 'controller', 'guard'].includes(role)) fail('ROLE_INVALID');
   if (pausedLedgerReader && (!registrationView || !['controller', 'guard'].includes(role) || !isPausedLedgerReader(pausedLedgerReader, registry))) fail('SCOPE_CHANGED');
   if (pausedStateReader && (!registrationView || !['controller', 'guard'].includes(role) || !isPausedStateReader(pausedStateReader, registry))) fail('SCOPE_CHANGED');
+  if (registrationLeasePause !== null && (!registrationView || !pausedStateReader || !pausedLedgerReader)) fail('SCOPE_CHANGED');
   await registry.check();
   // Compare genuine process-local capabilities before invoking a reader.
   function validateReaders(spec) {
@@ -83,7 +91,9 @@ async function scope(registry, { self = false, allowBound = false, role = 'worke
     validateReaders(await registry.read('native-' + role + '-request.json'));
   }
   const ledger = pausedLedgerReader ? await pausedLedgerReader.inspect() : await registry.inspect();
-  const lease = denialOnlyMutationView || registrationView ? await pausedLease(registry) : await registry.read('lease.json');
+  const lease = registrationLeasePause !== null ? require('./worker-registration-release.cjs').observeLeasePause(registrationLeasePause,
+    registry, role, await registry.read('native-' + role + '-request.json'), pausedStateReader, pausedLedgerReader) :
+    denialOnlyMutationView || registrationView ? await pausedLease(registry) : await registry.read('lease.json');
   if (denialOnlyMutationView && !['controller', 'guard'].includes(role)) fail('ROLE_INVALID');
   if (owner?.version !== 2 || owner.mode !== 'staged-guard' || !same(owner.context, registry.context) ||
       status?.version !== 2 || status.mode !== owner.mode || status.launchId !== owner.launchId || !(registrationView ? ['starting', 'registering'].includes(status.phase) : status.phase === 'starting') ||

@@ -1111,6 +1111,621 @@ owner已同意“仅本机实现与回归”。新品牌读取器仅由v3 gate�
 
 **下一项评审：** C3-A20/E1拟只实现原owner与原guard的私有事件“投递/确认收到”通道，不执行事件。具体请求、身份、重复/断连/截止/失败矩阵见 `docs/DUAL_AGENT_REVIEW_2026-10-15.md` 同名节。需要显式新策略和生命周期协调，因此按owner此前要求先讨论；未批准前不实现。后续E2才讨论事件执行、READY/清理租约与admission顺序，不能把registering冒充admitted或放宽普通manager。
 
+#### M-P2-EXEC-03：发布窗口确定性复现与失败证据闭环（2026-11-07）
+
+**本批交付的是可复现根因、诊断修复与可评审发布方案；原发布窗口未消除。** 原规划明确要求“若确需修改发布协调或恢复权限，先提交具体方案讨论”，本批没有改动执行权限、租约发布顺序、角色轮询拒绝、单链接限制或原截止；不以测试符合预期来冒称发布稳定性已修复。
+
+**真实文件/进程证据：** 新增`test/fixtures/worker-terminal-publication.cjs`，在原owner真实O_EXCL打开lease.json后、原FileHandle.writeFile写JSON之前等待真实guard轮询退出；不伪造stat、读取值、PID或诊断。分别保留空文件和真实写入截断JSON两种窗口，然后才完成原owner的原始JSON。两种情况下guard均报告poll→PRIVATE_STATE_INVALID→LEASE/JSON并关闭，owner随后在notify阶段因原guard已退出报告IDENTITY_CHANGED/not-started，实际通知/READY观察/stop计数均为0，原lease保留。独立只读观察器与owner固定失败摘要相同。正常完整发布对照到达ready-observation/READY_UNVERIFIED，通知/观察各一次、stop为0。
+
+大白话解释：独占创建只保证别人不能抢占名字，不保证别人看到的内容已经写完。角色读取空JSON时的拒绝本身符合原安全规则；问题是正常writer会暂时让这种状态可见。上述真实交错证明可以产生历史同型现象；历史那次没有角色内层记录，仍不能逐时刻证明它一定来自这个窗口。延长公网窗口、重开隧道或给读器无条件重试不能解决这一协议问题。
+
+**实际安全诊断改进：** 新增`src/worker-terminal-diagnostics.cjs`，分类严格固定：terminal原因、PRIVATE_STATE_INVALID及可选白名单kind/check、缺失/独占冲突/连接中断/无效JSON/超时等；不复制原异常、消息、路径、身份或凭据。所有不可信字段先读取一次再过滤。角色新增一次性`LB_TERMINAL_REFUSAL` stderr记录与可选onRefusal观察回调，轮询/请求/超时/监听错误可保留固定阶段；同步throw、异步reject、stderr关闭均不能绕过既有收尾。回调只观察，不参与授权或改变拒绝决定。取得初始scope之前的异常仍由原调用方处理，不承诺每个启动错误都能生成角色记录。
+
+`worker-terminal.cjs`失败返回/私有result增加可选failure摘要，与failureStage一起给出上层原因；已有时限逻辑只增加固定TIMEOUT错误元数据，时长及控制流程保持。result已存在或持久化失败时不覆盖旧记录，故不保证所有较晚失败都落入result。`worker-terminal-review.cjs`严格接受旧无failure记录及新的固定可选摘要，并在只读输出中返回；未知/混合/额外字段仍拒绝。旧二进制的严格reader可能拒绝新可选字段，应配套使用本批模块，不据此放宽任意未知字段或改变公开MCP接口。
+
+**验证边界：** 新diagnostics单元、真实发布交错、原终止模块及只读观察者统一回归，实际命令/计数和原始固定诊断在PROJECT_PLAN对应条目；所有原拒绝/权限/预算断言保留。没有真实systemd、sd_notify、服务、公网或普通MCP/Jobs后端接线。正式跨MCP重启保活仍未实现。
+
+##### M-P2-PUB-01：本机E2一次执行发布屏障（原提案，已批准并实施）
+
+**建议一次批次完成六项，不再增加登记reader/证明版本或拆成多个微型策略。** 仅对显式本机E2原型的run发布过程增加协调；原普通manager/MCP/Jobs、v5登记以及原E1默认不变。以下为本次已获用户明确批准的六项方案；现已在显式本机E2原型实施，仍不是普通MCP接口。
+
+1. **固定配对准备/完成请求。** 在既有私有E2端点增加严格的publish-prepare、publish-finish两种请求；绑定原owner/两角色PID+boot+start/UID、scope/executionId、同一eventId/requestHash、原T、事先生成的唯一leaseId及本次双时钟截止，使用原私有能力值；无任意unit/路径/命令/续期。仅既有armed角色可接受，不新增远程授权入口或生产开关。
+2. **先双角色暂停，后写入。** prepare前两角色完整核验原绑定、无未知lease/claim与原ledger，再仅暂停本次claim/lease/ledger的读取及所有普通响应。原owner/身份/root/固定证明/原授权范围与时钟检查继续，notify/READY/stop均禁止。owner须取得两ACK后才按原独占规则发布claim→lease→active ledger；任何ACK未知不自动补发或写入。
+3. **完整核验后恢复。** finish只接受本次固定关联，要求两角色完整重读原身份/单链接/600/大小/JSON、精确本次claim/lease/ledger、原owner与原执行时限。已写文件不能单靠JSON创建新的许可。两个finish均确认后，owner才继续现有模拟notify→独立READY观察→固定停止/外部关闭；不提前admit或把收到消息当作执行成功。
+4. **共同有界窗口。** 从第一prepare前开始，全部prepare、写入、finish合计最多5秒，同时不超过原执行截止（≤start+60秒且≤T+60秒），每请求仍≤1秒。结束后恢复原严格读取，不增加state/ledger重开、身份检查重试或16次预算。T/双时钟锚点不重置；在屏障期间只允许本次finish，不能对外宣称可用。暂停只是容纳已核验原writer的短暂发布，不是接受未知记录。
+5. **失败一律保守。** 准备/发布/完成任一步失败、owner死亡、身份/根/固定证明变化、未知lease、超时或不完整JSON均关闭并保留证据/未知租约，不抢锁、不重试、不自动回退或解锁；观察回调失败不改变这一决定。权限撤销仍仅容许此前批准的原终止范围，不能新增项目任务。动作本身不重跑，guard不自stop。
+6. **完整批次验证与范围。** 默认本机E2 run在批准后使用该屏障，无新登记策略版本；保留旧无协调发布的可重复负例（fixture直接模拟原始writer，不提供实际绕过屏障的用户选项）。覆盖双角色暂停、空/截断发布、原子ledger替换、丢ACK/冲突/并发、未知lease、部分写失败、两时钟/原截止、owner死亡、日志失败及owner/独立观察器一致性；统一回归后集中更新文档。只用本机Node/Unix通信/替身manager，不启停真实unit/daemon、发送真实READY、开公网、改业务/QA/账号/linger或提交Git。
+
+**授权及实现状态（2026-11-07）：** 用户明确答复“同意，仅本机完整开发与回归”，已实施上述限定发布暂停与完整恢复。没有通过容忍空JSON、忽略lease或自动重读销案：prepare先排空旧轮询，finish校验本次精确记录及原截止，失败关闭保留；并发关闭等待同一清理完成。额外确认JSON null/false/0不等于路径缺失，terminal租约改为非阻塞有界读取，prepare按路径存在性拒绝未知记录。旧无协调O_EXCL writer负例继续保留，新受保护空/截断窗口能正常终止，未新增绕过屏障的产品选项。
+
+**验证及后续：** 最终相关四文件 **123/123，exit0，487.215秒**，静态exit0；首批/修复后各次真实结果、具体文件与证据目录见根PROJECT_PLAN.md的M-P2-PUB-01节，不拼成全仓全绿。真实READY、systemd服务/控制组、公网、普通Jobs后端及正式跨MCP重启保活未验收/未接入，没有Git提交。下一完整M-P2-INTEGRATION-01核查前置v5登记finish-controls/MISSING并整合已有两条本机生命周期验收与安全摘要，不把E1升级为执行许可、不新增策略版本或恢复额度。
+
+##### M-P2-INTEGRATION-01：本机生命周期验收工具（2026-11-07，已交付）
+
+该工具只创建自身的合成项目目录、短命Node子进程和私有Unix连接，替代manager/READY/cgroup观察，不接业务配置、不查询或启停真实systemd服务，不开放公网或提交Git。它验证的是已有本机原型的完整路径，不是普通MCP后端，也不证明真实服务已就绪。生产脚本与权限/截止保持。
+
+先切换到本板项目目录，使用Node24运行两个正常场景：
+
+```bash
+cd /home/cat/mcp/LocalBridge-Linux-RK3588
+nice -n 10 /home/cat/.local/opt/node-v24.21.0-linux-arm64/bin/node scripts/worker-lifecycle-check.cjs --path both --scenario normal
+```
+
+完整矩阵包含故障注入，只针对该命令自身创建的进程和文件：
+
+```bash
+nice -n 10 /home/cat/.local/opt/node-v24.21.0-linux-arm64/bin/node scripts/worker-lifecycle-check.cjs
+nice -n 10 /home/cat/.local/opt/node-v24.21.0-linux-arm64/bin/node scripts/worker-lifecycle-check.cjs --path both --scenario registration-socket-missing
+nice -n 10 /home/cat/.local/opt/node-v24.21.0-linux-arm64/bin/node scripts/worker-lifecycle-check.cjs --help
+```
+
+其他机器替换Node及项目实际路径。默认串行10场景，每场景一个全新合成实例；不复制真实工程，结束后有界清理自身ChildProcess和合成目录。收到中断后不启动下一例，当前启动/请求返回时收尾；没有把中断当成对未知真实服务的清理许可。
+
+| 参数/字段 | 含义 |
+|---|---|
+| --path both/e1/e2 | 默认both。E1验证收件/同事件重复或只读查询/通道关闭，始终不执行；E2验证本机预授权终止/外部关闭/结果查询与只读观察。两路径不共享执行许可。 |
+| --scenario | 默认all。两路径共有normal、registration-socket-missing、registration-role-exit；E1另有conflict、lost-ack；E2另有ready-refused、lost-publish-ack。both时只选适用路径；不适用组合/任意目录或unit/重复参数一律拒绝。 |
+| --samples 1/2 | 默认1，至多20个场景样本；不是失败自动重试。不要用反复通过取代失败证据。 |
+| passed / summary | passed只表示所选场景符合预期。registrationSucceeded单计成功登记，expectedRefusals只计匹配的预期登记拒绝；READY拒绝、事件冲突等看场景明细。负例通过不等于启动成功。 |
+| trace / traceDropped | 每例最多96条固定观察记录，提交/进入/原角色拒绝与计时/退出/启动结果/本机模拟动作/清理；不保存原始stderr、路径、token或PID。是收到事件的观察顺序，跨进程并非完整内核因果时序，observerMayAffectTiming始终true。 |
+| noAdmissionVerified / event.noAdmission | E2按实际到达阶段核对startup/result/query返回的禁止admit标志及原registering状态；E1核对原回执不执行/不READY/admit和原状态。不是凭报告固定false字段刷绿，也不是实际systemd验收。 |
+| cleanupVerified | 仅核实本次创建的子进程/临时目录收尾；未核实时场景失败，不替生产清理未知租约。 |
+| 退出码 | 0：全部所选场景符合预期；1：至少一项失败；2：参数错误；130：收到中断并返回收尾报告。 |
+
+**MISSING定位：** 失败摘要保留原stage/step/role并可增加固定operation，区分socket-stat、socket-attributes、barrier-rpc、barrier-response、proof-read及一般操作。额外字段读取一次后白名单过滤，旧缺字段摘要仍兼容；不参与权限判断，不携带路径/错误消息。两个真实文件/进程故障注入分别只移走controller的socket路径（不主动终止它），或让原controller先退出；都能产生finish-controls/MISSING，却有不同退出观察顺序。故历史MISSING不能仅凭errno认定程序已退出或公网故障；上一批v5的自然失败仍未证实同因。
+
+**实际结果：** 四文件统一60/61（155.483秒），唯一失败为显式旧v3在paused阶段的LEDGER_OBSERVATION/NAMED/IDENTITY，原断言保留；最终新模块15/15（69.265秒）、真实本机CLI正常两路径2/2（15.096秒），静态exit0。这些是分次验证，不拼成全仓全绿。原始命令、证据与遗留项统一记录在PROJECT_PLAN.md本Milestone节。未进行真实MCP公网/systemd/READY验收，正式跨MCP重启保活仍未交付。下一M-P2-STABILITY-01复用该工具核查正常v5登记失败，不新增reader版本或放宽期限/恢复次数。
+
+##### M-P2-STABILITY-01：租约失链证据与发布观察（2026-11-07）
+
+**故障定位模块已交付；稳定性修复仍未交付。** 原属性拒绝新增可选白名单leaseObservation（STAT与TYPE/UID/MODE/LINKS/SIZE），仍是ENTRY_SCOPE/原错误码，不放宽lease检查，不改变v3/v4/v5或恢复预算。原缺字段诊断继续解析，额外/混合/异常getter数据不进入报告。
+
+现有`node scripts/worker-lifecycle-check.cjs --path both --scenario normal`同时报告登记请求、state/ledger rename、issued/proof独占写入及lease创建/删除的父进程观察；仍是每例最多96条固定记录。`registrationObservation.complete`只表示未超过记录上限，不代表拿到了完整内核时序；`publicationObservations`为观察条数；每角色`firstRefusal`为首条已解析拒绝，`precedingPublication`为它前面最近的父进程发布观察，`exitObservedBeforeStartupResult`表示收到退出事件是否早于启动结果，无任一证据时为null。发布write-finished/rename-finished也不等于目录fsync完成。观察器影响调度，不用这些时间做性能结论或推断相邻事件因果。
+
+可重复验证确定性场景（只创建自身合成状态与Node子进程）：
+
+```bash
+cd /home/cat/mcp/LocalBridge-Linux-RK3588
+nice -n 10 /home/cat/.local/opt/node-v24.21.0-linux-arm64/bin/node --test --test-concurrency=1 test/worker-registration-stability.test.cjs
+```
+
+该组保留原scope拒绝，使用真实unlink和真实fd stat，不伪造元数据。在原controller进程内，测试专用preload暂缓首次lease stat，父进程照常完成bootstrap execution lease释放后恢复；原controller以paused/ENTRY_SCOPE/STAT/LINKS拒绝并自行撤掉socket，父进程随后finish-controls/socket-stat/MISSING。没有人为移走socket或杀角色。测试IPC可能延续进程存活，只证明端点关闭；不证明自然退出或历史那次v5故障同因。直接scope测试还核对坏权限、硬链接、超大文件继续拒绝，文件缺失和未完成JSON语义保持。
+
+**最终证据：** 七文件90/90、CLI正常两路径2/2（发布观察18/30、清理2）及静态通过；前次七文件因启动周期变化而无最终汇总/退出码，记中断而非通过。完整命令、耗时、原始日志及历史归因限制见PROJECT_PLAN同名节，不拼成全仓/公网/systemd验收。
+
+**下一批评审边界：** 先设计原登记租约释放临界段的成对读写协调，复用原owner、固定本代记录、已有暂停与原截止，列清丢确认/撤权/到期/未知lease负例。原有state/ledger有界重读授权不涵盖lease；任何改变暂停门禁、协调协议或lease拒绝语义的方案先具体评审。不把新LINKS诊断当作自动重试/解锁许可，不增加reader策略版本。本批未启停真实服务/daemon、开放公网、改普通MCP/Jobs/业务/QA/linger或Git提交；正式跨MCP重启保活仍未实现。
+
+##### M-P2-STABILITY-02：登记租约释放协调评审与验收设计（2026-11-07）
+
+**历史评审批次已完成；其后owner已批准M-P2-STABILITY-03仅本机完整开发与统一回归，交付见下一节。** 本批只新增`test/worker-registration-release-review.test.cjs`并更新文档，没有修改src、package、配置或生产默认值。M-P2-STABILITY-01的历史自然v5/MISSING仍未定因，已确认的受控租约失链路径也尚未修复。
+
+**源码依赖核查与实际证据**
+
+实际顺序为：`worker-instance-events.prepare`取得bootstrap执行租约→完成只读登记→`manager.finish(verified=true)`核验各代、保存execution=complete→`registry.unlock`→返回进程内bootstrapReceipt→coordinator的`scope.complete(receipt)`才发布bootstrap-complete.json→原finish-registration/commit。`Registry.unlock`还供普通mutation、普通执行和失败收尾使用，不应直接为全部调用加入登记例外。
+
+新增真实本机测试观察一次完整v5启动：执行租约释放前ledger已complete、issued存在、租约精确匹配，但最终proof不存在；释放后lease不存在，proof仍不存在；启动完成后proof才出现。因此，“等到最终proof存在才释放租约”会形成循环依赖。候选方案只协调**成功bootstrap finish的确切租约**，在原unlock周围完成，后续scope.complete与finish-registration的完整证明校验继续执行。
+
+另一个真实文件测试在原scope打开lease后unlink，分别保留路径缺失、重建同字节文件、换入未知mutation租约和符号链接：四种情况都按原STAT/LINKS拒绝，替换inode/内容及符号链接目标保留。由此不能把“旧fd失链”直接当作“当前路径没有租约”，也不能依同样内容认定同一个文件。现有回归并未实现或验证下述新协调成功链。
+
+**M-P2-STABILITY-03原评审方案：默认关闭的本机bootstrap释放屏障（实施状态见下一节）**
+
+1. **选择与兼容。** 只给本机`createNativeStartup`/coordinator组合增加显式布尔`registrationReleaseCoordination`，默认false；true仅接受现有v5，v3/v4与普通v5保持原行为。显式true时，两份原角色请求增加同一个固定可选releaseCoordination标记，由已有controlRequestHashes绑定；两角色及owner选择必须一致。默认请求不增加字段，已有记录/证明版本与reader策略不变；旧实现/混合模式拒绝新请求，不静默降级。没有MCP/普通Jobs/环境变量/用户CLI开关。
+2. **进程内权限接入。** 协调器在原bootstrap permit中绑定一次性释放协调器；manager仅在持有同registry、原owner、原registrationId/launchId/三代、原issued及确切bootstrap执行租约的成功finish分支调用。通过进程内品牌/私有状态关联，不能由反序列化JSON、任意函数或磁盘记录重建许可。普通`Registry.unlock`原样保留，普通manager、mutation及失败acquire收尾不进入此路径。通过scope私有释放方法串接原unlock，不能开放通用“跳过lease”参数。
+3. **双角色先暂停。** 新增两个固定、受原token与固定请求Schema保护的私有请求`prepare-registration-release`、`finish-registration-release`，沿用请求体≤2KiB、无Origin和已有socket权限限制。prepare绑定原登记请求hash、registrationId、原角色nonce/请求hash、leaseId/完整lease hash、issued hash及complete ledger/entries的摘要；完整读验原lease的600/单链接/普通文件、原owner/授权/根目录/双时钟及本代登记，再在同一个gate串行队列排空本角色正在执行的lease读取后ACK。owner只有收到并核实两份ACK，且再次核实原作用域和确切租约后，才允许一次原unlock。ACK只表示暂停，不表示释放、READY或执行授权。
+4. **暂停范围和预算。** 在原registration paused阶段增加私有release子状态；确认暂停后，仅暂停lease文件读取，原身份、授权、root、state/ledger检查及原计时器继续。普通响应/新请求/finish-registration/动作始终拒绝。lease读取例外只能由绑定原gate/角色/登记/租约/截止的进程内能力使用，不能用于普通nativeLaunchScope、其他reader或外部调用。共同窗口最多5秒且≤原登记/授权/角色截止，每RPC仍≤1秒；从首次prepare前计算固定共同墙钟/单调截止，排队与第二角色共用余量，不重置或续期。旧state/ledger各一次重开及16次状态读取上限不变；不增加lease重试/重开额度。
+5. **释放后完整核验。** 原owner执行原`registry.unlock`并完成原目录同步，再发送finish。两角色在仍拒绝响应的状态下核对原owner/boot/start、授权/根目录、登记请求/请求hash、原issued、原complete ledger/entries及leaseId；确认lease路径确实不存在后才恢复原paused读取。文件存在但内容是JSON null/false/空文件、未知新租约、符号/硬链接均不能当“不存在”；不用仅返回null的JSON读取替代路径缺失证明。这里不要求尚未生成的bootstrap-complete。两份finish成功后原finish才返回released=true，协议生成原receipt，coordinator照常生成/验证原最终proof并完成原commit；仍不READY/admit。
+6. **异常不接管。** prepare丢ACK/第一角色失败→不unlink，原complete ledger/租约保留；释放后finish失败/丢ACK→不重发、不重建租约、不发布成功receipt/proof，记录未核实并关闭。协调失败不能由`finish(verified=false)`再次释放或消耗第二次许可。到期/撤权/身份或root改变/未知lease/owner死亡→拒绝、关闭、保留实际证据；不抢锁、不清未知租约、不接管、不补写成功状态。已完成的unlink不回滚，不能在失败报告中谎称旧lease仍存在。两个角色可能处于不同子状态，但都保持原登记未完成、禁止admit。
+7. **本机范围与验收。** 实施只用原Node角色、私有Unix通信/合成状态和替身manager；不启停真实unit/daemon、不发送真实READY、不开放公网、不改业务/QA/账号/linger、不提交Git。保留当前原模式失链→MISSING的严格用例；新显式模式验证同一交错不提前打开lease读者、两份释放确认及完整原登记成功，并执行下表负例。测试不得以mock成功/负例通过替代真实子进程新模式登记，也不能以通过声明普通命令跨MCP重启保活交付。
+
+**拟定状态流与接线**
+
+原registration保持paused；release子状态为unused→preparing→paused→verifying→finished。每角色prepare/finish均一次使用；未知/失败进入closed，不自动回到unused。原gate的串行队列与截止继续生效。
+
+| 模块 | 后续获批后最小接线 |
+|---|---|
+| worker-native-startup / native-control / registration-policy | 传递显式选择；严格核验可选标记、请求hash和双方一致性；默认序列化保持。不是新reader策略或证明版本。 |
+| worker-control-registration / bootstrap | 绑定原permit的专用释放协调器与共同预算；生成/核验两角色固定请求及回执，完成后才返回原finish。不能依赖未来proof。 |
+| worker-instances / instance-events | 仅成功bootstrap finish调用私有协调释放；其他unlock、quarantine及普通manager保持；未核实不产生bootstrapReceipt。 |
+| worker-registration-gate / submission / native-control | 原队列排空、一次性release子状态、固定私有请求与限定scope能力；例外期间拒绝响应，结束时完整校验后恢复，旧读取不放宽。 |
+| diagnostics / fixtures / tests | 添加固定失败阶段白名单；默认/新显式、原子交错与负例、真实子进程收尾统一回归，原始证据保留。 |
+
+**实施验收矩阵（待实现后执行，不能当作本批通过）**
+
+| 场景 | 必须验证 |
+|---|---|
+| 默认false、显式v3/v4、旧证明 | 原行为/格式保持；v3/v4选择true在启动前拒绝；混合选择/旧证明重放拒绝。 |
+| 正常与原fd交错 | 原模式仍安全拒绝；新模式真实排空旧读→双ACK→单次unlock→双finish→原最终proof/commit，期间无正常响应/READY/admit。 |
+| ACK丢失、重复/冲突prepare或finish | prepare不确定不unlink；finish不确定不重试/回滚/成功receipt；原记录与单次许可保留。 |
+| 伪造许可、错误role/registrationId/lease/hash/nonce | 原owner/本代/精确记录关联不成立则拒绝，不消费别的租约或调用其他manager。 |
+| 同内容换inode、未知租约、JSON null/false/空文件、符号/硬链接 | 不把文件存在当缺失，不删替换证据，不恢复放行。 |
+| 撤权/到期/短预算/时钟回退/owner或角色死亡/root替换 | 原截止生效，失败关闭，不续期、接管或猜测清理。覆盖两份ACK之间、unlink前后及finish间隙。 |
+| 普通mutation/失败acquire/E1/E2与普通Jobs | 未选择的路径不受影响，不能把新许可转成stop/重跑/公开权限；不保证失败收尾中的相同errno消失。 |
+| 收尾与持久状态 | 每个注入点都比较真实lease存在性/ledger/receipt/proof与未知状态；只清理本次拥有的测试进程，未核实不报完整成功。 |
+
+**信任边界：** 方案沿用原协作型同UID模型，不提供同UID恶意操作者/root隔离；不承诺检测暂停期间被他人换入又删掉、在核验时已不在的临时文件，也不把用户态核验和unlink宣称为操作系统原子授权。需要独立身份/强隔离时另行设计。
+
+**实施前具体评审依据（历史）：** 该方案将限定暂停期间的“每次都读lease，不确定即关闭”改为“双角色已确认暂停后临时停止读lease，原writer释放后完整核验”；还增加私有RPC、角色请求可选字段及进程内释放权限。这是PROJECT_PLAN前批要求具体评审的协调/安全语义变化，原state/ledger重读授权和普通“继续”不包括它。M-P2-STABILITY-02结束时仅完成材料和现有门禁实测；随后owner明确答复“同意，仅本机完整开发与统一回归”，M-P2-STABILITY-03已按此授权实施，不能据此推断生产启用。
+
+##### M-P2-STABILITY-03：默认关闭的本机bootstrap释放屏障（2026-11-07，已交付）
+
+**授权：** owner已明确答复“同意，仅本机完整开发与统一回归”，批准上一节七项方案。此实现只在原owner本机显式选择，默认仍关闭；不接普通MCP/Jobs，不启动真实服务、发送真实READY、公开公网或提交Git。前文“未实施/待批准”作为对应历史，不覆盖本节实际状态。
+
+**实现链：** 真实v5原角色请求/nonce/本代记录→原permit一次性绑定→complete ledger→双角色串行排空旧租约读取并ACK→原owner再次验证身份、授权、root、原角色存活和确切lease→一次原unlock/同步→两角色完整确认lease路径缺失、原issued及complete ledger→原receipt→原最终proof与commit。最终proof仍不参与释放前条件，避免循环依赖。原模式失链fd仍按原规则拒绝，新模式从读写协调上避免在正常成功释放时制造这个fd窗口。
+
+| 模块/接口 | 实际行为 |
+|---|---|
+| createNativeStartup / createControlRegistration | 新增`registrationReleaseCoordination=false`，只接受布尔；true仅允许现有v5。没有用户CLI、环境变量、MCP工具或业务配置开关。默认序列化请求无新字段。 |
+| role requests / policy | 显式true时，两份原请求含固定`releaseCoordination=bootstrap-lease-release-v1`，仍为request5/record3/原proof版本；已有controlRequestHashes绑定整个请求。标记错误、旧策略携带标记、混合标记、改hash后重放均拒绝，未新增reader策略版本。 |
+| worker-registration-release.cjs | 新本机私有模块：WeakMap品牌的owner协调器和暂停读取能力、固定真实Unix RPC、共同预算及严格结果核验。协调器只接受原进程owner及原固定transport，不用任意RPC回调伪造双ACK；每次完整复核owner/boot/start、授权/root/原三角色身份与UID、原记录/ledger和socket身份。令牌不持久化或输出。 |
+| bootstrap / manager.finish | 只有同registry、原owner/登记/三代/issued及真实permit绑定的成功bootstrap finish进入`releaseBootstrapLease`；一次使用，失败不能借quarantine再次释放。普通Registry.unlock、mutation、失败acquire及未选择的新旧路径保持。协调未确认完成不能生成成功receipt/proof。 |
+| gate / submission | 原串行队列排空旧读后才暂停；仅持有绑定本gate/原spec/两种真实reader的进程内能力可临时跳过lease读取，仍检查身份/授权/root/state/ledger/时钟并拒绝普通响应。prepare/finish严格固定字段且各一次；错误、重放、到期或撤权关闭。伪造JSON能力不能取得例外。 |
+| 释放后校验 | finish在暂停响应状态恢复真实lease读取，再确认路径确实ENOENT、原issued/complete ledger和原身份；JSON null/false/空文件、未知文件、符号/硬链接均不当“缺失”。两份finish后仍走原finish-registration/proof/commit才登记成功；不READY/admit。 |
+| 诊断 | 原安全摘要增加可选固定`releaseStage`，贯穿scope→coordinator→native结果及私有记录；角色固定RELEASE_CHECK原因。没有原错误消息、路径、凭据/nonce或任意字段；旧无该字段摘要兼容。 |
+
+**预算与失败：** 共同墙钟/单调窗口≤5秒且不超过原登记、授权、角色截止；每个RPC继续≤1秒/请求体≤2KiB。文件系统unlock使用**共同剩余**窗口，不新开5秒或延长原T；原state/ledger各一次重开和16次状态读取上限不变，没有lease重试额度。超时/丢ACK/角色或owner退出后不重发、不回滚重建lease、不接管，不补成功receipt/proof。文件系统操作一经提交不能据JS超时承诺内核副作用已取消；unlock阶段不确定时只报未核实，实际lease状态需读证据。原同UID协作模型及其局限保持。
+
+**实际验证：** 最终十文件143/143（272.829秒）、补充集成四项4/4（29.666秒）、未选择新模式的原CLI两路径2/2（14.396秒）、静态exit0（11.619秒），源码摘要期间保持。新主模块28项覆盖：两种替身拓扑、许可/模式拒绝、同一真实旧fd排空及暂停期间零lease-open、ACK丢失/超时/nonce或Schema错误、窗口扩张拒绝、父进程/角色侧路径替换保留、撤权/root替换、原owner实际SIGKILL、角色死亡、独立共同截止关闭、重复prepare/finish与安全诊断。额外四项确认两ACK后撤权/root变更在unlock前拒绝，以及显式新模式可完成原E1收件/关闭和E2终止/外部关闭/查询无重放；manager/cgroup/READY仍为替身。旧事件测试包含本机loopback MCP，不能称真实公网或systemd验收。未穷举所有故障与时间点的笛卡尔组合。
+
+开发中接线2/3因测试wire默认变换误传row而失败，修正后3/3；模块首批23/24，v1替身的unlock钩子加入四次权限探测超过新实现逐步1秒限制，已按获批“每RPC≤1秒、共同操作≤5秒”纠正文件系统步骤预算。上述为开发中快照，原失败日志保留；最终冻结代码后才取得十文件统一结果。完整命令与证据索引见PROJECT_PLAN同名节，不拼接为全仓全绿。
+
+**复测（只创建自身合成状态和本机进程）：**
+
+```bash
+cd /home/cat/mcp/LocalBridge-Linux-RK3588
+nice -n 10 /home/cat/.local/opt/node-v24.21.0-linux-arm64/bin/node --test --test-concurrency=1 test/worker-registration-release.test.cjs test/worker-registration-release-integration.test.cjs
+```
+
+这会包含针对自身测试进程的SIGKILL/故障注入，未指向业务或真实服务；不是部署命令。正常API由开发者显式选择，不提供用户CLI开关。
+
+**遗留与后续：** 只修复已确认的成功bootstrap释放交错，默认仍保守旧路径；历史那次自然MISSING不能回溯证明同因，其他原子替换/极短窗口仍可能拒绝，不能承诺零失败。正式命令跨MCP重启保活、真实systemd/READY/cgroup及普通Jobs接入仍未完成。下一完整M-P2-STABILITY-04先整理默认采用的验收依据、故障状态/接入边界及回退方案，不自动把新开关变成默认或增加用户CLI；实际默认或生产/原生服务变更须按具体范围评审。
+
+#### M-P2-STABILITY-04：默认采用与产品接入评审（2026-11-07）
+
+**状态：评审及契约回归已交付；实际默认采用未实施。** 本节接续M-P2-STABILITY-03的本机授权，不扩大到真实systemd、普通Jobs、用户CLI或公网。新测试只用自身合成目录、Node子进程和私有Unix端点；替身manager/cgroup/READY不能证明操作系统已执行原生生命周期动作。
+
+**当前入口与接入缺口：**
+
+| 层次 | 源码事实 | 接入前需补齐 |
+|---|---|---|
+| 普通`lb start` / bridge | `src/bridge.cjs`调用`server.start`；后者配置普通Jobs和JobArchive，不调用createNativeStartup。关停仍killAll并等待命令退出。 | 明确用户选择的后端和生命周期契约；两种公网入口必须共用相同权限/截止/停止语义，不靠入口类型改变执行权限。 |
+| 本机组合 | createNativeStartup默认v5、释放协调默认false；登记成功只返回snapshot，不READY/admit。 | 可先采用已实现的v5释放协调；这一项不等于让MCP执行命令或跨重启保活。 |
+| 实验MCP包装 | worker-mcp的startWorkerMcp显式attach原worker，仅本机loopback；maintenanceHandoff独立于stop/panic，到期仍stop。createApp拒绝实验后端与归档/两类guard混用。 | 将来分别设计后端与归档、授权窗口、撤权监控的组合，不能删除现有拒绝条件绕过；区分输出归档恢复和运行中命令存活，查询原jobId不重跑。 |
+| 原生执行与退出 | worker-systemd有受限适配能力，但E2明确拒绝真实systemd driver，READY是实验回调。 | 原生通知、单元身份/InvocationID/组空、原owner异常与到期收尾须独立授权并验收；不能把模拟动作包装成正式实现。 |
+
+**故障状态和回退矩阵：**
+
+| 实际位置/证据 | 应报告 | 允许的处理 |
+|---|---|---|
+| prepare失败或ACK不完整，原unlock未执行 | 登记未核实；实际原lease可能仍在 | 保留lease/记录，关闭本次角色；不以关闭开关重试原实例，不补成功proof。 |
+| unlock超时/异常或owner中途退出 | 释放未核实，不能断言租约存在或已删除 | 只读核对原文件/进程身份；不能据超时声称内核操作已撤销，不重发unlock、重建lease或接管。 |
+| 原unlock已完成，finish确认丢失 | lease可能已缺失，但登记仍未核实 | 缺失不是完成证明；保留结果、禁止自动补finish/receipt或重新提交角色。 |
+| 登记verified但READY/admit均false | 本机登记成功，尚非已服务 | 只进入既有显式实验流程；不擅自放行MCP或借此宣称命令保活。 |
+| 普通MCP重启后只有结果归档可读 | 已确认结果可恢复；未确认命令结果按原中断错误处理 | 查询原jobId和实际状态，不能把结果归档说成进程保活，更不能自动重跑。 |
+| 希望退回旧释放策略 | 只改变下一独立启动的选择 | 原实例须按原身份/许可处理，不删除未知锁、不重用同名/同代、不重置截止。默认回退不是失败补偿。 |
+
+新`test/worker-registration-adoption.test.cjs`六组对照（两种拓扑×省略/false/true）核对当前0/0/4次释放RPC、两角色标记/版本、原配置/deadline、一次提交/不可重复start、无READY/admit；第七项真实丢ACK后以同registry构造false工厂，仍在preflight拒绝，未改变原记录和lease。连同既有四项E1/E2/撤权/root集成及两项原释放顺序/严格路径回归，统一**13/13、exit0、86.096秒**；静态**exit0、11.934秒**。证据路径、完整命令见PROJECT_PLAN同名节。这不是稳定性概率试验，没有做真实systemd/公网验证；历史自然失败仍待证据，原短窗口等拒绝保持。
+
+**M-P2-STABILITY-05当时的候选方案（后续已具体批准并完成，当前状态见下节）：**
+
+1. 只在createNativeStartup省略registrationReleaseCoordination时按registrationPolicy计算默认：v5为true，显式v3/v4为false。不可简单写默认true，否则旧策略省略开关会被现有构造器拒绝。
+2. 明确传false仍走旧路径；旧策略明确true仍拒绝。createControlRegistration/createNativeControlSubmitter的独立默认false及REGISTRATION_POLICY常量保持；不改变普通MCP/Jobs。
+3. 更新默认选择测试，覆盖v5省略/false/true、v3/v4省略/false/非法true。成功登记依旧无READY/admit；保留旧严格失链拒绝和失败实例不能原地回退测试。
+4. 不增reader/请求/证明版本，不变更共同≤5秒、单RPC≤1秒、原截止、重读预算或身份核验。原两角色标记与hash保持严格一致。
+5. 统一原登记→E1→E2→关闭和异常矩阵；既有本机实验CLI仅因调用工厂而采用该选择，不增加CLI/环境/业务配置开关。不因偶发失败自动回退、重试或扩大时间。
+6. 仅本机开发与回归，集中更新文档；不操作真实unit/公网、业务/QA/账号/linger，不Git提交。后端产品接入和原生验收分别安排后续完整里程碑，不能从默认采用推导已授权。
+
+**评审结论：** 已有确定性交错修复和本机闭环证据，足以提出上述有限本机默认采用方案；不足以批准普通Jobs替换、无人值守运行或生产生命周期。真正的Coding体验交付还需后端接入及异常退出端到端验收，继续堆叠reader版本不能替代这些工作。
+
+#### M-P2-STABILITY-05：本机组合默认采用与旧策略兼容（2026-11-08）
+
+**已获明确授权并完成。** 用户答复“同意，仅本机开发与统一回归”，批准上节六项方案；本节取代旧批次对于组合工厂“当前默认false/尚未采用”的状态描述。普通Jobs、独立工厂与产品部署边界保持。
+
+| 调用 | 当前实际选择 |
+|---|---|
+| createNativeStartup省略策略/开关，或v5开关省略/undefined | v5，释放协调true；原两角色请求带既有固定标记，仍为request5/record3及原证明版本。 |
+| createNativeStartup的v5显式false | 原严格释放路径，不发两种新释放RPC。 |
+| createNativeStartup的v3/v4开关省略或false | 原旧策略/原释放路径，不携带协调标记；不因v5默认采用失去兼容。 |
+| v3/v4显式true、null/数字/字符串等无效开关或无效策略 | 在原构造器拒绝，不分配owner或dispatch。 |
+| 独立createNativeControlSubmitter/createControlRegistration | 原默认false不变；REGISTRATION_POLICY常量和普通MCP/Jobs选择不变。 |
+
+实际src改动仅组合工厂默认参数及解释注释，沿用原真实permit、请求hash、原owner/身份/授权、一次unlock和最终proof/commit链。没有新增reader、Schema/证明版本、恢复额度、RPC或用户CLI；共同≤5秒、每RPC≤1秒、原T及state读取上限不变。
+
+**接口衔接与异常闭环：** 采用契约从7项扩至13项，两种替身拓扑核对省略/undefined/false/true和原截止，另核对旧策略省略/false及非法true。默认E1/E2集成不再用显式optIn包装，实际走省略参数路径；原native-startup身份证明加入协调标记检查。旧fd受控失链测试显式false，继续证明旧路径保守拒绝，未删原断言。丢ACK故障改用新默认后，原实例新建false工厂仍在preflight拒绝，原lease/失败结果保持；没有自动回退、重新提交或补成功证明。
+
+**统一结果：** 八文件**108/108、exit0、383.475秒**（adoption、release、release-integration、stability、native-startup、native-control、registration-policy、lifecycle-check），fail/cancelled/skipped均0；包括正常链、事件丢确认/冲突、READY拒绝、发布确认丢失、角色/owner退出、未知路径/撤权/root替换及原截止。静态**exit0、9.866秒**。后续启动周期内补实际CLI `node scripts/worker-lifecycle-check.cjs --path both --scenario normal`：**2/2、exit0、9.819秒**，登记2、清理2、预期拒绝0。没有本批失败需重新验证。
+
+继续时原PTY及/tmp指针已不存在，设备处于新启动周期；持久目录中统一日志与exit0已完整，全部src/test与受测摘要一致，故未重跑整批。不能仅凭启动周期变化推断断电原因，也不以该变化否定已完整记录的结果。证据路径及命令见PROJECT_PLAN同名节；未Git提交、真实服务/daemon启停、开放公网或改变业务/QA/账号/linger。
+
+**仍然只是本机原型：** manager/cgroup/READY是替身；现有实验CLI跟随组合工厂的默认选择不等于普通`lb start`启用worker。没有普通MCP重启保活、原生systemd停止/组空/通知或公网验收；原自然MISSING和短窗口限制不销案。下一完整M-P2-PRODUCT-01先闭合后端选择、归档、原jobId查询、维护交接与终止优先级的接入方案及兼容/拒绝契约，不删除原createApp后端混用保护。实际产品接线或原生操作须根据具体方案讨论，不能从本次默认选择授权推断已批准。
+
+#### M-P2-PRODUCT-01：产品后端接入方案与兼容契约（2026-11-08）
+
+**评审及可执行契约已完成，实际产品接线未实施。** 本批新增`test/worker-product-contract.test.cjs`，不修改src、默认运行入口或原门禁。四文件统一57/57、exit0、74.373秒；静态exit0、12.339秒，完整命令及私有证据位置见PROJECT_PLAN同名节。以下“目标接入”是后续设计，不是已实现API/CLI或部署授权。
+
+**已核实的数据与身份契约：**
+
+| 项目 | 普通服务 | 独立实验worker |
+|---|---|---|
+| 当前创建路径 | bridge→server.start→Jobs+JobArchive | 显式startWorkerMcp→attachPrototypeBackend→createApp；不由lb start选择 |
+| 正在执行的命令 | 服务进程持有，正常stop关闭后终止 | 原worker持有；仅显式维护交接可在控制器变化后继续，原截止/撤权仍终止 |
+| 归档所有者 | 原Jobs持有单写者锁，stop并确认无运行作业后关闭 | 原worker持有锁；交接时控制器不得再次initialize同一归档，不转移/删除锁 |
+| 身份含义 | runtimeInstanceId是MCP实例；sourceRuntimeInstanceId为产生该结果的原运行实例 | MCP runtime可以变化；commandBackend.workerRuntimeInstanceId独立标识worker，sourceRuntimeInstanceId指向worker |
+| 查询恢复 | 已确认结果historyRecovered=true，沿用原jobId；不恢复进程 | 同一个仍活着的worker完成原job时historyRecovered=false，即使MCP实例已变 |
+| 未确认结果 | incompleteArchivedJobIds及JOB_INTERRUPTED，可按页读已有日志 | 使用相同Jobs/归档契约，不能凭部分输出猜成功、重跑或接管原进程 |
+| 设备/worker重启 | 不保活 | 不保活；固定域名不改变这个事实 |
+
+新增真实loopback MCP验证普通服务已完成job和stop终止job在重启后的同ID恢复、UTF-8日志及一次性计数；不完整归档用明确的合成artifact经真实MCP验证，不能称作实际断电恢复。另一项维护交接验证新MCP/原worker、原job/锁/截止不变，第二归档初始化LOCKED且失败者close不释放原锁。最后一项使用真实品牌backend核对archive/publicGuard/codingGuard/其他config均拒绝，目录/锁不变、无新命令。读取返回的actionMayHaveCompleted=false只表示这次查询没有执行动作，不能推断旧命令从未运行。
+
+**生命周期优先级与失败处理：**
+
+| 情况 | 必须保持的规则 | 当前依据/限制 |
+|---|---|---|
+| 维护请求与在途工具 | 关闭新准入、排空已接受调用、原身份/授权仍有效才交接，不取消原截止 | 现有worker-MCP真实请求及drain回归通过；不能把普通SIGTERM当维护 |
+| stop/panic与维护并发 | 终止请求优先于维护，不能给出detached成功后绕过终止；失败交接不授权继续运行 | 原两个方向的并发与生命周期stop latch回归通过；不同终止原因之间仍沿用现有首次终止锁定，不新增panic升级协议 |
+| 到期/撤权而控制器不在 | worker原看门狗仍执行终止，不依赖新控制器连接 | 原无控制器expiry/revocation回归通过；原生系统守卫独立性另验 |
+| RPC确认丢失 | 停止以原receipt+实际原进程退出核验；run不重发，查询原job | 丢run确认、停止ACK-only、缺失worker等回归通过；ACK不等于已停止/组空 |
+| 未知PID/InvocationID/组或租约 | 不对替代目标stop，不清理未知锁，不补成功回执；报告未核实 | lifecycle中的manager/group为替身；真实systemd尚未验收 |
+| 交接或接入失败 | 不自动切回普通Jobs重跑，不创建新worker接管旧job，不延长原T | 只读查证并保留原状态；新启动必须是另一个明确选择的、独立核验的实例 |
+
+**目标接入方案与实施顺序：**
+
+1. **先统一只读恢复描述（下一M-P2-PRODUCT-02）。** 在现有connection_info及Schema/Agent指引中增量表达“谁执行、何种恢复、原jobId/来源、归档与禁止重放”；保留旧字段，不改变实际权限/动作。普通服务如实显示无跨重启保活，实验能力只在实验实例报告；描述不能作为准入、停止或维护许可。
+2. **再完成一个明确选择的本机后端组合闭环。** 普通Jobs继续默认；首个worker目标仅一个已授权sandbox工作区，shell/desktop关闭，不静默迁移正在执行的普通Jobs。原owner必须把同一registry/context、原三代/worker runtime、授权/root/最早截止和运行时许可关联起来；登记JSON或一个backend对象不能自行授权放行。createNativeStartup现在只到登记、不READY/admit，不能直接将其快照接在server.start后宣布可用。后续准入/维护/终止组合涉及生命周期，需先形成具体接口与失败矩阵评审。
+3. **归档与截止随同后端组合设计。** worker始终单写者；控制器只通过既有worker接口查询，不启第二JobArchive、复制工程或给普通Jobs导入运行中job。取worker授权、服务公开窗口、Coding窗口及清理预留的最早截止，在worker创建前固定；若现有worker截止超过外层允许预算，沿用attach的拒绝而不是只改显示期限。不能删除createApp当前混用保护；只有新增经过评审的组合验证和真实对应测试后，才考虑具体受限接入路径。
+4. **补齐原生动作闭环后才考虑正式入口。** E2实验driver拒绝真实systemd driver，模拟READY/组空不能顶替原生证据。先通过下方矩阵、受限本机试验，再分别讨论现有Cloudflare/Funnel入口的显式接入；同一后端权限/停止/截止规则不随域名改变，不新加远程授权工具，不默认开启自启或linger。真实unit/公网窗口仍须原有明确授权。
+
+**原生验收矩阵（当前均不得据本批替身测试标为通过）：**
+
+| 必须验收 | 所需独立证据 | 拒绝/回退条件 |
+|---|---|---|
+| 原三角色身份与归属 | 生成unit、PID/boot/start、InvocationID、所属cgroup及允许的属性确实匹配 | 同名换代、未知调用者、错误组或不确定状态不提交/不接管 |
+| READY与准入 | 原guard确实发送，manager独立观察原代接受及正确状态；命令/文件写入准入仍需对应原授权 | 登记成功或notify回调返回不等于READY已接受；失败不放行MCP |
+| 终止链 | 控制器入口/原进程关闭→原worker/jobs结束→组空→外部核验原guard退出 | 任一ACK、receipt或组观察缺失均未核实，不根据PID不存在单独宣布成功 |
+| 原owner失效与共同截止 | guard不依赖旧owner会话，原T不变；终止预算仍有上界 | owner死亡不重建原permit、不接管；测试中断须保留原证据 |
+| 真实维护交接 | 同worker/job/归档锁/授权及原T，新旧控制器身份可分辨；终止仍优先 | 交接前后权限/原代/截止变化拒绝，不回放命令 |
+| 两类公网入口 | 受控窗口中的真实SDK/网页调用、到期关闭和外网关闭核对 | 固定域名或healthz成功不能替代工具调用/撤销证据 |
+
+**回退与上线判断：** 目前仅能确认数据契约及独立原型的本机行为，尚不具备产品接入验收条件。未来失败实例保持未核实状态，由原许可处理；只有确认旧命令结束、归档释放及入口关闭后，才可另行手动选择普通后端新实例。换模式不重用旧运行中的job/lease，旧结果仅在原授权归档允许范围内查询。不能因本批没有测试失败就自动切后端、迁移业务或批准上线。
+
+#### M-P2-PRODUCT-02：统一后端恢复描述与Agent契约（2026-11-08）
+
+**已实现描述模块并完成统一回归，未接线产品后端。** 新`src/command-recovery.cjs`集中提供describeCommandRecovery及commandRecoverySchema；server在原connection_info调用完成活动工作区/审计/身份/归档准备检查后，按实际后端和当前命令权限生成commandRecovery。该模块不调用RPC、文件、manager或进程，不持有许可、不决定后端或改变生命周期。
+
+| 字段 | 当前语义 |
+|---|---|
+| version=1 | 可选描述对象的格式版本；不升级worker请求、登记或证明。原agentExperienceVersion及旧字段保持。 |
+| advisoryOnly=true / grantsPermissions=false / renewsAccess=false | 仅建议性事实描述，不能当执行、维护、停服、续期或准入许可。 |
+| commandsEnabled | 当前工作区的命令开关；与原commandPolicy同源，不由远程参数覆盖。即使runningJobs描述某能力，commandsEnabled=false仍不得执行。 |
+| executionOwner / executionRuntimeInstanceId | 普通后端为mcp-process及当前MCP ID，实验后端为worker-process及原worker ID；不替换历史job自己的来源ID。 |
+| sourceRuntimeComparison | 明确历史sourceRuntimeInstanceId应与runtimeInstanceId还是commandBackend.workerRuntimeInstanceId比较。历史已确认结果可以来自旧ID，这不意味着原进程仍活着。 |
+| runningJobs | 跨MCP会话为true；跨普通服务重启、执行方重启、设备重启均false。跨显式维护交接仅实验后端true，仍须本机合法交接、原worker/授权及截止有效，不证明当前job的存活。 |
+| results | 归档启用/当前可用分开；confirmedResultsRecoverable跟随当前可用性，仍受原授权/保留期限/容量和记录完整性限制。未确认最终结果的错误码为JOB_INTERRUPTED，查询动作的无副作用不代表原命令没执行。 |
+| automaticReplay=false | 不由描述推导自动重跑、进程重建或未知任务接管。 |
+
+**兼容与错误：** tool-schemas在原connection_info中将新对象设为optional，服务器当前总是返回；旧响应删除该对象后仍可由新Schema解析，旧字段/工具名/参数不改。新对象内部固定结构及安全常量由Schema约束；描述构造器拒绝非法布尔、无效runtime或“归档可用但未启用”的内部矛盾。Agent指引提供无新字段时的旧版读法，明确描述不授权、historyRecovered不是进程恢复，继续查询同一个jobId。accessWindow仍是独立的原实时提示，不持久化或被描述模块续期。入门指南只新增实际使用解释，没有加入开发过程编号。
+
+**验证：** 新14项模块/Agent检查（两种后端×三种归档状态×两种命令权限共12项，另无效参数和指引），增强原product-contract中真实MCP正常重启、原worker交接、tools/list和旧响应兼容；补2项真实MCP负例：归档被其他存活owner锁定时报告不可恢复、拒绝命令且保留原锁，commands撤销后描述更新且执行继续拒绝。七文件统一57/57、exit0、41.381秒，静态exit0、11.615秒；完整命令/私有证据见PROJECT_PLAN同名节。不是与上一批同为57项的结果相加；无本批失败、未运行全仓全量或公网/真实unit。
+
+**worker接入判断和下一批：** 现有原型具有独立执行、受限归档、job恢复、登记协调及实验收尾证据，仍缺普通服务的完整产品组合与真实原生验收。当前收益是让不同Agent正确理解已存在的恢复能力，不是新增保活。PROJECT_PLAN同名节将余下工作收敛为三个完整门槛：M-P2-PRODUCT-03本机产品组合闭环→M-P2-NATIVE-01真实受管进程闭环→M-P2-ROLLOUT-01日常入口及网页客户端验收。第三项通过才适合列为正常显式可选功能；改默认值需更充分稳定性证据。不能给出可靠日期，也不把每项等同一次对话。后续应集中接入和实机验证，不继续扩增reader/登记版本；改变准入/生命周期或操作真实unit/公网按具体方案评审授权。
+
+#### NATIVE-INTEGRATION-01：原生产品接线整批方案（2026-11-09 提出；本机整批接线于 2026-11-10 收尾）
+
+**实际阻塞与已完成组件：** systemd245本机help显示systemd-notify是独立命令；辅助命令退出成功不能代替原guard MainPID的通知接受。已实现`ready-transport`同进程N-API机制，独立接收端内核凭据验证原Node身份，不改NotifyAccess=main。原systemd driver.stop仅接受普通execution lease，E2写terminal-execution；E2停止后立即观察退出的合同也不适合systemd --no-block。原controller runtime/guard启动等待受T内预算约束，因此不能仅换driver就声称到期E2可用。
+
+**状态更新（2026-11-10）：** 下方八项合同已由 11-09 下午写入工作区的整批接线实现，并由 11-10 本轮批次补齐独立证据复核、manifest 清理策略驱动、角色 prepare 硬预算/取消、owner 产物预检与静态检查覆盖后完成统一回归；表格保留为当时的设计/拒绝边界历史，不再表示「未实现」。专项 22/22＋10/10＋56/56、`npm run check` exit0，全量 1529/1517/12 的失败归因见 PROJECT_PLAN 同名节。实机 unit 安装/启停、manager 实际通知接受、日常入口与公网接入仍分别需要完整维护授权；`deploymentReady` 始终 false。
+
+| 整批合同（设计/实施边界，保留历史） | 实施/拒绝边界 |
+|---|---|
+| 1. 显式原生产品模式 | 独立本机工厂及固定角色入口；普通createNativeStartup、实验E2、Jobs/lb及两类隧道默认保持。新私有native产品manifest绑定原owner/context/三代/launch及清理策略，哈希进入原生专用进程内许可和作用域；原v5字段/证明保持，manifest文件本身不是许可。未知旧状态不采用。 |
+| 2. 固定原角色接线 | 原owner使用一次性私有能力，通过原controller/guard各自600 Unix端点准备E2；仅固定prepare/status请求、≤4KiB、每RPC≤1秒、整个准备仍≤10秒且≤T。完整核对原登记/PID/boot/start/授权，原角色中创建真实terminal句柄并由controller管理MCP子进程，不把新PID冒充旧角色。重复只查同ID、不重发动作、失败关闭，旧模式不接此端点。 |
+| 3. 收尾存活与许可分离 | 仅新原生模式，controller可仅为收尾存活至≤T+60；guard启动等待≤T+5，通知后RuntimeMax≤60秒、停止≤5秒，外部观察始终≤T+70。MCP/文件/命令授权仍在原T截止，不延长项目许可。新模式需单独校验这些实际native属性，不能修改普通v5的期限谓词或按新时间重新锚定。 |
+| 4. 真正的原生E2权限 | 新专用driver绑定同registry的真实native观察器及原owner进程内E2许可；原terminal-execution lease、claim/ledger、执行ID/原三代及unit/InvocationID/PID/cgroup必须全部匹配才准发送一次stop。普通execution租约规则保持，不把原生driver包成lab driver、不以文件重建permit、不允许新owner接管。到期/撤权只能使用T前已armed的原收尾能力。 |
+| 5. 主进程通知及独立接受观察 | 显式新guard入口加载可信本机编译产物，捕获原NOTIFY_SOCKET，仅在原E2的notify阶段回调一次；由注册MainPID自身发送固定READY=1。仍须查验原unit/InvocationID/MainPID/NotifyAccess及实际active/running/时间戳，不把sent=true当readyAccepted。普通模块不自动读取环境、不自动发送。 |
+| 6. 异步停止与有界观察 | 每个controller/worker仅提交一次固定systemctl --user --no-block stop（≤1秒），随后仅只读观察退出/原控制组清空，每角色≤15秒并受原执行60秒及T+60共同限制。失败/丢ACK/未知替代/残留不再提交stop、不操作未知PID或释放lease；guard退出由外部核验≤T+70。旧实验E2的1500ms动作和原有判断保持不变。 |
+| 7. 产品闭环和异常 | 接回已完成的产品工厂，保持同worker/job/归档锁/端口及原T；维护只换MCP子进程，终止优先。覆盖通知未接受、异步退出/残留、丢确认、原身份/root/权限/截止变化及owner死亡；不改变原无owner接管的边界，不补成功证明。 |
+| 8. 仅本机完整实现与回归 | 用真实Node/Unix/loopback和自身测试通知socket、注入systemctl/proc/cgroup/manager完成整批。禁止操作真实unit/READY/socket、公网、业务/QA、账号/网络/linger/Git。实机unit安装/启停、真正manager接受和公网接入仍分别需维护授权；本批成功也不直接列为正常功能。 |
+
+**审批原因：** 用户此前明确要求重大架构/安全机制变更先讨论；此处新增专用原生终止许可、私有角色准备入口、异步退出观察，以及T之后只收尾的受管进程存活策略，超出上一批仅本机产品组合及本批独立传输组件。不能以“任务继续”推导可以把普通lease检查改宽。批准后以完整接线/资源管理/故障回归为一个批次，不再逐条请求确认；若无法在保留原许可边界下整合，则记录阻塞，不伪报实机通过。
+
+**当前传输组件交付：** `src/native/ready-transport.c`、`src/ready-transport.cjs`、显式build CLI及20个测试已完成。四文件相关65/65、静态通过；编译使用已有cc/Node头文件，不安装依赖。构建目标必须是当前用户700空目录，产物/receipt 600、单链接及摘要/架构/N-API一致；不覆盖已有输出。加载不发送、只接受显式socketPath，socket全为测试自建；每句柄一次有效尝试，无任意消息/环境发现/凭据冒充或自动重试。sent只代表内核接收了发送，不证明systemd接受；原生代码摘要校验不提供同UID恶意修改隔离。详细证据及限制见PROJECT_PLAN同名节。
+
+仅构建的可复制命令（不会发送通知或启停服务）：
+
+```bash
+cd /home/cat/mcp/LocalBridge-Linux-RK3588
+ready_build_dir=$(mktemp -d /tmp/localbridge-ready-build.XXXXXX)
+/home/cat/.local/opt/node-v24.21.0-linux-arm64/bin/node scripts/build-ready-transport.cjs "$ready_build_dir"
+```
+
+#### M-P2-PRODUCT-03：本机产品组合闭环（2026-11-09，已按授权完成本机组合）
+
+**状态：用户明确同意十项方案，核心组合及本机回归已完成。** 下表为已批准并实施的合同；接线前核查保留作设计依据。新增产品门禁、稳定原 controller/MCP 子进程组合、同 job 维护和原 E2 终止已经落地；普通 MCP/Jobs、真实受管进程及公网仍不接入。详细进度、命令和最终验证以 PROJECT_PLAN.md 的同名节为准。
+
+**确定性约束：** 新`test/worker-product-admission.test.cjs`4项验证原生v5角色在登记及readiness review成功后仍不准入，向原真实私有端点POST `/admit`返回404，原普通manager仍拒绝acquire；直接把launch-status.registering改为admitted使registered terminal scope拒绝，E2已武装后改phase也在notify/stop前返回not-started。另确认guard在activating/start待命状态即可完成E2双arm，未发送READY、未开MCP。旧worker-launch完整fixture已有另一套admitted状态机，其成功不能覆盖native-v5这些约束。
+
+已按授权采用**稳定的原controller监护进程＋可重建的受管MCP子进程**。维护时只替换MCP子进程，保持原三角色PID/boot/start/InvocationID/三代及登记证明，避免把一个新PID冒充原controller。保留launch-status和v5原gate不变，以独立、默认不存在的产品门禁约束新入口；不把注册快照直接改成准入证明。
+
+| 十项已批准合同（仅本机） | 本机实现/拒绝边界 |
+|---|---|
+| 1. 显式实验组合 | 新本机组合工厂只由原owner主动调用，单一原授权sandbox工作区；固定实验角色包装与受管子进程，不接普通Jobs/lb、环境变量或远程MCP授权工具。普通工厂/请求/证明/reader及默认行为保持。 |
+| 2. 原身份与分层状态 | 原controller变为稳定监护进程，原guard保持待命/终止职责；MCP子进程是受管子进程而非新登记角色。旧launch-status/registering和PINNED文件不改；独立product-state元数据只描述产品门禁，不对旧模块伪报admitted。 |
+| 3. 真正准入条件 | 原owner、registry/context、三代/原三角色身份、worker runtime、root、当前授权和原T完整复核；新增进程内真实E2会话绑定检查，确认原E2双arm，不以可伪造的offer JSON或任意adapter替代。原E2许可仍只在原owner内使用，不传给MCP子进程。guard standby是可服务前提，终止READY仅在原终止链中发送。 |
+| 4. 固定私有控制面 | 产品专用prepare/open/quiesce/replace/close/status请求仅在原私有600 Unix端点，固定Schema/原目标及一次性本机能力，绑定原owner和操作ID；能力不暴露给工作区token持有者，不输出URL/token/原能力。消息和产品元数据各≤4KiB，普通/未知动作拒绝。数据文件不是许可，同UID协作不声称强隔离。 |
+| 5. 预算及失败准入 | 原E2准备仍≤5秒，额外产品准入≤5秒，共≤10秒且≤原T；每产品私有RPC≤1秒，异步操作查询同ID，不重发动作。旧权限、reader恢复额度和E2执行/观察预算保持。部分准备/丢确认/身份变化进入未核实并保持关闭，不放宽读者、补成功记录或自动回退。 |
+| 6. loopback与归档 | 只创建监护进程自己的MCP子进程，127.0.0.1监听、原workspace/token/worker及截止；原worker单写归档，不开启第二writer。首次可用内核分配端口，替换复用该固定私有端口；旧子进程未核实退出或端口被未知进程占用就拒绝，不换端口、不结束未知持有者，不增加公网代理。独立MCP握手核对实际runtime/root/权限后才报告成功。 |
+| 7. 维护闭环 | 原owner明确发起，关闭新准入、按原≤5秒排空语义交接，核验旧MCP子进程退出后才能串行启动新子进程；总交接/替换≤10秒且≤原T。原controller/guard/worker、jobId、归档锁和原T保持，不重登记原角色；任意时刻最多一个受管MCP子进程。重复查询仅读原结果，未知/丢ACK不重试或创建替代进程，普通SIGTERM和意外退出不推断为维护。 |
+| 8. 终止优先和资源核验 | stop/panic/到期/撤权先封闭产品入口，使用原E2许可完成controller→worker→外部guard退出。原controller退出必须包括其受管MCP子进程退出/组空，替身也不能仅查监护PID就冒称组空。原worker独立授权/截止看门狗保留，关闭请求不变成保活许可。 |
+| 9. owner死亡/异常 | 不接管或重建原owner的E2许可；监护进程封闭自己的入口，结束自身持有的MCP子进程。该MCP实例只按既有backend.stop/原receipt机制尝试核实本来绑定的worker，不产生manager/E2新权限；不确定就保留未知及原证据，仍由原worker截止约束，不能承诺owner死亡已完整清理。未知/替代PID、socket、root或unit不操作。 |
+| 10. 完整验收与操作范围 | 本批一次交付登记→E2武装→产品准入→文件编辑/沙箱命令→受管MCP交接/原job恢复→终止/退出；负例覆盖原身份/权限/根目录/截止、冲突/重放/丢确认、owner/监护/MCP子进程死亡、子进程残留/端口占用和终止优先。仅本机Node/Unix/loopback、注入manager及模拟READY/组空；不发真实READY、不操作真实unit/公网、不改业务/QA/账号/linger或提交Git。始终experimental/deploymentReady=false。 |
+
+旧原型不新增产品路径，旧gate与registered scope不放松。产品门禁不能借普通lease绕过registering保护；新组合只持原专用E2动作能力，原manager普通acquire继续拒绝。实际原生dispatcher、系统级子进程组空与公网接入仍在后续既定Milestone，不能把本机受管MCP子进程替换称作整套操作系统服务任意重启保活。
+
+**本次前置回归：** 首轮三文件29/30、exit1、69.211秒：新测试将原模块动作前拒绝错误期望为unknown，实际为not-started；修正精确断言，未改生产逻辑。最终三文件30/30、exit0、82.793秒，静态exit0、11.728秒。命令和证据见PROJECT_PLAN同名节；未运行全仓全量/真实服务/公网。新测试不开放MCP、不发送通知或操作manager；旧launcher对照仅在自身合成环境中包含loopback与沙箱任务。
+
+**实际接口与权限边界：**
+
+| 接口/模块 | 当前组合合同 |
+|---|---|
+| `prepareLocalProductSession({registry,driver,prepareRoles,clock})` | 原 owner 显式准备真实 E2，并创建产品组合；返回本机 `status()/handoff()/stop(reason)`、port及实验身份字段。已有真实 execution/permit 可交给 `createLocalProductSession`，伪造或跨 registry 对象拒绝；未知结果不通过重建工厂重试。 |
+| `startLocalProductController({registry,terminal,onChild?})` | 仅在原 controller 中持有同 registry 的真实 terminal handle 才能安装私有端点；未双 arm、未收到原 owner 准备能力时不创建 MCP。当前真实角色接线由固定实验 wrapper 选择，不是原生 unit 启动入口。onChild只供本机观察，不授予权限。 |
+| 原 E2 绑定检查 | WeakMap关联原对象、permit与registry；查验未使用、未终止、原权限/截止及当前scope。保留v5原证明、三角色身份、原phase和reader规则，数据文件不能替代原permit。 |
+| 两类能力 | owner控制凭据只用于产品Unix请求；子进程只接收单独IPC能力并核对offer中的对应摘要。工作区token或子进程凭据调用owner端点均拒绝，新元数据不持久化两类原始能力。E2 permit仍只保存在原owner进程。 |
+| 身份/时间与状态 | 子进程必须属于原controller，独立MCP initialize/connection_info/workspace_info复核实际runtime/root/权限/截止。准备/维护都计入前置与末尾验证，原T不续；维护期间、操作ID变化或终止竞态时不返回旧缓存实例。私有RPC有总超时、连接上限和结束连接规则。 |
+| 一次执行与退出 | 每次操作ID只执行一次，重复可查原结果，冲突拒绝；丢ACK只读查回。终止先锁定，不允许再启动子进程；确认旧子进程退出后才创建下一个。原worker/归档锁/任务及截止不变。原角色、root或固定记录变化可能只能返回unverified，不能生成关闭成功证明。 |
+
+**实际验证：** 十四文件相关统一 **172/172，exit0，835.461秒**。统一后收紧能力分层、计时、连接回收和状态一致性，最后两文件专项 **18/18，exit0，145.490秒**；4个私有读/RPC/时限单测、14个真实本机进程/loopback组合测试；最终静态 **exit0，13.232秒**。覆盖实际文件写入、沙箱命令、同端口/同worker/同jobId及归档锁维护、错误凭据/重复/冲突/丢ACK、原角色与子进程/owner死亡、root与原记录变化、端口未知占用、到期和终止优先/残留组拒绝。不是全仓全量，不把重复回归相加。一次设备启动周期变化造成的无最终退出码专项按中断保留，摘要核对后重新验证；最终日志/源码摘要见PROJECT_PLAN证据目录。
+
+**保留限制与下一批：** 此处只有注入manager/通知/组空观察，不证明真实systemd或网页重连验收；同UID恶意绕过不在隔离承诺内。owner死亡不取得E2新权，未知/残留保留证据。下一完整M-P2-NATIVE-01须对接固定原生角色入口与受限真实driver，并经单独维护授权验证InvocationID/cgroup/通知、完整维护/终止和退出；通过后再开展日常lb/两类隧道及ChatGPT/Arena验收。本批未改账号/业务/QA/网络/linger、启停真实服务/公网、安装依赖或Git提交。
+
+#### M-P2-EXEC-02：终止结果只读诊断与隔离集成验收（2026-11-07）
+
+**已交付，未增加动作权限。** 新增`src/worker-terminal-review.cjs`；不调用RPC、notify、driver、manager动作或租约解锁，不修改原终止模块、MCP/Jobs及任何默认选择。独立观察进程只读固定元数据，输出是诊断，不能据此取得/恢复执行许可或宣称真实服务已验收。
+
+| API | 当前行为与使用顺序 |
+|---|---|
+| `captureTerminalReviewAnchor({registry})` | 原owner在未执行的本机E2实例中、原T前、完整v5 scope仍成立时捕获。要求真实registry；保存执行ID、原context/三代/固定记录摘要及私有目录dev/ino，验证无claim/result/lease。返回可通过本机IPC传给观察者的冻结摘要数据，不含URL token/offer能力值，不是permit；不写文件或修改armed状态。 |
+| `inspectTerminalExecution({directory,anchor,event?})` | 仅显式本机调用，不新增用户CLI、MCP工具或自动扫描目录。观察者不必是原owner；只打开白名单中的固定文件，关联调用者提供的原锚点。可选原event按既有事件Schema规范化后验证请求hash，未提供event时只报告记录间hash关联，不能还原未持久化的事件reason。 |
+| 返回分类 | prepared（只有未执行记录，不证明运行时已armed）、claimed-incomplete、not-started、action-unknown、stopped-awaiting-close、release-unverified、closed-recorded。无效证据统一unverified/unavailable并给固定stage/code；不把缺失、JSON null/false/0/数组等伪装成不存在。 |
+| 独立观察字段 | ownerState区分alive/exited/identity-changed/different-boot/unknown；rootState、leaseState与记录阶段分开。读取boot ID后再判断旧PID，避免设备重启且旧PID不存在时被误归为同周期退出。未知租约保持原样，只报告UNKNOWN_LEASE_PRESERVED。 |
+| 记录与权限事实 | `recordedFacts`及`recordedCompletion`只描述一致记录；failureStage为已验证白名单字段。executionVerified、nativeEvidence、actionsAllowed、permitReconstructed、deploymentReady始终false，readOnly始终true。即使closed记录/ledger/无lease关联完整，也不单靠JSON证明操作系统控制组已空。 |
+
+**读安全与一致性：** 目录须当前UID/700、真实目录且与原锚点dev/ino一致。原固定记录≤64KiB，新增terminal元数据≤4KiB；文件须当前UID/600/普通文件/单链接。使用只读NOFOLLOW/NONBLOCK，读到有限EOF，比较前后fd/path身份、大小、mtime/ctime；符号链接、硬链接、FIFO和超限拒绝。初始两次快照及owner/root观察后的最终快照不一致即返回SNAPSHOT_CHANGED，无自动重读、预算扩展或动作恢复。测试证明open无写标志，目录成员/文件内容/inode/mode/mtime/ctime保持；内核可能更新atime，不把它算作应用写操作。
+
+**摘要与字段规范：** 原协议以既有序列化内容计算SHA-256，诊断时先严格校验但保留原context对象用于已有摘要比较，不用Zod重排后的对象重新推断原hash。事件输入则按原事件Schema规范化，故调用者的属性排列不影响匹配原运行中的规范化事件。所有错误只返回固定code/stage；不输出路径、token、能力值、原异常或原记录。捕获不可信错误的reviewCode只读取一次，避免getter通过“检查后换值”泄漏内容；缺失或throw null也使用固定回退。
+
+**关系校验：** 校验固定记录与原锚点、三代不变、ledger/context、eventId/executionId/requestHash、claim原截止、READY/各角色退出顺序、result→finish→closed事实一致及退休/租约状态。释放前的finish不能被当成closed，closed缺finish、仍持lease或仍有bound角色均拒绝。没有自动清理未知lease、接管已退出owner、重建原permit、补发通知/停止或重跑任务。
+
+**证据与局限：** 合成记录用于Schema/读器负例，并不证明真实v5登记；真实集成另用原Node角色与私有RPC的E2 fixture，让独立观察进程比较正常停止/关闭、丢确认、释放不确定与原owner实际SIGKILL后的记录。READY/cgroup仍为替身，没有真实systemd、原生通知、服务或公网验收。摘要锚点来自调用者选择的原owner，不是数字签名；同UID恶意篡改者可构造自洽的整套动态记录，诊断无法据此认证历史执行事实，故始终不返回executionVerified=true。观察只说明读取时的状态，不锁定进程未来存活。读取旧记录不延长原T或任何动作窗口。
+
+**实际回归：** 首批三文件58/70，11项新诊断/夹具摘要顺序问题和1项原READY负例失败；修复后42/42，补错误字段快照后最终43/43；原READY负例仅做一次定向复核1/1，不能据此销案或拼成全仓全绿。原失败只保存到not-started和空动作计数，具体内层原因不足，未擅自归因负载/网络/诊断器；只增强原断言失败时的安全结果摘要。静态及收尾见PROJECT_PLAN的M-P2-EXEC-02，未改变原终止门禁。
+
+**下一完整批次 M-P2-EXEC-03：终止发布一致性与失败证据闭环。** 集中复现READY前异常拒绝，串联原角色退出/固定失败原因、私有文件发布与lease状态、原owner及独立观察者的诊断和集成回归；先固定证据，不靠自动重试、放宽未知状态或继续添加登记reader版本。若修复需要改变发布/协调协议或恢复权限，再形成具体方案评审。生产接线、真实服务和正式跨重启保活仍后置。
+
+#### M-P2-EXEC-01：本机专用终止执行与退出闭环（2026-11-06）
+
+**授权与交付：** owner明确答复“同意，仅本机开发与统一回归”，批准下节八项方案。已实现默认关闭的本机E2组合，完整正常链路与故障回归见PROJECT_PLAN对应条目；下节“待批准/拟议”保留为设计历史，由本节授权和实际边界取代。E2仍非普通MCP/Jobs后端，不能据此宣称正式跨MCP重启保活可用。
+
+**新增`src/worker-terminal.cjs`：**
+
+| 接口 | 实际行为/边界 |
+|---|---|
+| `createTerminalLabDriver` | 显式包装inspect/stop/observeReady的本机注入实现并加进程内品牌，拒绝现有原生systemd driver。没有默认执行器、命令、unit选择参数、CLI/环境开关或远程工具。品牌不是同UID恶意调用者的安全隔离。 |
+| `prepareTerminalExecution` | 仅原owner、真实已登记v5、原root/身份/时钟和空闲ledger/租约；独占offer并在共同≤5秒且≤T的准备预算内完成两角色接入，返回只在原进程内有效的一次性permit及闭环对象。记录不能重建permit；部分准备失败不回退/接管/重试，原记录保留，角色仍受自身固定截止约束。 |
+| `startTerminalRole` | 显式在原controller/guard测试包装进程调用；核对原PID/boot/start、UID、原登记快照和offer后建立600私有Unix端点。arm时关闭旧只读控制端点，继续受E2的身份、记录和双时钟监控；不是修改真实unit。notify只由原guard调用注入回调，不能据其resolve宣称READY接受。 |
+| `run(permit,event)` | 严格限定executionId/eventId及stop/panic/expired/revoked；拒绝controller-exit、额外字段和伪造permit。独占claim与执行关联租约后，guard模拟通知→owner独立observeReady→controller停止/原代退出及组空→worker同样核验。已按自身规则退出的角色只在原InvocationID、进程不存在且组空均确认后跳过无必要stop；不按同名新代操作。 |
+| `expire(permit)` | 只使用armed时固定的本地expired模板，达到原墙钟或单调截止后才可触发；`run`在T后不能接新事件。执行分别取min(start+60秒,T+60秒)，读观察最多T+70秒。角色自身收到notify时也固定不超过60秒的本地执行边界；没有窗口续期或重新生成锚点。 |
+| `query(permit,event)` | 仅读回原事件及精确持久结果；精确重复run也走此路径，不重通知/重stop。真实私有RPC丢确认后，notifyAttempted与readyObserved分开，停止链不继续。身份/原截止/未知lease或记录不可信时仍拒绝查询，不能为恢复而放宽作用域。 |
+| `observeClosed(permit)` | 停止结果尚不等于完整完成。仅原owner独立观察原guard代退出与组空，重新核对claim/result后，将三代退休、持久化finish准备、完成ledger并释放确切本次lease，最后发布closed记录才返回verified/released。观察或释放不确定即unknown，不用普通manager重新acquire，也不由guard自stop。 |
+
+**持久记录及失败语义：** 私有700目录，新增offer/claim/result/finish/closed固定600记录，各≤4KiB。offer中的私有能力值不进输出/URL；`terminal-execution`租约额外绑定executionId及原owner，用独占发布与原registry解锁核对，不碰旧未知租约。claim、result与请求hash绑定；finish先记released=false，实际释放后才发布closed的released=true。owner存活期间仍用内存原件复核磁盘记录，不能替换文件就把unknown改成成功。结果区分not-started/unknown/stopped，并提供固定failureStage、notifyAttempted、readyObserved、各角色退出事实和actionMayHaveCompleted；只有外部核验完成才verified。失败可能保留租约/证据，不能自动清理未知状态。
+
+**撤权例外的精确范围：** armed之前要求原权限完全一致；之后只容许enabled/write/commands撤销及其派生commandMode变化，固定project/token/deadline/root/身份/其他配置仍核对。loadPrototype原规则继续禁止host shell/desktop。例外仅供T前原owner已准备的一次终止；没有新开发命令或新的普通manager许可。worker自身因撤权/到期退出时照常核验原代组空，不强求仍在运行再stop。普通项目工具、原授权逻辑和v5登记预算不变。
+
+**与E1兼容：** `worker-event-scope.cjs`抽取同一只读核验，E1保留只允许owner/guard；单独导出仅准备阶段用的terminal scope，限定v5并允许原controller核验自身。存在本次terminal offer时E1拒绝接入，不能让E1回执升级执行权；无E2 offer的旧实例不受影响。普通manager的registering门禁完全保持，未加入通用布尔例外。
+
+**真实与替身证据：** 新fixture用原固定Node角色完成v5登记后显式交接到E2，在真正原controller/guard PID内运行私有RPC；driver仅终止本次拥有的测试子进程，cgroup及READY状态为替身。覆盖原owner真实SIGKILL后的角色关闭/活跃租约保留；没有新owner接管、终止补发或自报完整完成。所有能力仍明确标记`evidence=local-injected-only`、admitted/deploymentReady=false。没有真实sd_notify、真实systemd服务/控制组或公网验收。
+
+**本批发现并修复：** 首批138/140中，撤权后的commandMode由sandbox派生成disabled，原固定字段比较过严；将此派生值与commands一致性核对，保留固定身份及禁止host shell。另有测试fixture用替身覆盖原生driver引用，现分别保存并核验原生driver确实拒绝。补充已退出角色收尾、claim/result再次复核、guard外部退休与释放后完成记录，防误报成功。实际测试命令、分次计数和证据在PROJECT_PLAN统一记录，未把分次拼成全量全绿。
+
+**仍未实现：** controller-exit保留/控制器重接、原owner死亡后自主终止、设备或MCP重启后重建许可、真实READY/硬期限/控制组竞态及普通MCP/Jobs接线。跨进程IPC断开只能算不确定；在途注入动作可能晚完成，因此超时后不继续下一动作、保留actionMayHaveCompleted，不宣称取消已撤回外部动作。失败记录和租约没有自动重跑/重置/清理。
+
+**下一完整Milestone建议 M-P2-EXEC-02：终止结果只读诊断与隔离集成验收。** 复用本批固定记录，设计/实现只读状态审计，区分未开始、停止已验证、关闭未知、租约释放不确定、原owner退出和记录缺失/篡改；诊断不重建permit、不触发notify/stop/解锁、不启用普通后端。把独立观察者与部分完成/丢确认场景集中成一批；若需改变未知状态恢复或新增动作权限，仍先单独评审，不直接跳到生产部署。
+
+#### M-P2-EVENT-02：E2执行许可与关闭闭环设计审查（2026-11-06）
+
+**本节是设计交付，尚未实施E2。** 依照REG-02后继规划，审查现有源码、扩展已有A8离线模型核查，并给出下一完整实施批次；没有修改运行时门禁、READY行为、期限或租约。以下“拟”接口/记录不是可用命令，不能据此部署或调用。
+
+初学者说明：E1像“签收通知”，E2才是“凭特定许可执行并核对现场”。签收、动作已发出、进程已退出、整个控制组已清空是四种不同证据，不能互相替代。固定入口、现有作业归档也不会补齐这些证据。
+
+##### 1. 源码约束与已确认缺口
+
+| 现有模块 | 实际约束/缺口 | 设计结论 |
+|---|---|---|
+| `worker-event-channel.cjs` / `worker-event-scope.cjs` | E1只收件；scope要求三角色bound、无租约、无终止记录、原owner活着、T之前，且绑定完整旧快照。 | E1保持不变。不能将其回执作为执行令牌，也不能让它在ledger变化、角色退出或T后继续宣称同一live scope。 |
+| `worker-instances.cjs` startupGate/acquire/stop | 普通租约要求admitted；bootstrap许可只读，不能stop；未知lease保留。 | 不把registering提前改成admitted，不让bootstrap许可升级。E2须独立、一次性、限定本代的终止许可，普通acquire规则不变。 |
+| `worker-native-control.cjs` / `worker-submission.cjs` | 入口持续核验原owner/状态/双时钟，T到期拒绝；guard为Type=notify，待命尚未发READY。 | 直接调用A8 trigger会与原入口关闭规则冲突；必须单独评审显式E2执行模式，并禁止默认登记v5因此自动获得执行能力。 |
+| `worker-staged.cjs` createStagedGuard | A8只是注入回调模型，notify resolve后调用execute；接受回调的kept/stopped，不验证真正sd_notify/原生服务状态。 | 可复用预算、重复事件和abort行为的测试，不能直接充当原生执行器。新增反例证明：notify回调给出否定值仍可进入execute，panic的execute回调给kept也可在模型中verified；这是模型证据缺口，不代表现有MCP执行漏洞。 |
+| `worker-guard.cjs` / `worker-instance-events.cjs` | 旧事件管线能区分controller-exit与终止原因，依赖已授权manager，记录claim/result/finish；不能绕过其租约前置。 | 保留原动作及持久记录语义；未来只通过严格适配接入，不能把E1 receipt改写成旧guard-event，或绕过manager直接按unit名stop。 |
+| `worker-systemd-policy.cjs` / `worker-systemd.cjs` | 已有guard待命/执行时限模板、完整代身份观察；未完成真实通知、队列延迟、同名替换与外部控制组排空验收。 | 原生READY和stop仍独立验收，ACK不是退出证明；本机替身通过不能作为真实systemd保证。 |
+
+##### 2. M-P2-EXEC-01原设计提案（已获授权，实际实现见上节）
+
+**建议边界：默认关闭的本机终止执行闭环。** 不一次性纳入worker保留/控制器重接、生产后端或真实systemd。一个批次完成许可、角色协作、固定顺序、结果持久化、丢确认恢复、关闭观察和统一故障矩阵，不再逐个reader协议迭代。
+
+1. **权限与调用者：** 仅原owner、已登记v5的原guard，显式注入本机替身driver/notify；不新增登记协议版本，不提供CLI参数、环境变量、普通MCP/Jobs或远程授权入口。E2是单独执行契约，不复用E1能力值、URL token或bootstrap许可；不自动把旧E1实例转成执行实例。默认登记仍只读。
+2. **终止许可：** 原owner在T之前完成完整scope核验后，持有不可由JSON伪造的进程内一次性许可；关联固定executionId、launchId、runtime、三代、原owner/guard PID+boot+start、UID、root dev/ino、原授权hash及双时钟锚点。私有600持久记录仅证明状态，不作为可重建许可。只允许snapshot、先controller后worker的stop和finish；拒绝命令、重新启动、任意unit、guard自stop、换owner或新租约接管。普通manager的registering门禁不改变；增加的专用入口必须验证许可品牌与精确执行关联，不能只接收布尔标志。
+3. **生命周期：** 登记/待命阶段不消耗60秒。显式E2准备须先核验无未知lease/事件/动作记录，独占固定执行offer并与两角色确认后方可armed；此后E1交付路径关闭而非放宽其reader。专用E2 reader按精确阶段和本次许可关联校验；只接受本次执行的ledger/lease及结果变化，其他状态漂移仍拒绝。执行模式不能静默插入当前E1/native入口。两角色确认丢失为unverified，不自动恢复旧模式或重新准备。
+4. **事件与预算：** 首期只执行stop/panic/expired/revoked；controller-exit明确返回不支持，不能默认保留worker。事件只绑定本次执行；精确重复读同一结果，不重发动作/READY、重置预算或建立第二次执行。T之后不接受公网/owner新投递；若需要到期清理，仅由T前armed的固定本地expired模板触发，原owner必须仍可证明存活且所有专用条件成立，不能把E1延长到T之后。start=原墙钟/单调时钟同时取样；执行截止分别min(start+60秒,T+60秒)，任一到达即abort；外部观察最多T+70秒，不是新动作宽限。绝不由Date.now重新推导单调锚点。原资源限制与终止标记保持。
+5. **READY与动作顺序：** 先持久claim并取得专用许可、核验原guard当前身份和待命属性，再由原guard主进程调用固定notify接口。notify返回/发送成功只记attempted，不当作READY已接受；原owner必须通过替身/未来native观察核对原InvocationID、MainPID、ActiveState/SubState及notify激活状态，核验截止后才能要求原owner manager执行controller stop→观察原代退出/控制组空→worker stop→同样核验。首期只允许verified stopped；kept一律unverified。普通admission始终false。真实sd_notify/systemd写入不属于首次本机授权。
+6. **持久状态与异常：** 固定私有目录700、元数据600，单记录≤4KiB，单次通信≤1秒、操作≤5秒且受上述总截止；已有终止动作可以使用现有manager更短的1.5秒边界，不放大。一次执行保存claim/result/finish，原eventId+请求hash绑定，结果区分not-started/unknown/stopped。动作发出后超时/ACK丢失标记actionMayHaveCompleted，不因未收到响应而重试stop；只读查询同一结果。未知记录、失败发布、错代、错误权限、时钟回退或不确定lease均保留证据、关闭新请求且不能release为成功。撤销项目读写权限不授予新任务；T前明确授权的终止许可可仅核对冻结原身份和终止范围继续收尾，不能沿用会因撤权而拒绝的普通项目执行scope，更不能忽略变化继续开发。这一窄化终止例外须明确批准后才实现。
+7. **关闭与owner死亡：** worker/controller退出结果不等于guard退出。guard完成结果落盘后关闭通道并结束自身；仅原owner在执行动作结束后，以独立只读观察核验原guard PID代退出、LastInvocationID及控制组空，才报告guardExitVerified。查不到服务、RPC断开、ACK或guard自报均不够。owner死亡/不可证明存活时拒绝后续动作，保留unknown和租约，不让新owner接管；不在此批授予无owner兜底执行。既有worker自身撤权/到期规则和原生硬期限仍生效，但本机测试不得宣称它们已在真实systemd验收。外部观察不能为自stop取得新普通租约，也不能像现有verifyGuardExit那样在registering阶段重新acquire后假设可行。
+8. **范围与验收：** 只用本机Node/私有Unix通信/虚拟时钟/替身manager；不触碰真实unit/daemon、NOTIFY_SOCKET、生产MCP、业务/QA、账号/linger/公网。完成下表统一回归及本机完整终止链路后再更文档。真实控制组排空、同名服务替换竞态、controller-exit保留与MCP重启后接续作为后续独立完整里程碑；此批完成仍不宣称正式跨重启保活。
+
+##### 3. 状态与证据契约（拟议，不是现成API）
+
+| 状态 | 必须具备的证据 | 允许的下一步 |
+|---|---|---|
+| registered（现有） | 原登记/证明和live快照 | E1签收；没有执行权 |
+| armed（拟新增独立E2状态） | 原owner进程内许可、两角色确认、独占offer、无未知lease | 原T前固定终止事件；原T时本地模板，不自动READY |
+| claimed | 同一event/executionId独占claim，专用lease关联 | 一次notify尝试；并发或冲突拒绝 |
+| notifying → executing | owner独立确认原guard激活，双时钟未超限 | 一次controller stop/观察，再worker stop/观察 |
+| terminal-result | 结果与原request/三代一致；两控制组确证空 | 只读finish/通道关闭/guard退出；不接新任务 |
+| externally-closed | 原owner独立确认guard原代退出与组空、成功finish | 本机闭环verified；deploymentReady仍false |
+| unknown/unverified | ACK/结果/身份/时钟/lease任一不确定 | 保留证据、停止新动作；不补发、不换owner、不续期 |
+
+拟输出始终区分received、notifyAttempted、readyObserved、controllerExitVerified、workerExitVerified、guardExitVerified、actionMayHaveCompleted；未提供证据写false或unknown，不能由单个verified字段推导。E1旧返回结构保持原样；E2自己的版本/严格字段在具体实现评审中固定，不靠修改登记v5表达执行权。
+
+##### 4. 一次批次验收矩阵
+
+| 场景 | 预期结果 |
+|---|---|
+| 正常四种终止原因 | 原身份、固定动作顺序、动作各最多一次、结果/finish持久化、外部guard退出观察；不admit |
+| 重复/冲突/并发/超大/错能力 | 精确重复不更新inode/预算/次数；其他拒绝，原事件保留 |
+| 错owner/UID/root/三代/证明；混用E1/旧登记 | 不取得许可、不notify、不动作；不能借旧文件重建品牌许可 |
+| READY发送失败/ACK未知/激活未证实/激活晚到 | 不执行controller/worker动作；重复查询不重新notify |
+| controller stop ACK丢失、进程仍活、组未空、错InvocationID | unknown或unverified，不触发下一worker动作、不按同名新服务重试 |
+| worker stop后结果写入失败/finish失败 | actionMayHaveCompleted，不宣称完整成功或release未知租约 |
+| guard自报退出/仅进程退出/残留控制组/LastInvocationID不明 | guardExitVerified=false；只读观察，不stop自己或替代实例 |
+| 原T、T+60、T+70及wall/monotonic单独超限 | 分别停止新任务、执行、观察；不允许切换锚点或用重连续期 |
+| 撤权/stop/panic/到期本地触发 | 仅原预授权终止范围；项目新任务关闭，不把终止例外泛化 |
+| 原owner死亡/仅IPC断开/guard死亡/旧lease | 不推定接管或完整关闭；保留unknown和证据，不伪造原生兜底 |
+| 未显式选择E2、普通manager/MCP/Jobs | 与当前版本相同，E1回执仍executed/ready/admitted=false |
+
+##### 5. 本批离线核查交付
+
+`test/fixtures/worker-owner-review.cjs`沿用已有A8注入模型，增加notify失败、execute失败、执行超时后晚到、dispose后晚到、T前controller-exit保留，以及两项上述证据反例；没有修改`src/`。反例通过表示准确观察模型边界，绝不表示原生READY或panic停止已通过。修正报告中陈旧的“原生事件投递未授权”措辞为“此模型没有验证原生事件传输”：E1已经单独授权并实现，模型CLI本身仍不使用它。实际验证与证据集中记录于`PROJECT_PLAN.md`的M-P2-EVENT-02条目。
+
+#### M-P2-REG-02：本机启动默认v5与兼容交付（2026-11-06）
+
+用户已明确批准原六项方案。`createNativeStartup`省略/undefined策略时现选择已有v5/LIR1；显式v3/v4仍可选择，`REGISTRATION_POLICY`常量、独立submitter/coordinator与普通MCP/Jobs默认不变。既有传参确保双角色request v5、record/commit v3及完整原owner/context/时钟身份一致；没有新增证明/reader版本、扩大state/ledger各一次恢复或16次state读取，不改变原T/15秒登记窗口。
+
+原v3正常启动、E1与只读review测试保留为显式旧策略；新增默认链路和省略/undefined两层级证明核验。统一八文件337/341（362.026秒）：两项显式v3 ledger CURRENT身份竞争，另两项为新增测试误比较完整owner与嵌套PID记录；修正测试后启动整文件18/18（46.592秒）。保留旧失败断言和原始证据，不拼成341/341。实际CLI三策略各2次完整链路6/6（39.778秒），60项矩阵符合既有策略；静态通过。默认E1故障矩阵与原owner死亡验证通过，但不是长期可靠性估计或真实systemd/公网验收。
+
+详细命令、文件、证据与限制集中于`PROJECT_PLAN.md`的M-P2-REG-02。没有启停真实服务、开放公网、改业务/QA/账号/linger或Git提交。以下REG-01“默认待评审”叙述为历史记录，已由本次明确授权及交付取代。下一完整阶段先设计评审E2执行许可、READY/关闭顺序及外部退出证明；E1仍仅确认收到，正式跨重启保活未实现。
+
+#### M-P2-REG-01：正常登记竞争、诊断修复与完整链路核查（2026-11-05）
+
+**状态：确定性复现、诊断和本机检查工具已交付；原默认v3的正常登记稳定性仍未解决。** 没有实施默认策略切换或新恢复例外。当前生产代码增量仅为登记失败摘要的白名单过滤及native启动传播；reader/gate/coordinator、普通MCP/Jobs和既有v3/v4/v5策略均保持。
+
+根因用初学者的话说：读取者刚取得“旧文件编号和链接状态”的快照，另一进程用新文件原子替换路径；读取者随后查路径看到新编号，按原安全规则拒绝。延长窗口不会消除两次观察之间的替换机会。可控测试用真实fstat/rename安排该交错，不伪造Stat，也不声称准确还原历史每次失败。
+
+| 策略 | 8项相同JSON/合法转换窗口 | 12项错误数据/撤权/权限负例 |
+|---|---|---|
+| v3 | 0接受、8拒绝 | 全拒绝 |
+| v4 | 4接受（state）、4拒绝（ledger） | 全拒绝 |
+| v5 | 8接受（现有有界复核） | 全拒绝 |
+
+60项“符合预期”包含旧策略的保守拒绝，不等于已修复旧策略。六个实际正常样本各观察到2次state发布、8次ledger写入（空ledger初始化之后），所有ledger内容均改变；最后两次为原占用/完成标记。没有发现可直接安全删除的重复发布。必要状态仍持久化，不原地覆盖、不删检查、不扩预算或靠自动重试刷绿。
+
+**实现：** 新增`registrationResultDiagnostic`，保留固定内层stage/step/cause、两角色准备/完成状态和有界耗时，供`worker-native-startup.cjs`在失败返回值及私有result中携带可选`registrationFailure`；不复制原异常/路径/token，摘要不构成许可。新增真实LEASE_HELD注入和getters负例；每字段读取一次后白名单过滤，防检查与输出之间变值。owner死亡fixture失败也会显示固定阶段和安全拒绝信息。
+
+**完整工具：** `scripts/registration-event-check.cjs`结合两个新fixture，串行执行60项交错及最多6次实际本机登记→E1投递/精确重复/只读查询→关闭/回执保留→回收。固定参数、固定临时合成目录，无任意工程/命令/unit，不自动重投/续期/回退。使用、字段和边界集中在`docs/REGISTRATION_PROFILING.md`第6节；新增`test/worker-registration-workflow.test.cjs`，package静态检查已纳入新运行文件。
+
+**实测：** 首批相关七文件320/323（335.474秒），保留三项失败：两项在登记前置捕获旧ledger身份观察拒绝，owner死亡fixture当时仅报REFUSED、根因仍未知。最终相关三文件44/44（72.107秒）；实际CLI `--samples 2` exit0、43.198秒，矩阵符合预期且三策略各2次完整链路、合计6/6；三项失败场景一次复核3/3（18.333秒）。`npm run check`通过（10.592秒）。没有把分次结果拼成一次323/323；正常小样本成功不能销掉确定性竞争，未运行全仓全量、真实systemd或公网验收。
+
+证据：`~/.local/state/localbridge-linux/development-checks/registration-event-milestone-c5a2cd10-3a48-4712-8dd9-7e4e0b4a5113/`，700/600，保留首批失败、字段快照修改前0/1与修复后日志、最终相关测试、CLI原始JSON、静态和收尾。未安装依赖、操作硬件、启停真实unit/daemon、开放公网、改业务/QA/账号/linger或Git提交；已有用户工作树修改保留。
+
+**下一方案已具体写入PROJECT_PLAN的M-P2-REG-02六项，尚未实施：** 只让本机`createNativeStartup`省略参数时使用现有v5，显式v3/v4保持，其他工厂/常量/普通后端默认值保持；同步审查默认与显式旧策略fixture，统一验证，不新增协议/证明版本、恢复额度或期限。当前计划明确默认策略变化须先评审，因此需要一次具体确认。v5不保证多次替换或超额恢复一定成功，原拒绝保持；若不批准该方案，再先评审发布/观察协调，而非擅自减少暂停期间检查。E2执行/READY/控制组退出及正式保活仍后置。
+
+#### M-P2-EVENT-01：E1本机投递与持久回执交付（2026-11-05）
+
+**授权：** owner已明确答复“同意，完成 E1 本机开发与统一回归（推荐）”。授权覆盖下方M-P2-OWNER-01六项E1边界；原E1“待批准”状态至此被本节取代。没有授权E2事件执行、实际READY、普通MCP/Jobs或真实unit/公网操作。
+
+**状态：本机E1功能及故障矩阵已交付；整链稳定性验收仍有旧v3登记前置失败，不将相关回归写成全绿。** 新模块只供本机代码显式组合，不改变原生默认入口的参数、登记v3/v4/v5、普通MCP工具或Jobs后端。
+
+| 闭环任务 | 实际实现及边界 |
+|---|---|
+| 共用登记核验 | `src/worker-event-scope.cjs`从既有只读review抽出原scope核验；默认仍要求原owner为当前进程。E1 guard侧额外要求当前进程就是原绑定guard，不能由其他进程冒充。`worker-event-readiness.cjs`保留原driver/激活/RPC及前后核验，报告仍是只读快照，不成为可序列化的事件许可。 |
+| 原owner准备 | `createOwnerEventChannel({registry,driver})`要求真实品牌registry/driver，实际执行只读review；随后用独立随机本机能力、channelId和完整scopeHash独占发布`event-channel-v1.json`。不接受客户端提交的“已验证”报告，也不复用工作区URL/token。 |
+| 原guard接入 | `startGuardEventReceiver({registry})`只能在原guard进程中显式调用；检查原owner及三角色PID/boot/start/UID、运行/launch/三代、绑定/登记证明、原root/授权、已有三个控制socket身份与原双时钟锚点。新增`owner-event-v1.sock`仅位于原700私有状态目录，最终模式600；没有网络端口或用户CLI开关。 |
+| 固定通信 | 独立协议version=1；只接受`POST /deliver`与`POST /receipt`、固定字段、原五种reason及独立Bearer能力。消息/回复和各新增JSON文件最大4096字节，一个活动请求、至多四个短连接。单连接/请求最多1秒，操作与初始化最多5秒且受原T约束；无自动连接重试或续期。能力比对采用固定长度和timingSafeEqual。 |
+| 一事件/持久回执 | 使用O_EXCL/NOFOLLOW独占写`event-received-v1.json`，文件及父目录fsync后复核，模式600。仅记录`received=true`；executed/ready/admitted/deploymentReady恒false。精确重复返回同一文件/回执，不重写、不扩大截止；冲突事件拒绝。中断/部分/未知记录保留并拒绝，不恢复写入或当成已消费动作。 |
+| 丢确认/显式恢复 | 投递后传输失败返回`status=unknown, received=false`，这里false表示未取得确认，不保证远端没有收到。原owner可显式查询同一事件；未查询确认前再次deliver返回QUERY_REQUIRED。查询只读、不重投。测试实际丢掉第一次HTTP响应，随后读回原持久回执并核对inode不变。 |
+| 期限和异常关闭 | 每次操作重新读取作用域；原锚点不重建，观测过的更短截止只会收紧。guard有250ms只读检查及原截止定时器，后台检查与前台发布协调；身份/root/授权/证明/租约/终止标记/文件变化或时钟回退则关闭。原owner真实退出只关闭通道，E1不执行已收到的stop事件，也不接管未知租约。 |
+| 安全收尾 | owner只撤销仍匹配原inode/值的本次offer，保留receipt；guard只删除仍匹配本次inode的socket。Node正常关闭Unix listener会自动unlink绑定路径，独立探针已确认会删替换文件；当前通过持有目录fd的`/proc/self/fd/...`路径绑定，排空本模块回调后撤销绑定fd再关闭listener，最后显式核实发布路径。替换文件保留，关闭结果记unverified。同UID合作边界保持，不声称隔离同账号绕过入口或root。 |
+
+**测试接线不冒充部署：** `test/fixtures/worker-native-startup-fixture.cjs`增加默认false的`eventGuard`选项，只有显式测试才改用`worker-event-entry.cjs`。该wrapper在同一个真实guard进程中调用既有native-control，再接E1；systemd/cgroup仍为替身。`worker-event-owner.cjs`用于真实原owner死亡场景。没有修改正式submitter默认命令或start/lb参数，也没有安装、启停真实unit。
+
+**35项E1固定回归：** `test/worker-event-channel.test.cjs`覆盖三种既有登记策略和两种注入cgroup视图、幂等/inode、丢ACK恢复、严格字段/错能力/超限/冲突、身份/授权/root/原证明/旧租约/终止标记变化、双时钟回退与到期、截止收紧、未知文件/权限/符号链接/硬链接/部分写、socket替换、原guard退出、并发与慢请求、调用方对象修改、原owner真实SIGKILL及退出后清理。执行标记始终false；原普通manager在registering仍拒绝获取动作租约。
+
+| 实际测试 | 结果，不混算 |
+|---|---|
+| 初始E1文件 | 22/31，191.382秒。9个失败均是断言把发送前拒绝错误地当成应返回unknown；已改断言要求拒绝，未放宽产品检查。 |
+| 第一批六文件统一回归 | 121/124，356.361秒。两项在E1接入前的正常登记失败；旧review明确捕获LEDGER_OBSERVATION/CURRENT/IDENTITY。另一个为owner死亡测试删除目录时子进程尚未完全退出，晚到日志导致ENOTEMPTY；清理已改为验证原PID/boot/start退出后再删除。 |
+| 最终源码六文件统一回归 | **124/125，exit1，415.789秒**；E1为34/35，其余90/90，cancelled/skipped均0。唯一失败是E1 mono-back用例尚未进入通道便被旧v3 guard登记门禁以STATE_FILE/NAMED/IDENTITY拒绝，failureStage=registration、两角色均已bound。保留原断言/15秒机制与拒绝日志，不能称整体全绿。 |
+| 最终源码一次定向验证 | 被挡住的mono-back场景 **1/1，exit0，4.382秒**；没有重跑整批或自动重试启动。证明该场景可通过，不能据此宣布旧登记竞争已解决或合并成一次125/125。 |
+| 静态与资源 | `npm run check` exit0，7.941秒；新增模块/两fixture已纳入，另核对新测试语法、diff、源码前后摘要和新文件644。私有证据700/600；最终只读服务/监听/linger及用户文件保护核验另存。 |
+
+复现命令（仅本机临时进程/Unix通信，串行、nice10）：
+
+```bash
+cd /home/cat/mcp/LocalBridge-Linux-RK3588
+PATH=/home/cat/.local/opt/node-v24.21.0-linux-arm64/bin:$PATH nice -n 10 node --test --test-concurrency=1 --test-reporter=tap test/worker-event-channel.test.cjs test/worker-event-readiness.test.cjs test/worker-native-startup.test.cjs test/worker-staged.test.cjs test/worker-launch.test.cjs test/worker-deployment.test.cjs
+```
+
+**遗留与下一完整批次 M-P2-REG-01：正常登记发布与E1组合稳定性。** 当前证据已超出“只有500ms余量不足”：正常窗口的旧v3也会在登记过程中出现STATE_FILE/NAMED/IDENTITY或LEDGER_OBSERVATION/CURRENT/IDENTITY拒绝。失败发生在E1创建前，不能归因公网，也没有证据证明是scope提取造成；不能因单项随后通过就销案。下一批次把发布/观察时序的确定性复现、正常窗口三策略对照、可安全消除的冗余发布/顺序问题、完整登记→E1接入→关闭集成及一次统一回归合并处理。保持原身份/权限/期限和拒绝断言，不缓存授权、不加reader/证明版本或自动重试。若必须改默认策略、恢复额度或跨进程协调门禁，先提出具体方案评审，不静默换成v5。E2执行许可/READY/外部控制组退出、真实服务及普通后端仍后置，正式命令跨MCP重启保活未实现。
+
+证据目录：`~/.local/state/localbridge-linux/development-checks/event-milestone-ff13ea3d-dd66-4f55-80b2-5fd64e72542a/`，包含三次批次日志、最终定向日志、命令/退出码/耗时、源码/测试前后SHA和权限、静态及收尾。开始load约0.33、MemAvailable约6.65GiB；未安装依赖、复制业务工程或操作硬件，未改账号/业务/QA/linger、启停真实服务、开放公网或Git提交。保留用户原有移动/删除及未提交修改。
+
+#### M-P2-OWNER-01：owner/guard 状态机、离线验收与下一批次边界（2026-11-05）
+
+**交付范围：已完成现有模型审计、确定性缺陷修复、可运行的离线矩阵与具体设计；没有交付原生事件传输或正式命令保活。** A8 方案S已在下方A9记录获得本机原型授权；E1仍受原约束“未批准前不实现”。二者不能混为一个已授权的生产运行通道。这里更新E1的具体设计，后文原提案保留为历史依据，冲突处以本节为准。
+
+**实际代码核查：**
+
+| 模块 | 当前已实现 | 尚缺的连接 |
+|---|---|---|
+| `worker-staged.cjs` | 注入式guard待命/事件预算；owner bridge四个固定操作、固定代身份、请求去重和外部guard退出核验 | notify/execute是注入回调，不能证明systemd收到READY或真实控制组已排空 |
+| `worker-event-readiness.cjs` | 真实登记/角色私有RPC与替身driver组合的只读快照核验 | 返回快照不是事件许可；event、READY、admission及deployment标记仍false |
+| `worker-native-control.cjs` | 固定controller/guard入口，身份/授权/原截止检查与只读绑定/登记请求 | 没有事件接收器；当前入口到原T或原owner退出时关闭，不能直接套用模型的T后清理窗口 |
+| `worker-instance-events.cjs` / manager | 已有独立原型的固定事件记录和受限执行；普通动作仍要求admitted | registering阶段不能直接获得普通动作租约；不得伪造admitted解决启动循环 |
+| fixture内owner死亡兜底 | 原owner真实退出后核验身份并清理自己的测试进程，未知租约保留 | 仅fixture使用原始PID信号；尚未证明真实受管unit、原生死亡兜底或guard外部退出验收 |
+
+**运行/停止状态机：** T始终指原授权的绝对截止，不随登记、重连或事件延长。
+
+| 层次/状态 | 可发生的转移 | 时限及拒绝规则 |
+|---|---|---|
+| 现有原生入口 starting → bound → registering/registered快照 | 仅固定只读核验；身份/root/授权/时钟变化或T到期则关闭 | 登记成功不等于可执行事件或可接MCP；普通manager门禁保持 |
+| 已授权注入模型 created → armed | 原guard/owner身份核验后待命 | 待命不消耗后续60秒执行预算；模型tick报告T到期，本身不代表原生入口能继续存活 |
+| 注入模型 armed → executing → complete/unverified | 首个固定事件触发notify和execute回调；精确重复共享原Promise/result，冲突拒绝 | 两回调共用最多60秒，且不超过T+60秒；任一时钟回退/超时不能晚到继续执行；T后不能报告worker被保留 |
+| 原owner外部观察/收尾 | 检查guard真实退出及控制组排空证据，不能信任guard自报 | owner bridge最多到T+70秒，双时钟约束；这是观察上限，不是新投递或新命令许可 |
+| 拟议E1 registered → receipt-only/unknown → closed | 只传固定事件并确认收到；尚未实现 | 只允许T之前；不启动60秒、不READY、不执行、不admit；丢ACK是unknown，不自动重投 |
+| 后续E2（另行评审） | registering下终止执行许可、READY顺序、原owner死亡处理及外部退出证明 | 必须形成单独完整闭环；不借E1提前放开门禁或重用未知租约 |
+
+原生记录的墙钟毫秒/单调时钟微秒与A8注入模型的wall/boot毫秒须显式转换并保持原锚点，不能因重启重新计算授权窗口。IPC断开不等于owner死亡；无法证明原代退出、旧租约归属或外部控制组为空时保留不确定性，不自动接管/抢锁/重跑命令。到期、撤权和stop/panic仍是终止约束，收到消息不代表这些动作已经完成。
+
+**本批次实际修复：** owner bridge原来持有调用方可变的generations对象；异步检查后才序列化请求，而嵌套lease也未独立保存。三个确定性回归在修改前均失败：改动调用方代号破坏原桥接作用域、检查期间改参数改变重复请求身份、改嵌套lease令已验证请求失效。现在构造时严格解析并冻结独立三代快照，请求在首次I/O前固定去重身份与动作数据；畸形/循环/超限请求统一拒绝，不能进入缓存或产生动作。新增四项回归。四个操作、原manager品牌、原租约、64项mutation缓存、16KiB请求上限、只读缓存回收及双时钟边界均保留，不新增权限或生命周期例外。
+
+**可重复离线验收：** 新增`scripts/worker-owner-review.cjs`、`test/fixtures/worker-owner-review.cjs`和对应测试。仅导入已授权模型、读取自己/父进程身份和仓库目录属性，使用虚拟时钟、合成角色及注入回调，不创建socket/服务/事件记录或发送真实READY。默认运行或help；其他参数拒绝且不回显输入。输出`evidence=existing-A8-injected-model`，以下原生能力标记恒false，不将模型`passed`当作部署证明。
+
+```bash
+cd /home/cat/mcp/LocalBridge-Linux-RK3588
+PATH=/home/cat/.local/opt/node-v24.21.0-linux-arm64/bin:$PATH nice -n 10 node scripts/worker-owner-review.cjs
+```
+
+| 离线场景 | 验收结果必须满足 |
+|---|---|
+| 待命10分钟后触发 | 仍有完整后续60秒；此前无notify/execute |
+| 同事件重复、冲突事件 | 共享同一结果和截止；各回调最多一次；冲突拒绝 |
+| notify延迟（wall/boot分别越界） | 未核实结果；延迟恢复后execute仍为0 |
+| T+59秒收到终止事件 / T+60秒收到 | 模型分别受T+60封顶 / 不通知不执行；不意味着E1可在T后收件 |
+| T后返回kept | 不得报告已核实保留 |
+| 时钟回退、错误binding | 拒绝后续执行 |
+| IPC断开而原owner仍活着 | 不得冒充owner死亡或触发动作 |
+
+**下一完整批次 M-P2-EVENT-01（E1，待明确批准，不是已实现接口）：**
+
+1. 仅本机显式fixture选择，默认及旧登记v3/v4/v5保持；采用独立事件协议version=1，不沿用旧提案“v4事件策略”来覆盖已有登记v4。原生入口目前只接受既有两个参数；任何新接入必须显式实现、测试，不假称当前可用。不提供CLI/环境开关、普通MCP/Jobs入口或远程授权工具。
+2. 原owner与原guard使用700私有目录内600 Unix socket、独立本机能力值；不复用工作区URL/token。原PID/boot/start/UID、runtime、launchId、三代、bindingHash/registrationId、root设备/inode、授权和原T/双时钟锚点绑定同一运行。禁止任意路径/unit/命令/模块选择；仍为同UID合作边界。
+3. 固定投递与只读回执查询；version/eventId/bindingHash/registrationId/reason严格schema，原因仅原五种。输入/回复及各事件元数据拟各不超过4KiB、单个活动请求、每请求最多1秒、操作总计最多5秒且受原T约束。只保存一个事件；精确重复返回原回执、不重写或续期，冲突拒绝。回执只承诺received，executed/ready/admitted始终false。
+4. 先完整核验，再独占有界事件/回执记录；未知文件、租约/终止标记、错代、socket变化、身份/授权/root变化、时钟回退、T到期均拒绝，保留未知证据，不覆盖/抢锁/回退默认策略。没有T后收件宽限，expired只是字段，不是续期许可。
+5. 发送后丢ACK记unknown，不自动重连/重投；原owner在T前可显式只读查询同一eventId及原证明，不取得执行许可。owner退出仍按旧入口规则关闭，不能由新owner/guard接手或触发清理；只收回自己能核实的本次资源。
+6. 一次批次完成传输/身份、独占发布、回执幂等、丢ACK、异常收尾和统一回归。验收覆盖正常/重复/冲突、错能力/角色/代/证明、超大/并发、ACK丢失、socket替换、原owner/guard退出、双时钟/原T、旧租约/终止标记，以及READY/stop/admission全为禁止的负例。只用真实本机Node/私有RPC与替身manager，不启停真实unit或公网。
+
+这六项形成一次完整E1授权范围；E2的执行许可、实际sd_notify、原生owner死亡兜底、控制组排空及admission/普通后端不包含其中。原E1明确要求先批准，因此本批次只完成设计与现有代码修复，没有先实现再寻求授权。
+
+**统一验证与证据：** 修改前定向复现0/3；修复后八文件相关回归139/139（202.449秒），失败/取消/跳过均0，含真实本机MCP沙箱编辑/任务接续及独立owner死亡fixture，manager/systemd仍为替身。独立CLI矩阵10/10（0.336秒）；`npm run check`通过（9.538秒），测试语法及`git diff --check`通过。不是全仓全量、真实unit或公网验收；此前500ms问题未在本批次声称解决。证据在`~/.local/state/localbridge-linux/development-checks/owner-milestone-085210d4-66f9-4270-b6b1-ffeaa2734987/`，目录700/文件600，包含修改前失败、最终测试/CLI/静态原始日志及源码前后摘要。原用户工作树改动保留，未Git提交。
+
 #### C3-A20/E1：受限事件投递与确认收到（拟议，待owner确认）
 
 目的：先消除“已登记就当作guard已接上事件”的假设。E1只证明原owner能向原guard投递固定事件、取得原代确认；收到不等于执行成功、停止完成或任务可继续。不得以此放行MCP。

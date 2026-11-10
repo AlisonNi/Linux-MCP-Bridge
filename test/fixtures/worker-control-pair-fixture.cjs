@@ -18,7 +18,7 @@ async function pairFixture(t, hierarchy = 'unified-v2', registrationPolicy = nul
   for (const role of ['controller', 'guard']) {
     const current = await controlFixture(t, role, hierarchy, BINDING_POLICY, base, typeof registrationPolicy === 'object' && registrationPolicy !== null ? registrationPolicy[role] : registrationPolicy, grants);
     controls[role] = { entry: current.controlEntry, props: current.controlProps, pid: current.controlPid,
-      info: current.controlInfo, exited: current.controlExited, diagnostic: current.controlDiagnostic, timing: current.controlTiming, driver: current.controlDriver, io: current.controlNativeIO, probe: current.controlProbe, terminate: current.controlTerminate };
+      info: current.controlInfo, exited: current.controlExited, diagnostic: current.controlDiagnostic, timing: current.controlTiming, driver: current.controlDriver, io: current.controlNativeIO, probe: current.controlProbe, cost: current.controlCost, terminate: current.controlTerminate };
   }
   const calls = [];
   const command = async (exe, args, options) => {

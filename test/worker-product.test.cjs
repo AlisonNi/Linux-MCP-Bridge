@@ -1,0 +1,269 @@
+'use strict';
+const test = require('node:test'), assert = require('node:assert/strict'), fs = require('node:fs/promises'), path = require('node:path');
+const http = require('node:http'), net = require('node:net'), crypto = require('node:crypto');
+const { createLocalProductSession } = require('../src/worker-product.cjs');
+const { productRpc, socketIdentity } = require('../src/worker-product-wire.cjs');
+const { readPrivate, STATE, SOCKET } = require('../src/worker-product-scope.cjs');
+const { productFixture } = require('./fixtures/worker-product-fixture.cjs');
+async function waitDescendants(f) {
+  const end = Date.now() + 8500;
+  while ((await Promise.all(f.descendants.map(f.alive))).some(Boolean)) {
+    assert.ok(Date.now() < end, 'own backend cleanup must stay within its existing bounded stop reserve');
+    await new Promise(resolve => setTimeout(resolve, 40));
+  }
+}
+const { mcpClient } = require('../scripts/worker-mcp-check.cjs');
+test('product: original roles admit one owned MCP child, edit/run, replace and recover the original job then close through E2', async t => {
+  const f = await productFixture(t), native = await fs.readFile(path.join(f.directory, 'launch-status.json'), 'utf8');
+  let openRequests = 0, dropped = false, controlSecret, childCapability, openEnvelope;
+  const original = http.request;
+  const mocked = t.mock.method(http, 'request', function (options, callback) {
+    if (!options.socketPath?.endsWith(SOCKET)) return original.call(this, options, callback);
+    controlSecret = options.headers.authorization.slice(7); let action;
+    const req = original.call(this, options, res => { callback(res);
+      if (action === 'open' && !dropped) { dropped = true; res.destroy(new Error('TEST_LOST_ACK')); }
+    });
+    const end = req.end; req.end = function (body, ...args) { action = JSON.parse(body).action; if (action === 'prepare') childCapability = JSON.parse(body).childCapability; if (action === 'open') { openRequests++; openEnvelope = JSON.parse(body); } return end.call(this, body, ...args); };
+    return req;
+  });
+  const session = await f.startProduct(), first = await session.status(); mocked.mock.restore();
+  assert.equal(dropped, true); assert.equal(openRequests, 1, 'lost ACK must query the same operation, never replay open');
+  assert.equal(first.phase, 'open'); assert.equal(first.deploymentReady, false);
+  assert.equal(f.descendants.length, 1);
+  const productSocket = path.join(f.directory, SOCKET), beforeState = await readPrivate(f.directory, STATE);
+  await assert.rejects(productRpc(productSocket, f.workspace.token, { version: 1, action: 'close', sessionId: session.sessionId, operationId: crypto.randomUUID(), reason: 'panic' }, await socketIdentity(productSocket)));
+  assert.deepEqual(await readPrivate(f.directory, STATE), beforeState, 'workspace credential is not the private owner capability');
+  const controlIdentity = await socketIdentity(productSocket);
+  assert.notEqual(childCapability, controlSecret);
+  await assert.rejects(productRpc(productSocket, childCapability, { ...openEnvelope, action: 'close', reason: 'panic' }, controlIdentity), 'child IPC credential cannot control owner admission or maintenance');
+  for (const name of ['product-offer-v1.json', STATE]) {
+    const text = await fs.readFile(path.join(f.directory, name), 'utf8');
+    assert.equal(text.includes(controlSecret) || text.includes(childCapability), false, 'new metadata persists only capability hashes');
+  }
+  const duplicate = await productRpc(productSocket, controlSecret, openEnvelope, controlIdentity);
+  assert.equal(duplicate.status, 'complete'); assert.equal(f.descendants.length, 1);
+  await assert.rejects(productRpc(productSocket, controlSecret, { ...openEnvelope, action: 'replace' }, controlIdentity));
+  await assert.rejects(productRpc(productSocket, controlSecret, { ...openEnvelope, extra: true }, controlIdentity));
+  await assert.rejects(productRpc(productSocket, controlSecret, { ...openEnvelope, sessionId: crypto.randomUUID() }, controlIdentity));
+  assert.deepEqual(await readPrivate(f.directory, STATE), beforeState, 'conflict, malformed schema and stale session do not mutate the original operation');
+  const archiveLock = path.join(f.directory, 'jobs/.lock'), originalLock = await fs.stat(archiveLock), lockContent = await fs.readFile(archiveLock, 'utf8');
+  const a = await mcpClient(session.port, f.workspace.token);
+  await a.call('write_file', { path: 'task.sh', expectedVersion: 'new', content: 'printf x >> counter; while [ ! -f release ]; do sleep 0.05; done; echo DONE' });
+  const job = (await a.call('run_command', { command: 'bash task.sh', timeoutSeconds: 30 })).structuredContent;
+  assert.equal(job.completed, false); assert.equal(job.sandboxed, true);
+  const replacing = session.handoff();
+  await assert.rejects(session.status(), /WORKER_PRODUCT_UNVERIFIED/, 'status cannot report a cached old instance during replacement');
+  const next = await replacing; assert.equal(next.port, first.port); assert.notEqual(next.runtimeInstanceId, first.runtimeInstanceId);
+  assert.equal((await fs.stat(archiveLock)).ino, originalLock.ino); assert.equal(await fs.readFile(archiveLock, 'utf8'), lockContent);
+  assert.equal(next.workerRuntimeInstanceId, first.workerRuntimeInstanceId); assert.equal(f.descendants.length, 2);
+  const b = await mcpClient(session.port, f.workspace.token);
+  assert.equal((await b.call('list_commands')).structuredContent.jobs[0].jobId, job.jobId);
+  await b.call('write_file', { path: 'release', expectedVersion: 'new', content: 'go' });
+  const done = (await b.call('get_command_output', { jobId: job.jobId, waitMs: 3000 })).structuredContent;
+  assert.equal(done.success, true); assert.equal(done.historyRecovered, false);
+  assert.equal(await fs.readFile(path.join(f.root, 'counter'), 'utf8'), 'x');
+  assert.equal(await fs.readFile(path.join(f.directory, 'launch-status.json'), 'utf8'), native);
+  const closed = await session.stop(); assert.equal(closed.phase, 'closed', JSON.stringify(closed));
+  assert.equal(closed.terminal.guardExitVerified, true); assert.equal(await f.registry.read('lease.json'), null);
+  await waitDescendants(f);
+});
+
+test('product: forged E2 execution/permit is refused before a product offer can be written', async () => {
+  await assert.rejects(createLocalProductSession({ registry: {}, execution: { executionId: crypto.randomUUID() }, permit: {} }), /WORKER_TERMINAL_PERMIT_INVALID/);
+});
+
+test('product: terminal request wins over a simultaneous maintenance replacement', async t => {
+  const f = await productFixture(t), session = await f.startProduct();
+  const changing = session.handoff();
+  const ending = session.stop('panic');
+  const [handoff, closed] = await Promise.allSettled([changing, ending]);
+  assert.equal(handoff.status, 'rejected');
+  assert.equal(closed.status, 'fulfilled'); assert.equal(closed.value.phase, 'closed', JSON.stringify(closed.value));
+  assert.ok(f.descendants.length <= 2);
+  await waitDescendants(f);
+  assert.deepEqual(f.calls.filter(x => x.startsWith('stop-')), ['stop-controller', 'stop-worker']);
+});
+
+test('product: loss of an owned MCP child cannot be called a maintenance handoff', async t => {
+  const f = await productFixture(t), session = await f.startProduct();
+  const original = f.descendants[0]; process.kill(original.pid, 'SIGKILL');
+  const end = Date.now() + 10000;
+  let result;
+  while (Date.now() < end) {
+    try { result = await session.status(); if (result.phase !== 'open') break; } catch { break; }
+    await new Promise(resolve => setTimeout(resolve, 40));
+  }
+  await assert.rejects(session.handoff());
+  result = await session.stop();
+  assert.ok(['closed', 'unverified'].includes(result.phase));
+  assert.equal(f.descendants.length, 1, 'unexpected death must not automatically replace or replay');
+  assert.equal(await f.alive(original), false);
+});
+
+test('product: an unknown holder of the original maintenance port is preserved and no fallback port is admitted', async t => {
+  const f = await productFixture(t), session = await f.startProduct(), port = session.port, old = f.descendants[0];
+  const replacement = session.handoff(); replacement.catch(() => {});
+  const holder = net.createServer(socket => socket.destroy());
+  t.after(() => new Promise(resolve => holder.close(resolve)));
+  const end = Date.now() + 6000;
+  while (await f.alive(old)) { assert.ok(Date.now() < end); await new Promise(resolve => setTimeout(resolve, 5)); }
+  await new Promise((resolve, reject) => { holder.once('error', reject); holder.listen(port, '127.0.0.1', resolve); });
+  await assert.rejects(replacement);
+  assert.equal(holder.address().port, port, 'unknown listener must survive failure cleanup');
+  assert.equal(f.descendants.length, 2, 'at most the one requested replacement was attempted');
+  assert.notEqual((await readPrivate(f.directory, STATE)).phase, 'open');
+});
+
+test('product: revoking commands closes the original entry and never grants maintenance', async t => {
+  const f = await productFixture(t), session = await f.startProduct();
+  const file = path.join(f.directory, 'prototype.json'), config = JSON.parse(await fs.readFile(file, 'utf8'));
+  config.workspaces[0].commands = false;
+  await fs.writeFile(file, JSON.stringify(config), { mode: 0o600 });
+  await assert.rejects(session.handoff());
+  const result = await session.stop('revoked');
+  assert.ok(['closed', 'unverified'].includes(result.phase));
+  assert.equal(f.descendants.length, 1);
+  await waitDescendants(f);
+});
+
+test('product: owner death closes its own descendants without inventing an E2 claim or permit', async t => {
+  const { fork } = require('node:child_process');
+  const { live } = require('../src/worker-product-scope.cjs');
+  const owner = fork(path.join(__dirname, 'fixtures/worker-product-owner.cjs'), [], { stdio: ['ignore', 'ignore', 'ignore', 'ipc'] });
+  const exited = new Promise(resolve => owner.once('exit', resolve)); let report;
+  t.after(async () => {
+    if (owner.exitCode === null && owner.signalCode === null) { owner.kill('SIGKILL'); await exited; }
+    for (const identity of report?.identities || []) {
+      try { await live({ pid: identity.pid, bootId: identity.bootId, startTime: identity.startTime }); process.kill(identity.pid, 'SIGTERM'); } catch {}
+    }
+    if (report?.directory?.startsWith('/tmp/.lb-native-startup-') && path.basename(report.directory) === 's') {
+      await fs.rm(path.dirname(report.directory), { recursive: true, force: true });
+    }
+  });
+  report = await new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error('PRODUCT_OWNER_FIXTURE_TIMEOUT')), 18000);
+    owner.once('message', message => { clearTimeout(timer); message.ready ? resolve(message) : reject(new Error('PRODUCT_OWNER_FIXTURE_REFUSED')); });
+    owner.once('exit', () => { clearTimeout(timer); reject(new Error('PRODUCT_OWNER_FIXTURE_EXIT')); });
+  });
+  owner.kill('SIGKILL'); await exited;
+  const end = Date.now() + 10000;
+  for (;;) {
+    let living = false;
+    for (const p of report.identities) { try { await live({ pid: p.pid, bootId: p.bootId, startTime: p.startTime }); living = true; } catch {} }
+    if (!living) break;
+    assert.ok(Date.now() < end, 'owner death must close its own entry and existing backend, never take over E2');
+    await new Promise(resolve => setTimeout(resolve, 50));
+  }
+  for (const name of ['terminal-claim-v1.json', 'terminal-closed-v1.json']) {
+    await assert.rejects(fs.lstat(path.join(report.directory, name)), { code: 'ENOENT' });
+  }
+  await assert.rejects(fetch('http://127.0.0.1:' + report.port + '/healthz', { signal: AbortSignal.timeout(1000) }));
+});
+
+test('product: immutable native phase mutation refuses maintenance and preserves an unverified terminal outcome', async t => {
+  const f = await productFixture(t), session = await f.startProduct();
+  const file = path.join(f.directory, 'launch-status.json'), state = JSON.parse(await fs.readFile(file, 'utf8'));
+  await fs.writeFile(file, JSON.stringify({ ...state, phase: 'admitted' }), { mode: 0o600 });
+  await assert.rejects(session.handoff());
+  const result = await session.stop(); assert.equal(result.phase, 'unverified');
+  assert.equal(f.descendants.length, 1); assert.deepEqual(f.calls.filter(x => x.startsWith('stop-')), []);
+  await waitDescendants(f);
+  assert.equal(await f.registry.read('terminal-closed-v1.json'), null);
+});
+
+test('product: original absolute expiry closes the entry without renewal or replay', async t => {
+  const f = await productFixture(t, { durationMs: 18000 }), original = f.context.deadline, session = await f.startProduct();
+  const status = await session.status();
+  const connection = (await (await mcpClient(session.port, f.workspace.token)).call('connection_info')).structuredContent;
+  assert.equal(connection.accessWindow.expiresAt, original);
+  const left = Date.parse(original) - Date.now(); if (left > 0) await new Promise(resolve => setTimeout(resolve, left + 50));
+  const result = await session.stop('expired');
+  assert.ok(['closed', 'unverified'].includes(result.phase));
+  assert.equal(f.context.deadline, original); assert.equal(f.descendants.length, 1);
+  await waitDescendants(f);
+  await assert.rejects(session.handoff());
+  await assert.rejects(fetch('http://127.0.0.1:' + status.port + '/healthz', { signal: AbortSignal.timeout(1000) }));
+});
+
+test('product: original supervisor death closes its child and does not recreate a controller', async t => {
+  const f = await productFixture(t), session = await f.startProduct();
+  f.children.controller.child.kill('SIGKILL'); await f.children.controller.exited;
+  const end = Date.now() + 9000;
+  while (await f.alive(f.descendants[0])) { assert.ok(Date.now() < end); await new Promise(resolve => setTimeout(resolve, 40)); }
+  await assert.rejects(session.handoff());
+  const result = await session.stop(); assert.equal(result.phase, 'unverified');
+  assert.equal(f.descendants.length, 1);
+  assert.equal(await f.registry.read('terminal-closed-v1.json'), null);
+});
+
+test('product: replacing the root directory refuses access rather than using the new directory', async t => {
+  const f = await productFixture(t), session = await f.startProduct();
+  await fs.rename(f.root, f.root + '-original'); await fs.mkdir(f.root, { mode: 0o700 });
+  await assert.rejects(session.handoff());
+  const result = await session.stop(); assert.equal(result.phase, 'unverified');
+  assert.deepEqual(await fs.readdir(f.root), []);
+  assert.equal(f.descendants.length, 1);
+  await waitDescendants(f);
+});
+
+test('product: genuine E2 with no product supervisor never opens MCP and consumes only its original cleanup permission', async t => {
+  const { terminalFixture } = require('./fixtures/worker-terminal-fixture.cjs');
+  const f = await terminalFixture(t), execution = await f.prepare();
+  await assert.rejects(createLocalProductSession({ registry: f.registry, execution, permit: execution.permit }), { code: 'ENOENT' });
+  assert.equal(await f.registry.read(STATE), null);
+  assert.deepEqual(f.calls, ['notify', 'observe-ready', 'stop-controller', 'stop-worker']);
+  assert.equal((await f.registry.read('terminal-closed-v1.json')).verified, true);
+});
+
+test('product: original guard death refuses maintenance and cannot produce a verified E2 close', async t => {
+  const f = await productFixture(t), session = await f.startProduct();
+  f.children.guard.child.kill('SIGKILL'); await f.children.guard.exited;
+  await assert.rejects(session.handoff());
+  const result = await session.stop(); assert.equal(result.phase, 'unverified');
+  await waitDescendants(f); assert.equal(f.descendants.length, 1);
+  assert.equal(await f.registry.read('terminal-closed-v1.json'), null);
+});
+
+test('product: a manager report of controller group residue preserves the lease even after the MCP child exits', async t => {
+  const f = await productFixture(t), session = await f.startProduct(), snapshot = f.flags.snapshot;
+  f.flags.snapshot = async (role, expected, living) => {
+    const result = await snapshot(role, expected, living);
+    if (role === 'controller' && !living) result.groupEmpty = false;
+    return result;
+  };
+  const result = await session.stop(); assert.equal(result.phase, 'unverified');
+  assert.deepEqual(f.calls.filter(x => x.startsWith('stop-')), ['stop-controller']);
+  assert.ok(await f.registry.read('lease.json')); assert.equal(await f.registry.read('terminal-closed-v1.json'), null);
+  await waitDescendants(f);
+});
+
+test('product: a background status already in flight cannot terminate an authorized handoff', { timeout: 30000 }, async t => {
+  const f = await productFixture(t), session = await f.startProduct();
+  const original = http.request; let release, observed;
+  const seen = new Promise(resolve => { observed = resolve; });
+  // Keep one background status genuinely in flight by withholding its request
+  // body, then send it while the authorized handoff is already underway. The
+  // response stream is never intercepted, so no RPC is lost or timed out.
+  const mock = t.mock.method(http, 'request', function (options, callback) {
+    if (!options.socketPath?.endsWith(SOCKET)) return original.call(this, options, callback);
+    const req = original.call(this, options, callback), end = req.end;
+    req.end = function (body, ...args) {
+      const kind = JSON.parse(body).action;
+      if (kind === 'status' && !release) {
+        observed(); release = () => { end.call(this, body, ...args); };
+        return this;
+      }
+      return end.call(this, body, ...args);
+    };
+    return req;
+  });
+  let timer;
+  try {
+    await Promise.race([seen, new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('BACKGROUND_STATUS_NOT_OBSERVED')), 1500); })]);
+    const changing = session.handoff(); release();
+    const next = await changing; mock.mock.restore();
+    assert.equal(next.phase, 'open'); assert.equal((await session.status()).runtimeInstanceId, next.runtimeInstanceId);
+    assert.deepEqual(f.calls.filter(x => x.startsWith('stop-')), [], 'the watchdog must not convert a maintenance overlap into a terminal event');
+    assert.equal((await session.stop()).phase, 'closed');
+  } finally { clearTimeout(timer); mock.mock.restore(); }
+});

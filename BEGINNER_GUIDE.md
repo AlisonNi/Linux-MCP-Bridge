@@ -68,6 +68,8 @@ scripts/lb list
 
 工作区可以直接位于 TF 卡等家目录外的挂载路径，例如 `/media/usb0/reference`，无需移动到 `$HOME`。公网启动和 Coding 预检会检查完整父目录链：不允许符号链接，父目录须由当前用户或 root 持有，且不可被组或其他用户写入；工作区本身仍须由当前用户持有并设为 `700`。检查不会自动修改权限。先挂载 TF 卡再使用；已在 `scripts/lb list` 中登记的目录不用重复 `add`。LocalBridge 运行代码和 Node 的原有家目录检查保持。
 
+挂载路径暂时不存在时，对应工作区条目会被单独隔离，其余工作区和本机管理命令仍可使用：它没有可用 MCP 地址，`scripts/lb list` 标记 `UNREACHABLE-ROOT`，`scripts/lb status` 与 `scripts/lb unreachable` 会列出条目和修复提示。公网启动在存在已启用的失效条目时直接拒绝；如果所有已启用工作区都失效，本机服务也明确拒绝启动，不会留下看似在线却无法连接的状态。先恢复原路径，或在本机用 `scripts/lb remove ID` 删除该条目；不要用空目录顶替已启用的工作区，也不要放宽配置文件权限。
+
 下面是本板的真实工程路径示例，**执行前确认这正是你愿意授权的目录，否则先修改它**：
 
 ```bash
@@ -260,6 +262,16 @@ Arena 同样在其 MCP 添加入口填写完整 URL；选择可用的自定义 M
 
 结果归档默认保留 24 小时，总预算 64 MiB、单作业预算 8 MiB（含元数据）；输出本身可能包含敏感信息。归档是“保存已产生的结果”，不是“让运行中的命令跨服务重启继续”。
 
+重连后，先让 AI 调用 `connection_info`。若返回 `commandRecovery`，可按下表判断；旧服务没有该字段时，继续查看原有 `commandPersistence`、`resultArchive` 和作业状态。
+
+| 字段 | 应怎样理解 |
+|---|---|
+| `executionOwner`、`executionRuntimeInstanceId` | 当前由哪个进程执行命令。历史作业还要看自己的 `sourceRuntimeInstanceId`，不能只比较新连接的编号。 |
+| `runningJobs` | 区分会话重连、普通服务重启和显式维护交接；它是能力说明，不证明某个作业仍在运行，也不是远程开启保活的开关。 |
+| `results.archiveAvailable`、`confirmedResultsRecoverable` | 当前归档是否可查询已确认结果，仍受保留期限和容量限制。`JOB_INTERRUPTED` 表示没有已确认的最终结果，应检查原 jobId 和已有输出，不自动重跑。 |
+
+这些描述不授予权限、不续期、不自动重跑命令。无论描述如何，都应查询原 `jobId` 的实际状态。
+
 `connection_info`、`workspace_info` 和命令响应中的 **`accessWindow` 是只读截止提示**：看 `expiresAt` 和 `remainingSeconds`；`endingSoon=true` 表示应先保存修改、项目计划、原 jobId 和下一步。没有截止信息时会返回未知，不能当作无限期。**它不会自动续期，也不保证服务一定运行到那个时间。**
 
 ## 6. 另外两种启动方式，以及停止服务
@@ -355,6 +367,8 @@ journalctl --user -u localbridge-tailscaled.service -n 30 --no-pager
 | `STALE_FILE` | 让 AI 重读最新内容和 version，再合并修改。 |
 | `JOB_NOT_FOUND` | 确认是同一工作区、原 jobId，服务是否重启以及结果是否已过保留期；先核对项目文件和归档，不直接重复有副作用的命令。 |
 | `LAST_WORKSPACE` | 用 `disable` 停用最后一个工作区，不能用 remove 移除它。 |
+| `UNREACHABLE-ROOT` / `SERVER_NO_ENABLED_WORKSPACE` | 挂载路径未恢复或目录被移动，条目被隔离；全部已启用工作区都失效时服务明确拒绝启动。先执行 `scripts/lb status` / `scripts/lb unreachable` 确认条目，再恢复原路径或在本机 `scripts/lb remove ID`；不要用空目录顶替。 |
+| `PUBLIC_WORKSPACE_ROOT_MISSING` | 有已启用工作区的 root 不可达，公网启动被拒绝以免暴露不完整的共享范围。本机 loopback 不受影响；按上一条修复后再启动公网模式。 |
 | `CONFIG_PERMISSIONS` | 检查配置文件归属与私有权限；不要重建配置或放宽权限来跳过检查。 |
 | 修改权限后工具列表仍旧 | 核对 `lb list` 和 `workspace_info`，刷新客户端工具定义，必要时新建连接或对话。 |
 | 单元 `not-found`、Node/Tailscale 文件不存在 | 说明本机准备不齐；先补齐对应安装与路径，不启动另一份未知 daemon。 |

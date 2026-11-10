@@ -115,9 +115,13 @@ function createStagedGuard({ binding: input, ownerIdentity, notify, execute,
 
 // The handler is attached only to the pinned guard child's private IPC channel by the local owner.
 // It is not an arbitrary target/command RPC, and the lease always belongs to the owner manager.
-function createOwnerBridge({ registry, manager, generations, guardIdentity,
+function createOwnerBridge({ registry, manager, generations: inputGenerations, guardIdentity,
   clock = { wall: () => Date.now(), boot: () => os.uptime() * 1000 } } = {}) {
   if (!isInstanceManager(manager, registry) || typeof clock?.wall !== 'function' || typeof clock?.boot !== 'function') fail('WORKER_OWNER_MANAGER_REQUIRED');
+  const parsedGenerations = z.object({ worker: id, controller: id, guard: id }).strict().safeParse(inputGenerations);
+  if (!parsedGenerations.success) fail('WORKER_OWNER_GENERATIONS_INVALID');
+  // Pin this bridge's scope, not the caller's mutable next-generation bookkeeping.
+  const generations = Object.freeze(parsedGenerations.data);
   const guard = pid.parse(guardIdentity), cache = new Map(), reads = new Map(); let busy = false;
   const startWall = clock.wall(), startBoot = clock.boot(), untilWall = Date.parse(registry.context.deadline) + 70000;
   const untilBoot = startBoot + untilWall - startWall; let poisoned = false, lastWall = startWall, lastBoot = startBoot;
@@ -153,10 +157,21 @@ function createOwnerBridge({ registry, manager, generations, guardIdentity,
     status: () => ({ cachedRequests: cache.size, busy, until: new Date(untilWall).toISOString() }),
     async handle(message) {
       const envelope = z.object({ id, method: z.enum(['acquire', 'snapshot', 'stop', 'finish']), params: z.unknown() }).strict().safeParse(message);
-      if (!envelope.success || Buffer.byteLength(JSON.stringify(message)) > 16384) fail('WORKER_OWNER_REQUEST_INVALID');
+      let raw;
+      try { raw = JSON.stringify(message); } catch { fail('WORKER_OWNER_REQUEST_INVALID'); }
+      if (!envelope.success || typeof raw !== 'string' || Buffer.byteLength(raw) > 16384) fail('WORKER_OWNER_REQUEST_INVALID');
       const q = envelope.data, p = methods[q.method].safeParse(q.params);
       if (!p.success) fail('WORKER_OWNER_REQUEST_INVALID');
-      await check(); const encoded = JSON.stringify(q);
+      // Capture both replay identity and nested action data before the first I/O.
+      // Validation above retains the original strict request fields and limits.
+      let encoded, payload;
+      try {
+        encoded = JSON.stringify(q); const data = JSON.stringify(p.data);
+        if (Buffer.byteLength(encoded) > 16384 || Buffer.byteLength(data) > 16384) fail('WORKER_OWNER_REQUEST_INVALID');
+        payload = JSON.parse(data);
+      }
+      catch { fail('WORKER_OWNER_REQUEST_INVALID'); }
+      await check();
       if (cache.has(q.id)) { const old = cache.get(q.id); if (old.encoded !== encoded) fail('WORKER_OWNER_REQUEST_REUSED'); return old.done; }
       if (reads.has(q.id)) { const old = reads.get(q.id); if (old.encoded !== encoded) fail('WORKER_OWNER_REQUEST_REUSED'); return old.done; }
       if (busy || q.method !== 'snapshot' && cache.size >= 64) fail('WORKER_OWNER_BUSY'); busy = true;
@@ -165,15 +180,15 @@ function createOwnerBridge({ registry, manager, generations, guardIdentity,
       try {
         let value;
         if (q.method === 'acquire') {
-          if (!same(p.data.generations, generations)) fail('WORKER_OWNER_SCOPE_CHANGED');
-          value = await manager.acquire(generations, { observeRetired: p.data.observeRetired, allowRetired: p.data.allowRetired });
+          if (!same(payload.generations, generations)) fail('WORKER_OWNER_SCOPE_CHANGED');
+          value = await manager.acquire(generations, { observeRetired: payload.observeRetired, allowRetired: payload.allowRetired });
           leases.set(value.leaseId, value);
         } else {
-          const lease = leases.get(p.data.lease.leaseId);
-          if (!lease || !same(lease, p.data.lease)) fail('WORKER_OWNER_LEASE_UNKNOWN');
+          const lease = leases.get(payload.lease.leaseId);
+          if (!lease || !same(lease, payload.lease)) fail('WORKER_OWNER_LEASE_UNKNOWN');
           if (q.method === 'snapshot') value = await manager.snapshot(lease);
-          if (q.method === 'stop') value = await manager.stop(p.data.role, lease, { reason: p.data.reason });
-          if (q.method === 'finish') { value = await manager.finish(lease, { verified: p.data.verified }); if (value.released) leases.delete(lease.leaseId); }
+          if (q.method === 'stop') value = await manager.stop(payload.role, lease, { reason: payload.reason });
+          if (q.method === 'finish') { value = await manager.finish(lease, { verified: payload.verified }); if (value.released) leases.delete(lease.leaseId); }
         }
         await check(); record.reply = Object.freeze({ id: q.id, ok: true, value });
       } catch (e) {

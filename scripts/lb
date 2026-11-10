@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # LocalBridge-Linux control command (systemd --user service; manual start only, never enabled at boot).
 # Usage: scripts/lb start [--public|--named|--funnel [HOURS]] | stop | panic | restart [--public|--named|--funnel [HOURS]] | status | maintenance | named-check | tailscale-check | funnel-check | url | logs [N]
-#        scripts/lb init /abs/dir [name] | list | add /abs/dir [name] | qa-create [name] | qa-check ID | worker-check | worker-plan | worker-guard-plan [--state-dir ABS] | remove ID | set-write ID on|off | set-commands ID on|off | set-shell ID on|off | set-desktop ID on|off | enable ID | disable ID | rotate ID
+#        scripts/lb init /abs/dir [name] | list | add /abs/dir [name] | unreachable | qa-create [name] | qa-check ID | worker-check | worker-plan | worker-guard-plan [--state-dir ABS] | remove ID | set-write ID on|off | set-commands ID on|off | set-shell ID on|off | set-desktop ID on|off | enable ID | disable ID | rotate ID
 #   start           local only (127.0.0.1:6793)
 #   start --public [HOURS]  also Quick Tunnel with auto-reconnect: ALL enabled workspaces become reachable from the
 #                   internet with their own token and locally granted permissions (write/shell/desktop). Typed confirmation
@@ -190,9 +190,17 @@ start() {
   fi
 }
 
+show_unreachable_workspaces() {
+  local report
+  report="$(setup unreachable 2>/dev/null)" || return 0
+  [ -z "$report" ] || printf '%s\n' "$report"
+  return 0
+}
+
 show_status() {
   local live_pid="" label="last recorded state"
   coding_control status || true
+  show_unreachable_workspaces
   if active; then
     live_pid="$("$SYSTEMCTL" --user show -p MainPID --value "$UNIT")"
     echo "service: active (pid $live_pid)"
@@ -301,7 +309,7 @@ case "$cmd" in
   worker-plan) "$NODE" "$PROJECT/scripts/worker-deployment-check.cjs" "$@" ;;
   worker-guard-plan) "$NODE" "$PROJECT/scripts/worker-guard-check.cjs" "$@" ;;
   qa-check) "$NODE" "$PROJECT/scripts/qa-check.cjs" "$@" ;;
-  init|list|add|qa-create|remove|set-write|set-commands|set-shell|set-desktop|enable|disable|rotate) setup "$cmd" "$@" ;;
+  init|list|add|unreachable|qa-create|remove|set-write|set-commands|set-shell|set-desktop|enable|disable|rotate) setup "$cmd" "$@" ;;
   -h|--help|help) sed -n '2,16p' "$0" ;;
   *) die "unknown command $cmd (use -h)" ;;
 esac

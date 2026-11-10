@@ -5,9 +5,11 @@ const fs = require('node:fs/promises');
 const path = require('node:path');
 const { startupFixture } = require('./fixtures/worker-native-startup-fixture.cjs');
 const { createNativeStartup } = require('../src/worker-native-startup.cjs');
+const { REGISTRATION_POLICY, LIR1_REGISTRATION_POLICY, RELEASE_COORDINATION, matchesRequests, commitRecord } = require('../src/worker-registration-policy.cjs');
+const crypto = require('node:crypto');
 const { createInstanceManager } = require('../src/worker-instances.cjs');
-for (const hierarchy of ['systemd-v1', 'unified-v2']) test(`native startup: ${hierarchy} empty registry reaches genuine registration without READY, admission or status-journal mutation`, async t => {
-  const f = await startupFixture(t, hierarchy), startup = f.startup(), result = await startup.start();
+for (const hierarchy of ['systemd-v1', 'unified-v2']) test(`native startup: ${hierarchy} explicit v3 empty registry reaches genuine registration without READY, admission or status-journal mutation`, async t => {
+  const f = await startupFixture(t, hierarchy), startup = f.startup({ registrationPolicy: REGISTRATION_POLICY }), result = await startup.start();
   assert.equal(result.status, 'verified', JSON.stringify({ result,
     refusals: Object.fromEntries(Object.entries(f.children).map(([role, child]) => [role, child.diagnostic()])) })); assert.equal(result.startupRegisteredVerified, true);
   assert.deepEqual(f.calls, ['worker', 'controller', 'guard']); assert.deepEqual(result.attempted, f.calls);
@@ -120,3 +122,32 @@ test('PR2: explicit startup selects v5 for both roles and read-only event review
   assert.equal(review.status, 'verified'); assert.equal(review.eventExecutionAllowed, false);
   assert.equal(review.controllerAdmissionAllowed, false); assert.equal(review.readyNotificationAllowed, false);
 });
+
+for (const [hierarchy, options] of [['systemd-v1', {}], ['unified-v2', { registrationPolicy: undefined }]])
+  test(`native startup default: ${hierarchy} omitted/undefined selects v5 with original identity-bound proofs`, async t => {
+    const f = await startupFixture(t, hierarchy), result = await f.startup(options).start();
+    assert.equal(result.status, 'verified', JSON.stringify(result));
+    const specs = {};
+    for (const role of ['controller', 'guard']) {
+      specs[role] = await f.registry.read('native-' + role + '-request.json');
+      assert.equal(specs[role].version, 5); assert.equal(specs[role].registrationPolicy, LIR1_REGISTRATION_POLICY);
+      assert.equal(specs[role].releaseCoordination, RELEASE_COORDINATION);
+      assert.deepEqual(specs[role].context, f.context);
+      assert.deepEqual(specs[role].owner, await f.registry.read('launch-owner.json'));
+      assert.equal(specs[role].owner.clockAnchor.deadline, f.context.deadline);
+      assert.equal((await f.info(role)).registrationState, 'registered');
+    }
+    const record = await f.registry.read('native-registration-request.json');
+    assert.equal(record.version, 3); assert.equal(record.registrationPolicy, LIR1_REGISTRATION_POLICY);
+    assert.equal(matchesRequests(record, specs), true);
+    const altered = structuredClone(specs); altered.guard.registrationPolicy = REGISTRATION_POLICY;
+    assert.equal(matchesRequests(record, altered), false);
+    altered.guard = structuredClone(specs.guard); altered.guard.owner.owner.startTime = '1';
+    assert.equal(matchesRequests(record, altered), false);
+    const proof = await f.registry.read('bootstrap-complete.json');
+    const digest = crypto.createHash('sha256').update(JSON.stringify(proof)).digest('hex');
+    assert.deepEqual(await f.registry.read('native-registration-commit.json'), commitRecord(record, digest));
+    for (const flag of ['readyNotificationSent', 'controllerAdmitted', 'cleanupVerified', 'deploymentReady']) assert.equal(result[flag], false);
+    assert.equal(await f.registry.read('lease.json'), null);
+    assert.equal(REGISTRATION_POLICY, 'registration-readonly-v1');
+  });

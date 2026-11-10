@@ -20,14 +20,17 @@ async function controlFixture(t, role, hierarchy = 'unified-v2', bindingPolicy =
     unit: entry.unit, properties: { ...stagedUnitProperties({ role, remainingMs: 45000 }) } };
   if (role === 'controller' && grants.controllerRuntimeUs) plan.properties.RuntimeMaxUSec = grants.controllerRuntimeUs;
   if (role === 'guard' && grants.guardStartupUs) plan.properties.TimeoutStartUSec = grants.guardStartupUs;
-  let child, exited, closed, ready, probe, diagnostic = () => null, timing = () => null;
-  t.after(async () => { if (child && child.exitCode === null && child.signalCode === null) child.kill('SIGTERM'); if (exited) await exited; });
+  let child, exited, closed, ready, probe, cost, diagnostic = () => null, timing = () => null;
+  t.after(() => require('./worker-fixture-process.cjs').stopFixtureProcess(child, closed || exited));
   await createNativeControlSubmitter({ registry: f.registry, role, bindingPolicy, registrationPolicy, command: async (exe, args) => {
     if (exe !== '/usr/bin/systemd-run') throw new Error('FIXTURE_COMMAND_REFUSED');
-    const instrumented = grants.childProbe?.role === role;
+    const instrumented = grants.childProbe?.role === role, profiled = grants.costProfile === true;
+    if (instrumented && profiled) throw new Error('FIXTURE_PROBES_CONFLICT');
     const argv = args.slice(args.indexOf('--') + 2);
-    child = spawn(process.execPath, instrumented ? ['--require', path.join(__dirname, 'worker-registration-child-probe.cjs'), ...argv] : argv,
-      { stdio: instrumented ? ['ignore', 'pipe', 'pipe', 'ipc'] : ['ignore', 'pipe', 'pipe'] });
+    const preload = instrumented ? 'worker-registration-child-probe.cjs' : profiled ? 'worker-registration-cost-preload.cjs' : null;
+    child = spawn(process.execPath, preload ? ['--require', path.join(__dirname, preload), ...argv] : argv,
+      { stdio: preload ? ['ignore', 'pipe', 'pipe', 'ipc'] : ['ignore', 'pipe', 'pipe'] });
+    if (profiled) cost = require('./worker-registration-cost.cjs').connectCostProbe(child, role);
     if (instrumented) {
       const events = [];
       child.on('message', m => { if (['armed', 'paused', 'rechecked', 'reopened'].includes(m?.probe)) events.push(m); });
@@ -84,6 +87,6 @@ async function controlFixture(t, role, hierarchy = 'unified-v2', bindingPolicy =
       let body = ''; res.on('data', b => { body += b; }); res.on('end', () => { try { resolve(JSON.parse(body)); } catch (e) { reject(e); } });
     }); q.on('error', reject); q.end();
   });
-  return Object.assign(f, { role, controlEntry: entry, controlProps: props, controlDriver, controlDefaultDriver, makeControlDriver, controlNativeIO: { command, readText, readdir }, controlProbe: probe, controlTerminate: () => child.kill('SIGTERM'), controlInfo, controlPid: child.pid, controlExited: closed, controlDiagnostic: () => diagnostic(), controlTiming: () => timing() });
+  return Object.assign(f, { role, controlEntry: entry, controlProps: props, controlDriver, controlDefaultDriver, makeControlDriver, controlNativeIO: { command, readText, readdir }, controlProbe: probe, controlCost: cost, controlTerminate: () => child.kill('SIGTERM'), controlInfo, controlPid: child.pid, controlExited: closed, controlDiagnostic: () => diagnostic(), controlTiming: () => timing() });
 }
 module.exports = { controlFixture };

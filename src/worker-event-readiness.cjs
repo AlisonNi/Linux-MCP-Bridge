@@ -8,12 +8,11 @@ const { isInstanceRegistry, ROLES } = require('./worker-instances.cjs');
 const { isSystemdInstanceDriver } = require('./worker-systemd.cjs');
 const { nativeLaunchBudget } = require('./worker-submission.cjs');
 const { sampleClock } = require('./worker-activation.cjs');
-const { loadPrototype, processIdentity, WorkerClient, MARKER } = require('./worker-prototype.cjs');
-const { authorizationFingerprint } = require('./worker-guard.cjs');
-const { parseInstanceBinding, openInstanceGuardStore } = require('./worker-lifecycle.cjs');
+const { WorkerClient, MARKER } = require('./worker-prototype.cjs');
+const { readRegisteredEventScope } = require('./worker-event-scope.cjs');
 const { readControlInfo } = require('./worker-control-observation.cjs');
-const { REGISTRATION_POLICY, BINDING_POLICY, controlBindingHash } = require('./worker-native-control.cjs');
-const { registrationMode, matchesRequests, matchesIssued, commitRecord } = require('./worker-registration-policy.cjs');
+const { BINDING_POLICY, controlBindingHash } = require('./worker-native-control.cjs');
+const { registrationMode } = require('./worker-registration-policy.cjs');
 const hash = v => crypto.createHash('sha256').update(JSON.stringify(v)).digest('hex');
 const key = p => ({ pid: p.pid, bootId: p.bootId, startTime: p.startTime });
 const fail = () => { throw new Error('WORKER_EVENT_READINESS_UNVERIFIED'); };
@@ -39,37 +38,7 @@ function createEventReadinessReview({ registry, driver } = {}) {
           timer = setTimeout(() => reject(new Error('TIMEOUT')), Math.max(1, Math.min(1000, Number(BigInt(start.monotonicUs) + 5000000n - process.hrtime.bigint() / 1000n) / 1000)));
         })]); clock(); return v; } finally { clearTimeout(timer); }
       }
-      async function scope() {
-        await registry.check();
-        const owner = await registry.read('launch-owner.json'), status = await registry.read('launch-status.json'), ledger = await registry.inspect();
-        const config = await loadPrototype(path.join(registry.directory, 'prototype.json')), self = key(await processIdentity());
-        const root = registry.context.workspace, st = await fs.lstat(root.root);
-        if (owner?.version !== 2 || owner.mode !== 'staged-guard' || !same(owner.context, registry.context) || !same(owner.owner, self) ||
-            status?.phase !== 'registering' || status.version !== 2 || status.mode !== owner.mode || status.launchId !== owner.launchId ||
-            !status.generations || Object.keys(status.generations).sort().join(',') !== 'controller,guard,worker' ||
-            ledger.entries.length !== 3 || ledger.entries.some(e => e.state !== 'bound' || status.generations[e.role] !== e.generationId || e.observed.processIdentity.pid === self.pid) ||
-            ledger.execution?.state !== 'complete' || await registry.read('lease.json') !== null ||
-            !st.isDirectory() || st.isSymbolicLink() || await fs.realpath(root.root) !== root.root || String(st.dev) !== root.dev || String(st.ino) !== root.ino ||
-            !config.workspace.enabled || !config.workspace.commands || config.workspace.id !== root.id || config.workspace.root !== root.root ||
-            config.deadline !== Date.parse(registry.context.deadline) || authorizationFingerprint(config.workspace, config.deadline) !== registry.context.authorizationHash) fail();
-        nativeLaunchBudget(owner.clockAnchor, registry.context, sampleClock());
-        const binding = parseInstanceBinding({ version: 2, ...Object.fromEntries(ledger.entries.map(e => [e.role, e.observed])), generations: status.generations,
-          workspace: root, workerRuntimeInstanceId: registry.context.workerRuntimeInstanceId, deadline: registry.context.deadline });
-        const proof = await registry.read('bootstrap-complete.json'), issued = await registry.read('bootstrap-issued.json');
-        const record = await registry.read('native-registration-request.json'), commit = await registry.read('native-registration-commit.json');
-        if (!proof || !issued || !record || !matchesIssued(issued, record) ||
-            !matchesRequests(record, { controller: await registry.read('native-controller-request.json'), guard: await registry.read('native-guard-request.json') }) || proof.registered !== true || proof.bindingHash !== hash(binding) || proof.contextHash !== hash(registry.context) ||
-            !same({ ...issued, registered: true, bindingHash: proof.bindingHash, registrationHash: proof.registrationHash }, proof) ||
-            !same(proof.generations, status.generations) || proof.launchId !== owner.launchId || proof.registrationId !== record.registrationId || record.contextHash !== hash(registry.context) || record.entriesHash !== hash(ledger.entries) ||
-            record.launchId !== owner.launchId || !same(record.generations, status.generations) ||
-            !same(commit, commitRecord(record, hash(proof)))) fail();
-        const store = await openInstanceGuardStore(registry.directory, binding), lifecycle = await store.readLifecycle();
-        const registration = await store.read('guard-registration.json');
-        if (hash(registration) !== proof.registrationHash || registration?.bindingHash !== hash(binding) || registration.authorizationHash !== registry.context.authorizationHash ||
-            ['stop', 'permit', 'consumed', 'receipt'].some(k => lifecycle.records[k])) fail();
-        for (const file of ['guard-event.json', 'guard-claim.json', 'guard-result.json', 'guard-finish.json']) if (await store.read(file)) fail();
-        return { owner, status, ledger, binding, proof, issued, record, commit, registration, workspace: config.workspace };
-      }
+      const scope = () => readRegisteredEventScope(registry);
       async function socket(role) {
         const file = path.join(registry.directory, role === 'worker' ? 'worker.sock' : role + '-control.sock'), st = await fs.lstat(file);
         if (!st.isSocket() || st.uid !== process.getuid() || st.nlink !== 1 || (st.mode & 0o777) !== 0o600) fail();

@@ -2,6 +2,7 @@
 // Opt-in denial-only registration coordination. This never grants a manager operation.
 const crypto = require('node:crypto');
 const fs = require('node:fs/promises');
+const proc = require('./worker-proc.cjs');
 const path = require('node:path');
 const { createPausedLedgerReader } = require('./worker-registration-ledger.cjs');
 const { createPausedReadBudget, createPausedStateReader } = require('./worker-registration-state.cjs');
@@ -10,7 +11,8 @@ const { authorizationFingerprint } = require('./worker-guard.cjs');
 const { isDeepStrictEqual: same } = require('node:util');
 const { nativeLaunchScope, nativeLaunchBudget, UNPARSED_BINDING_LEASE } = require('./worker-submission.cjs');
 const { sampleClock } = require('./worker-activation.cjs');
-const { REGISTRATION_POLICY, registrationMode, recordMode, matchesRequests, matchesIssued, commitRecord } = require('./worker-registration-policy.cjs');
+const { createLeasePause, RELEASE_PAUSED } = require('./worker-registration-release.cjs');
+const { RELEASE_COORDINATION, REGISTRATION_POLICY, registrationMode, recordMode, matchesRequests, matchesIssued, commitRecord } = require('./worker-registration-policy.cjs');
 const hash = value => crypto.createHash('sha256').update(JSON.stringify(value)).digest('hex');
 const fail = (suffix = 'UNVERIFIED') => { throw Object.assign(new Error('WORKER_REGISTRATION_GATE_UNVERIFIED'), { code: 'WORKER_REGISTRATION_' + suffix }); };
 // Fixed, independent read-only groups only. Drain every started read before
@@ -33,6 +35,7 @@ function createRegistrationGate({ registry, role, initial, spec, own, validateBu
     const specs = { controller, guard };
     return same(specs[role], spec) && matchesRequests(record, specs);
   }
+  let release = null, releaseUsed = false, releaseTimer;
   let used = false, state = null, timer, busy = false, last, disposed = false, queued = 0;
   let tail = Promise.resolve(), operationReader = null, operationStateReader = null, operationBudget = null;
   // Polling and requests must not overtake each other's scope snapshots. Queue
@@ -58,6 +61,12 @@ function createRegistrationGate({ registry, role, initial, spec, own, validateBu
         paused && (now.wallMs >= Date.parse(state.record.until) || budget.mono >= BigInt(state.record.untilMonotonicUs))) fail('CLOCK_BUDGET');
     last = now;
   }
+  function releaseClock() {
+    clock();
+    if (disposed || !release || !['paused', 'verifying'].includes(release.phase) ||
+        Date.now() >= Date.parse(release.expected.until) || process.hrtime.bigint() / 1000n >= BigInt(release.expected.untilMonotonicUs)) fail('RELEASE_UNVERIFIED');
+    return true;
+  }
   async function validatePausedScope() {
     if (disposed || state?.phase !== 'paused') fail(); clock();
     await registry.check();
@@ -73,7 +82,7 @@ function createRegistrationGate({ registry, role, initial, spec, own, validateBu
     const processes = [initial.owner.owner, own].map(expected => async () => {
       const [live, status] = await readGroup([
         () => processIdentity(expected.pid),
-        () => fs.readFile('/proc/' + expected.pid + '/status', 'utf8')
+        () => proc.readProcText('/proc/' + expected.pid + '/status')
       ]);
       const uid = status.match(/^Uid:\s+(\d+)\s+(\d+)\s+(\d+)\s+(\d+)\s*$/m);
       if (!['pid', 'bootId', 'startTime'].every(k => live[k] === expected[k]) || ['Z', 'X'].includes(live.state) ||
@@ -106,8 +115,10 @@ function createRegistrationGate({ registry, role, initial, spec, own, validateBu
     const pausedLedgerReader = paused ?
       (operationReader ||= createPausedLedgerReader({ registry, entries: state.entries, validate: validatePausedRead, budget: operationBudget,
         identityRecheck: mode.ledgerIdentityRecheck })) : null;
+    const registrationLeasePause = release?.phase === 'paused' ? createLeasePause({ registry, role, spec,
+      stateReader: operationStateReader, ledgerReader: pausedLedgerReader, validate: releaseClock }) : null;
     const raw = await nativeLaunchScope(registry, { role, allowBound: true, registrationView: true, pausedLedgerReader,
-      pausedStateReader: paused ? operationStateReader : null });
+      pausedStateReader: paused ? operationStateReader : null, registrationLeasePause });
     const { registrationLedger: ledger, deniedLeaseSnapshot: lease, ...current } = raw;
     // Internal ledger validation may have observed a later valid phase than the
     // scope's first read. Never overwrite that forward observation with the old snapshot.
@@ -126,6 +137,12 @@ function createRegistrationGate({ registry, role, initial, spec, own, validateBu
   async function check() {
     clock(state?.phase !== 'registered');
     const v = await view();
+    if (release?.phase === 'paused') {
+      releaseClock();
+      if (v.lease !== RELEASE_PAUSED || v.current.status.phase !== 'registering' || hash(v.ledger) !== release.expected.ledgerHash ||
+          hash(await registry.read('bootstrap-issued.json')) !== release.expected.issuedHash) fail('RELEASE_UNVERIFIED');
+      releaseClock(); return v.current.entry;
+    }
     if (state.phase === 'paused') {
       if (v.lease && v.lease !== UNPARSED_BINDING_LEASE) {
         const issued = await registry.read('bootstrap-issued.json'), l = v.lease;
@@ -187,6 +204,48 @@ function createRegistrationGate({ registry, role, initial, spec, own, validateBu
         return { paused: true, nonce: state.nonce, registrationId: record.registrationId, until: record.until,
           untilMonotonicUs: record.untilMonotonicUs };
       }
+      if (['prepare-registration-release', 'finish-registration-release'].includes(action)) {
+        if (spec.releaseCoordination !== RELEASE_COORDINATION || state?.phase !== 'paused') fail('RELEASE_UNVERIFIED');
+        const keys = action === 'prepare-registration-release' ?
+          'issuedHash,leaseHash,leaseId,ledgerHash,nonce,registrationId,registrationRequestHash,requestHash,until,untilMonotonicUs' :
+          'issuedHash,leaseHash,leaseId,ledgerHash,nonce,registrationId';
+        if (!input || Object.keys(input).sort().join(',') !== keys) fail('RELEASE_UNVERIFIED');
+        if (action === 'prepare-registration-release') {
+          if (releaseUsed) fail('RELEASE_UNVERIFIED'); releaseUsed = true;
+          await check();
+          const v = await view(), issued = await registry.read('bootstrap-issued.json'), now = sampleClock();
+          if (input.nonce !== state.nonce || input.registrationId !== state.record.registrationId ||
+              input.registrationRequestHash !== hash(state.record) || input.requestHash !== hash(spec) ||
+              !matchesIssued(issued, state.record) || input.issuedHash !== hash(issued) || input.ledgerHash !== hash(v.ledger) ||
+              !v.lease || v.lease === UNPARSED_BINDING_LEASE || input.leaseHash !== hash(v.lease) || input.leaseId !== v.lease.leaseId ||
+              v.current.status.phase !== 'registering' || v.ledger.execution?.state !== 'complete' || v.ledger.execution.leaseId !== input.leaseId ||
+              !Number.isFinite(Date.parse(input.until)) || Date.parse(input.until) <= now.wallMs ||
+              Date.parse(input.until) > Math.min(now.wallMs + 5000, Date.parse(state.record.until)) ||
+              !/^\d{1,20}$/.test(input.untilMonotonicUs) || BigInt(input.untilMonotonicUs) <= BigInt(now.monotonicUs) ||
+              BigInt(input.untilMonotonicUs) > BigInt(now.monotonicUs) + 5000000n ||
+              BigInt(input.untilMonotonicUs) > BigInt(state.record.untilMonotonicUs)) fail('RELEASE_UNVERIFIED');
+          release = { phase: 'paused', expected: structuredClone(input), nonce: crypto.randomUUID() };
+          releaseClock();
+          const left = Math.min(Date.parse(input.until) - Date.now(), Number(BigInt(input.untilMonotonicUs) - process.hrtime.bigint() / 1000n) / 1000);
+          releaseTimer = setTimeout(() => {
+            try { onRefusal(Object.assign(new Error('WORKER_REGISTRATION_RELEASE_UNVERIFIED'), { code: 'WORKER_REGISTRATION_RELEASE_UNVERIFIED' })); } catch {}
+            void stop().catch(() => {});
+          }, Math.max(1, left));
+          return { paused: true, releaseNonce: release.nonce, leaseId: input.leaseId, until: input.until,
+            untilMonotonicUs: input.untilMonotonicUs, admissionClosed: true };
+        }
+        if (!release || release.phase !== 'paused' || input.nonce !== release.nonce ||
+            !['registrationId', 'leaseId', 'leaseHash', 'issuedHash', 'ledgerHash'].every(k => input[k] === release.expected[k])) fail('RELEASE_UNVERIFIED');
+        releaseClock(); release.phase = 'verifying';
+        const v = await view(), issued = await registry.read('bootstrap-issued.json');
+        if (v.lease !== null || v.current.status.phase !== 'registering' || hash(v.ledger) !== release.expected.ledgerHash ||
+            hash(issued) !== release.expected.issuedHash || !matchesIssued(issued, state.record)) fail('RELEASE_UNVERIFIED');
+        try { await fs.lstat(path.join(registry.directory, 'lease.json')); fail('RELEASE_UNVERIFIED'); } catch (error) { if (error.code !== 'ENOENT') throw error; }
+        releaseClock(); release.phase = 'finished'; clearTimeout(releaseTimer);
+        await check();
+        return { released: true, leaseId: input.leaseId, admissionClosed: true, readyNotificationSent: false, deploymentReady: false };
+      }
+      if (release && release.phase !== 'finished') fail('RELEASE_UNVERIFIED');
       if (action !== 'finish-registration' || !state || state.phase !== 'paused' || !input ||
           Object.keys(input).sort().join(',') !== 'nonce,proofHash' || input.nonce !== state.nonce) fail();
       await check();
@@ -205,6 +264,6 @@ function createRegistrationGate({ registry, role, initial, spec, own, validateBu
     }, action === 'prepare-registration'); } finally { busy = false; }
   }
   return { get active() { return state !== null; }, get paused() { return state && state.phase !== 'registered'; },
-    get registered() { return state?.phase === 'registered'; }, get diagnosticPhase() { return state?.phase || 'inactive'; }, check: async () => serial(check), handle, dispose() { disposed = true; clearTimeout(timer); } };
+    get registered() { return state?.phase === 'registered'; }, get diagnosticPhase() { return state?.phase || 'inactive'; }, check: async () => serial(check), handle, dispose() { disposed = true; clearTimeout(timer); clearTimeout(releaseTimer); } };
 }
 module.exports = { createRegistrationGate, REGISTRATION_POLICY };

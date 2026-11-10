@@ -1,6 +1,7 @@
 'use strict';
 // v2 lab registry/manager. No process launch or default MCP selection.
 const fs = require('node:fs/promises');
+const { readProcText } = require('./worker-proc.cjs');
 const { constants } = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
@@ -47,7 +48,7 @@ class Registry {
     const s = await fs.lstat(this.directory);
     if (!s.isDirectory() || s.isSymbolicLink() || s.uid !== process.getuid() || (s.mode & 0o777) !== 0o700 ||
         s.dev !== this.stat.dev || s.ino !== this.stat.ino || await fs.realpath(this.directory) !== this.directory ||
-        (await fs.readFile('/proc/sys/kernel/random/boot_id', 'utf8')).trim() !== this.context.bootId)
+        (await readProcText('/proc/sys/kernel/random/boot_id')).trim() !== this.context.bootId)
       fail('WORKER_V2_PRIVATE_STATE_INVALID');
   }
   async read(name) {
@@ -59,9 +60,20 @@ class Registry {
       check = 'ATTRIBUTES'; if (s.uid !== process.getuid() || (s.mode & 0o777) !== 0o600) throw privateStateFailure(name, check);
       check = 'LINKS'; if (s.nlink !== 1) throw privateStateFailure(name, check);
       check = 'SIZE'; if (s.size > MAX_BYTES) throw privateStateFailure(name, check);
-      const buffer = Buffer.alloc(MAX_BYTES + 1); let size = 0;
+      // Size is only an allocation hint, never an EOF or trust boundary.
+      // Small metadata need not zero-fill 64 KiB on every fresh observation.
+      let buffer = Buffer.alloc(Math.min(MAX_BYTES + 1, Math.max(1, s.size + 1))), size = 0;
       check = 'READ';
-      while (size < buffer.length) { const r = await h.read(buffer, size, buffer.length - size, null); if (!r.bytesRead) break; size += r.bytesRead; }
+      while (size < MAX_BYTES + 1) {
+        if (size === buffer.length) {
+          // Unexpected growth gets the full original allowance in one step.
+          const larger = Buffer.alloc(MAX_BYTES + 1);
+          buffer.copy(larger, 0, 0, size); buffer = larger;
+        }
+        const r = await h.read(buffer, size, buffer.length - size, null);
+        if (!r.bytesRead) break;
+        size += r.bytesRead;
+      }
       check = 'SIZE'; if (size > MAX_BYTES) throw privateStateFailure(name, check);
       check = 'JSON'; return JSON.parse(buffer.subarray(0, size).toString('utf8'));
     } catch (e) { if (e.code === 'ENOENT') return null; throw privateStateFailure(name, check); }
@@ -241,7 +253,7 @@ function createInstanceManager({ registry, driver, timeoutMs = 1500, budgetMs = 
         else await startupGate();
       } catch (e) { await registry.unlock(lock); throw e; }
       const s = { lock, started, until: started + budgetMs, bootUntil: os.uptime() * 1000 + budgetMs,
-        ledger: await registry.ledger(), uncertain: false, busy: false, readonly: observeRetired || bootstrap, bootstrapCheck };
+        ledger: await registry.ledger(), uncertain: false, busy: false, readonly: observeRetired || bootstrap, bootstrapCheck, ...(bootstrap ? { bootstrapPermit } : {}) };
       if (s.ledger.execution?.state === 'active') fail('WORKER_V2_EXECUTION_INCOMPLETE');
       s.ledger.execution = { leaseId: lock.leaseId, state: 'active' };
       await registry.save(s.ledger);
@@ -284,7 +296,8 @@ function createInstanceManager({ registry, driver, timeoutMs = 1500, budgetMs = 
       return use(lease, async s => {
         for (const entry of s.entries) await inspect(s, entry);
         s.ledger.execution.state = 'complete'; await registry.save(s.ledger); await check(s);
-        await registry.unlock(s.lock); sessions.delete(lease.leaseId);
+        const coordinated = s.bootstrapPermit ? await require('./worker-bootstrap.cjs').releaseBootstrapLease(s.bootstrapPermit, registry, s.public.generations, s.lock) : false;
+        if (!coordinated) await registry.unlock(s.lock); sessions.delete(lease.leaseId);
         return { released: true, quarantined: false };
       });
     }

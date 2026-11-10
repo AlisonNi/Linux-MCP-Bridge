@@ -13,7 +13,7 @@ const { processIdentity } = require('./worker-prototype.cjs');
 const { sampleClock } = require('./worker-activation.cjs');
 const { stagedUnitProperties } = require('./worker-systemd-policy.cjs');
 const { createRegistrationGate } = require('./worker-registration-gate.cjs');
-const { REGISTRATION_POLICY, IR1_REGISTRATION_POLICY, policyMode, registrationMode } = require('./worker-registration-policy.cjs');
+const { REGISTRATION_POLICY, IR1_REGISTRATION_POLICY, LIR1_REGISTRATION_POLICY, RELEASE_COORDINATION, policyMode, registrationMode } = require('./worker-registration-policy.cjs');
 const { createRegistrationTiming } = require('./worker-registration-timing.cjs');
 const BINDING_POLICY = 'pinned-readonly-v1';
 const ENTRY = __filename, ROLES = ['controller', 'guard'], RESERVE = 1505;
@@ -28,8 +28,9 @@ async function once(registry, file, value) {
   const dir = await fs.open(registry.directory, constants.O_RDONLY | constants.O_DIRECTORY);
   try { await dir.sync(); } finally { await dir.close(); }
 }
-function createNativeControlSubmitter({ registry, role, command, clock = sampleClock, bindingPolicy = null, registrationPolicy = null } = {}) {
+function createNativeControlSubmitter({ registry, role, command, clock = sampleClock, bindingPolicy = null, registrationPolicy = null, registrationReleaseCoordination = false, nativeProductPermit } = {}) {
   if (process.platform !== 'linux' || process.getuid() === 0 || !isInstanceRegistry(registry) || !ROLES.includes(role) || typeof command !== 'function' || typeof clock !== 'function' || ![null, BINDING_POLICY].includes(bindingPolicy)) fail('OPTIONS_INVALID');
+  if (typeof registrationReleaseCoordination !== 'boolean' || registrationReleaseCoordination && registrationPolicy !== LIR1_REGISTRATION_POLICY) fail('OPTIONS_INVALID');
   if (registrationPolicy !== null && (!policyMode(registrationPolicy) || bindingPolicy !== BINDING_POLICY)) fail('OPTIONS_INVALID');
   if (![registry.directory, process.execPath, ENTRY].every(cleanPath)) fail('PATH_INVALID');
   let used = false;
@@ -38,6 +39,9 @@ function createNativeControlSubmitter({ registry, role, command, clock = sampleC
       if (used) fail('ALREADY_USED'); used = true;
       if (signal !== undefined && !(signal instanceof AbortSignal)) fail('SIGNAL_INVALID');
       if (signal?.aborted) fail('ABORTED');
+      const scope = nativeProductPermit ? require('./worker-native-product-scope.cjs') : null;
+      const product = scope ? await scope.verifyNativeProductPermit(registry, nativeProductPermit) : null;
+      const policy = product ? scope.nativeProductPolicy(product) : null;
       const original = await nativeLaunchScope(registry, { role, self: true }), now = clock();
       const budget = nativeLaunchBudget(original.owner.clockAnchor, registry.context, now);
       const expected = stagedUnitProperties({ role, remainingMs: budget.remainingMs });
@@ -51,10 +55,10 @@ function createNativeControlSubmitter({ registry, role, command, clock = sampleC
             plan.properties.TimeoutStartUSec <= 0 || plan.properties.TimeoutStartUSec > 1805000000)) fail('PLAN_INVALID');
       const startupUs = (Math.floor(budget.remainingMs) - RESERVE) * 1000;
       if (startupUs <= 0) fail('START_BUDGET_EXHAUSTED');
-      const runtimeUs = role === 'guard' ? 60000000 : Math.min(startupUs, plan.properties.RuntimeMaxUSec);
-      const spec = { version: registrationPolicy ? policyMode(registrationPolicy).requestVersion : bindingPolicy ? 2 : 1, ...(bindingPolicy ? { bindingPolicy } : {}), ...(registrationPolicy ? { registrationPolicy } : {}), role, launchId: original.owner.launchId, generationId: original.entry.generationId, unit: original.entry.unit,
+      const runtimeUs = role === 'guard' ? 60000000 : product ? startupUs + policy.cleanupMs * 1000 : Math.min(startupUs, plan.properties.RuntimeMaxUSec);
+      const spec = { version: registrationPolicy ? policyMode(registrationPolicy).requestVersion : bindingPolicy ? 2 : 1, ...(bindingPolicy ? { bindingPolicy } : {}), ...(registrationPolicy ? { registrationPolicy } : {}), ...(registrationReleaseCoordination ? { releaseCoordination: RELEASE_COORDINATION } : {}), role, launchId: original.owner.launchId, generationId: original.entry.generationId, unit: original.entry.unit,
         context: registry.context, owner: original.owner, dispatch: now, runtimeUs,
-        startupUs: role === 'guard' ? Math.min(startupUs, plan.properties.TimeoutStartUSec) : 1500000 };
+        startupUs: role === 'guard' ? product ? startupUs + policy.guardStartupSlackMs * 1000 : Math.min(startupUs, plan.properties.TimeoutStartUSec) : 1500000 };
       await once(registry, name(role, 'request'), spec);
       const abort = new AbortController(), onAbort = () => abort.abort(); let timer;
       signal?.addEventListener('abort', onAbort, { once: true });
@@ -63,14 +67,14 @@ function createNativeControlSubmitter({ registry, role, command, clock = sampleC
         const left = nativeLaunchBudget(original.owner.clockAnchor, registry.context, fresh);
         if (!same(current, original) || !same(await registry.read(name(role, 'request')), spec) || await registry.read(name(role, 'entered')) ||
             fresh.wallMs < now.wallMs || left.mono < budget.mono || left.mono >= budget.mono + 1500000n ||
-            budget.mono + 1500000n + BigInt(role === 'guard' ? spec.startupUs : runtimeUs) > left.cutoff || signal?.aborted) fail('DISPATCH_CHANGED');
+            budget.mono + 1500000n + BigInt(role === 'guard' ? spec.startupUs : runtimeUs) > left.cutoff + (product ? BigInt(role === 'guard' ? policy.guardStartupSlackMs * 1000 : policy.cleanupMs * 1000) : 0n) || signal?.aborted) fail('DISPATCH_CHANGED');
         const props = ['Type=' + (role === 'guard' ? 'notify' : 'exec'), 'NotifyAccess=' + (role === 'guard' ? 'main' : 'none'),
           'KillMode=control-group', 'SendSIGKILL=yes', 'Restart=no', 'UMask=0077', 'NoNewPrivileges=yes',
           'TimeoutStartSec=' + spec.startupUs + 'us', 'TimeoutStopSec=' + (role === 'guard' ? '5s' : '15s'),
           'RuntimeMaxSec=' + runtimeUs + 'us', 'WorkingDirectory=' + registry.directory, 'Environment=PATH=/usr/bin:/bin',
           'UnsetEnvironment=NODE_OPTIONS NODE_PATH LD_PRELOAD LD_LIBRARY_PATH BASH_ENV ENV'];
         const args = ['--user', '--no-ask-password', '--no-block', '--unit=' + spec.unit, ...props.map(p => '--property=' + p),
-          '--', process.execPath, ENTRY, role, registry.directory];
+          '--', process.execPath, product ? path.join(__dirname, 'worker-native-role.cjs') : ENTRY, role, registry.directory];
         const result = await Promise.race([Promise.resolve().then(() => {
           if (abort.signal.aborted) fail('ABORTED');
           return command('/usr/bin/systemd-run', args, { timeout: 1000, maxBuffer: 4096, encoding: 'utf8', signal: abort.signal,
@@ -90,22 +94,25 @@ function createNativeControlSubmitter({ registry, role, command, clock = sampleC
     }
   });
 }
-function validateControlRequest(spec, initial, registry, role) {
-  if (!spec || Object.keys(spec).sort().join(',') !== (spec.version >= 2 ? 'bindingPolicy,' : '') + 'context,dispatch,generationId,launchId,owner,' + ([3, 4, 5].includes(spec.version) ? 'registrationPolicy,' : '') + 'role,runtimeUs,startupUs,unit,version' ||
+function validateControlRequest(spec, initial, registry, role, product = null) {
+  if (!spec || Object.keys(spec).sort().join(',') !== (spec.version >= 2 ? 'bindingPolicy,' : '') + 'context,dispatch,generationId,launchId,owner,' + ([3, 4, 5].includes(spec.version) ? 'registrationPolicy,' : '') + (Object.hasOwn(spec, 'releaseCoordination') ? 'releaseCoordination,' : '') + 'role,runtimeUs,startupUs,unit,version' ||
+      Object.hasOwn(spec, 'releaseCoordination') && (!registrationMode(spec) || spec.releaseCoordination !== RELEASE_COORDINATION) ||
       ![1, 2, 3, 4, 5].includes(spec.version) || [3, 4, 5].includes(spec.version) && !registrationMode(spec) || spec.version >= 2 && spec.bindingPolicy !== BINDING_POLICY || spec.role !== role || !same(spec.owner, initial.owner) || !same(spec.context, registry.context) ||
       spec.launchId !== initial.owner.launchId || spec.generationId !== initial.entry.generationId || spec.unit !== initial.entry.unit) fail('ENTRY_INVALID');
+  const policy = product ? require('./worker-native-product-scope.cjs').nativeProductPolicy(product) : null;
   const grant = nativeLaunchBudget(initial.owner.clockAnchor, registry.context, spec.dispatch);
   const limit = (Math.floor(grant.remainingMs) - RESERVE) * 1000;
   if (!Number.isSafeInteger(spec.runtimeUs) || spec.runtimeUs <= 0 || !Number.isSafeInteger(spec.startupUs) || spec.startupUs <= 0 ||
-      (role === 'guard' ? spec.runtimeUs !== 60000000 || spec.startupUs > limit : spec.runtimeUs > limit || spec.startupUs !== 1500000)) fail('ENTRY_INVALID');
+      (role === 'guard' ? spec.runtimeUs !== 60000000 || spec.startupUs > limit + (policy ? policy.guardStartupSlackMs * 1000 : 0) : spec.runtimeUs > limit + (policy ? policy.cleanupMs * 1000 : 0) || spec.startupUs !== 1500000)) fail('ENTRY_INVALID');
   return grant;
 }
-async function startNativeControl(role, directory) {
+async function startNativeControl(role, directory, { nativeProduct = false } = {}) {
   if (process.platform !== 'linux' || process.getuid() === 0 || !ROLES.includes(role)) fail('ROLE_INVALID');
   const reporter = createControlRefusalReporter(role);
   const registry = await openNativeWorkerState(directory), initial = await nativeLaunchScope(registry, { role });
   const spec = await registry.read(name(role, 'request')), identity = await processIdentity();
-  const grant = validateControlRequest(spec, initial, registry, role);
+  const product = nativeProduct ? await require('./worker-native-product-scope.cjs').readNativeProduct(registry) : null;
+  const grant = validateControlRequest(spec, initial, registry, role, product);
   if (identity.pid === initial.owner.owner.pid) fail('ENTRY_INVALID');
   const own = { pid: identity.pid, bootId: identity.bootId, startTime: identity.startTime };
   let pinned = null, barrier = null, barrierUsed = false, registration, prepareTiming;
@@ -186,7 +193,7 @@ async function startNativeControl(role, directory) {
       if (closing || req.headers.origin || req.headers['transfer-encoding']) return res.writeHead(404).end();
       const token = req.headers.authorization?.match(/^Bearer ([a-f0-9]{64})$/)?.[1];
       if (!token || !crypto.timingSafeEqual(Buffer.from(token), Buffer.from(initial.workspace.token))) return res.writeHead(404).end();
-      const isRegistration = !!registrationMode(spec) && req.method === 'POST' && ['/prepare-registration', '/finish-registration'].includes(req.url);
+      const isRegistration = !!registrationMode(spec) && req.method === 'POST' && ['/prepare-registration', '/finish-registration', ...(spec.releaseCoordination === RELEASE_COORDINATION ? ['/prepare-registration-release', '/finish-registration-release'] : [])].includes(req.url);
       isBarrier = isRegistration || spec.version >= 2 && req.method === 'POST' && ['/prepare-binding', '/finish-binding'].includes(req.url);
       if (isBarrier) {
         requestStage = isRegistration ? 'registration-request' : 'binding-request';
@@ -287,11 +294,12 @@ function controlBindingHash(observed) {
   return hash([observed.unit, observed.invocationId, observed.processIdentity.pid, observed.processIdentity.bootId,
     observed.processIdentity.startTime, observed.controlGroup, observed.managerHierarchy, observed.killMode]);
 }
-async function inspectNativeControlStart(registry, role, { allowBound = false } = {}) {
+async function inspectNativeControlStart(registry, role, { allowBound = false, nativeProduct = false } = {}) {
   if (!ROLES.includes(role)) fail('ROLE_INVALID');
   const initial = await nativeLaunchScope(registry, { role, self: true, allowBound });
   const spec = await registry.read(name(role, 'request'));
-  validateControlRequest(spec, initial, registry, role);
+  const product = nativeProduct ? await require('./worker-native-product-scope.cjs').readNativeProduct(registry) : null;
+  validateControlRequest(spec, initial, registry, role, product);
   if (allowBound && spec.version < 2) fail('BOUND_POLICY_REQUIRED');
   const now = sampleClock(), current = nativeLaunchBudget(initial.owner.clockAnchor, registry.context, now);
   if (now.wallMs < spec.dispatch.wallMs || current.mono < BigInt(spec.dispatch.monotonicUs)) fail('DISCOVERY_CLOCK_INVALID');

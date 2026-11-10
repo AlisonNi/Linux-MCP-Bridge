@@ -2,6 +2,7 @@
 // Contracts for the 16 coding tools shared by every MCP client.
 const { z } = require('zod');
 const { ACCESS_WINDOW_TOOLS } = require('./access-window.cjs');
+const { commandRecoverySchema } = require('./command-recovery.cjs');
 const text = z.string(), bool = z.boolean(), integer = z.number().int();
 const object = shape => z.object(shape).passthrough();
 const accessWindowSchema = object({ observedAt: text, deadlineKnown: bool,
@@ -44,6 +45,7 @@ const schemas = {
         controller: object({ path: text, sourceId: text.nullable(), version: text.nullable() }) })
         .describe('Separate optional script snapshots captured at server startup; not included in sourceId. pythonClient describes the device reference script, not the client uploaded to an Agent.') }),
     commandPersistence: z.enum(['memory', 'worker-prototype']), jobOwnership: z.literal('workspace'), interactiveShell: bool,
+    commandRecovery: commandRecoverySchema.optional(),
     commandBackend: object({ kind: z.literal('isolated-worker-mcp-v1'), experimental: z.literal(true), workerRuntimeInstanceId: text,
       authorizationExpiresAt: text, explicitMaintenanceHandoff: z.literal(true), processSurvivesDeviceRestart: z.literal(false), automaticReplay: z.literal(false) }).optional(),
     errorContract: object({ toolFailure: text, domainCode: text, category: text, recovery: text, commandFailure: text, transportFailure: text }),

@@ -2,6 +2,7 @@
 // Explicit local prototype. No systemctl implementation, worker launch, command replay,
 // remote tool or production backend selection. Only branded injected managers can execute.
 const fs = require('node:fs/promises');
+const { readProcText } = require('./worker-proc.cjs');
 const path = require('node:path');
 const os = require('node:os');
 const crypto = require('node:crypto');
@@ -83,7 +84,7 @@ async function registrationFor(store) {
   if (r.bindingHash !== hash(store.binding)) fail('WORKER_GUARD_REGISTRATION_INVALID'); return r;
 }
 async function currentBoot(binding) {
-  if ((await fs.readFile('/proc/sys/kernel/random/boot_id', 'utf8')).trim() !== binding.worker.processIdentity.bootId)
+  if ((await readProcText('/proc/sys/kernel/random/boot_id')).trim() !== binding.worker.processIdentity.bootId)
     fail('WORKER_GUARD_BOOT_MISMATCH');
 }
 async function privateSocket(directory, expected) {

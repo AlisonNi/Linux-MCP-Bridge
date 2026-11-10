@@ -45,7 +45,7 @@ async function check(permit, registry, generations) {
       String(stat.dev) !== root.dev || String(stat.ino) !== root.ino) fail('WORKER_BOOTSTRAP_SCOPE_CHANGED');
   return s;
 }
-async function createBootstrapScope({ registry, generations, launchId, registrationId = null } = {}) {
+async function createBootstrapScope({ registry, generations, launchId, registrationId = null, releaseCoordinator = null } = {}) {
   if (!require('./worker-instances.cjs').isInstanceRegistry(registry)) fail('WORKER_BOOTSTRAP_SCOPE_CHANGED');
   const owner = await registry.read('launch-owner.json'), status = await registry.read('launch-status.json');
   const ledger = await registry.inspect(), self = await processIdentity();
@@ -62,6 +62,7 @@ async function createBootstrapScope({ registry, generations, launchId, registrat
       registration.launchId !== launchId || !same(registration.generations, generations))) fail('WORKER_BOOTSTRAP_SCOPE_CHANGED');
   if (registration && !matchesRequests(registration, { controller: await registry.read('native-controller-request.json'),
     guard: await registry.read('native-guard-request.json') })) fail('WORKER_BOOTSTRAP_SCOPE_CHANGED');
+  if (releaseCoordinator !== null && !require('./worker-registration-release.cjs').matchesReleaseCoordinator(releaseCoordinator, registry, registration)) fail('WORKER_BOOTSTRAP_SCOPE_CHANGED');
   const permit = Object.freeze({}), wall = Date.now();
   let budget = Math.min(15000, Date.parse(ledger.context.deadline) - wall);
   if (registration) {
@@ -74,13 +75,13 @@ async function createBootstrapScope({ registry, generations, launchId, registrat
   const issued = { ...(registration ? proofBinding(registration) : { version: 1 }), permitId: crypto.randomUUID(), launchId, contextHash: hash(ledger.context), generations, ...(registration ? { registrationId } : {}) };
   await once(registry, 'bootstrap-issued.json', issued);
   const s = { registry, registration, generations: JSON.parse(JSON.stringify(generations)), owner, issued, wall,
-    untilWall: wall + budget, untilBoot: os.uptime() * 1000 + budget, taken: false, closed: false };
+    untilWall: wall + budget, untilBoot: os.uptime() * 1000 + budget, taken: false, closed: false, releaseCoordinator, releaseUsed: false, releaseDone: false, releaseFailure: null };
   permits.set(permit, s);
-  return Object.freeze({ permit,
+  return Object.freeze({ permit, get releaseFailure() { return s.releaseFailure; },
     async complete(receipt) {
       await check(permit, registry, generations);
       const proof = receipts.get(receipt), ledger = await registry.inspect();
-      if (!s.taken || !proof || proof.permit !== permit || await registry.read('lease.json') || ledger.execution?.state !== 'complete')
+      if (!s.taken || s.releaseCoordinator && !s.releaseDone || !proof || proof.permit !== permit || await registry.read('lease.json') || ledger.execution?.state !== 'complete')
         fail('WORKER_BOOTSTRAP_INCOMPLETE');
       await proof.recheck(); await check(permit, registry, generations);
       await once(registry, 'bootstrap-complete.json', { ...issued, ...proof.summary }); s.closed = true; s.completed = proof;
@@ -101,9 +102,37 @@ async function consumeBootstrapPermit(permit, registry, generations) {
   if (s.taken) fail('WORKER_BOOTSTRAP_PERMIT_USED'); s.taken = true;
   return () => check(permit, registry, generations);
 }
+async function releaseBootstrapLease(permit, registry, generations, lock) {
+  const original = permits.get(permit);
+  if (!original || original.registry !== registry || !same(original.generations, generations)) fail('WORKER_BOOTSTRAP_PERMIT_INVALID');
+  // Default bootstrap path retains its original IO/order and unlock implementation.
+  if (!original.releaseCoordinator) return false;
+  if (original.releaseUsed) fail('WORKER_BOOTSTRAP_PERMIT_USED');
+  original.releaseUsed = true;
+  async function validate() {
+    const s = await check(permit, registry, generations);
+    if (!s.taken || !same(lock.bootstrap, { registrationId: s.issued.registrationId, permitId: s.issued.permitId,
+      launchId: s.issued.launchId, generations: s.generations })) fail('WORKER_BOOTSTRAP_SCOPE_CHANGED');
+    const config = await require('./worker-prototype.cjs').loadPrototype(path.join(registry.directory, 'prototype.json'));
+    if (!config.workspace.enabled || !config.workspace.commands || config.deadline !== Date.parse(registry.context.deadline) ||
+        require('./worker-guard.cjs').authorizationFingerprint(config.workspace, config.deadline) !== registry.context.authorizationHash)
+      fail('WORKER_BOOTSTRAP_SCOPE_CHANGED');
+  }
+  try {
+    await validate();
+    const ledger = await registry.inspect();
+    if (!same(await registry.read('lease.json'), lock) || ledger.execution?.state !== 'complete' ||
+        ledger.execution.leaseId !== lock.leaseId || hash(ledger.entries) !== original.registration.entriesHash) fail('WORKER_BOOTSTRAP_SCOPE_CHANGED');
+    await require('./worker-registration-release.cjs').runReleaseCoordinator(original.releaseCoordinator, registry, lock, ledger, validate);
+    original.releaseDone = true; return true;
+  } catch (error) {
+    const stages = ['capability', 'scope', 'prepare-controller', 'prepare-guard', 'before-unlock', 'unlock', 'after-unlock', 'finish-controller', 'finish-guard', 'final-scope'];
+    original.releaseFailure = stages.includes(error?.releaseStage) ? error.releaseStage : 'scope'; throw error;
+  }
+}
 async function bootstrapReceipt(permit, registry, generations, summary, recheck) {
   const s = await check(permit, registry, generations);
-  if (!s.taken || typeof recheck !== 'function' || summary?.registered !== true ||
+  if (!s.taken || s.releaseCoordinator && !s.releaseDone || typeof recheck !== 'function' || summary?.registered !== true ||
       Object.keys(summary).sort().join(',') !== 'bindingHash,registered,registrationHash' ||
       ![summary.bindingHash, summary.registrationHash].every(v => typeof v === 'string' && /^[a-f0-9]{64}$/.test(v))) fail('WORKER_BOOTSTRAP_INCOMPLETE');
   const receipt = Object.freeze({}); receipts.set(receipt, { permit, summary: Object.freeze({ ...summary }), recheck }); return receipt;
@@ -121,5 +150,5 @@ function isBootstrapAssociation(value, registry) {
   return a?.registry === registry && !s.closed && !s.taken && Date.now() >= s.wall && Date.now() < s.untilWall && os.uptime() * 1000 < s.untilBoot;
 }
 module.exports = { bootstrapAssociation, isBootstrapAssociation,
-  createBootstrapScope, consumeBootstrapPermit, bootstrapReceipt,
+  createBootstrapScope, consumeBootstrapPermit, bootstrapReceipt, releaseBootstrapLease,
   isBootstrapPermit: value => permits.has(value) };

@@ -16,6 +16,7 @@ const CODES = Object.freeze({
   WORKER_PAUSED_LEDGER_DATA_CHANGED: 'LEDGER_DATA', WORKER_PAUSED_LEDGER_UNVERIFIED: 'LEDGER_OBSERVATION',
   WORKER_REGISTRATION_CLOCK_BUDGET: 'CLOCK_BUDGET', WORKER_REGISTRATION_SCOPE_CHANGED: 'REGISTRATION_SCOPE',
   WORKER_REGISTRATION_LEASE_CHANGED: 'REGISTRATION_LEASE', WORKER_REGISTRATION_PROOF_CHANGED: 'REGISTRATION_PROOF',
+  WORKER_REGISTRATION_RELEASE_UNVERIFIED: 'RELEASE_CHECK',
   WORKER_REGISTRATION_UNVERIFIED: 'REGISTRATION_CHECK', WORKER_NATIVE_SCOPE_CHANGED: 'ENTRY_SCOPE',
   WORKER_NATIVE_OWNER_CHANGED: 'OWNER_CHANGED', WORKER_NATIVE_ROOT_CHANGED: 'ROOT_CHANGED',
   WORKER_NATIVE_AUTHORIZATION_CHANGED: 'AUTHORIZATION_CHANGED', WORKER_NATIVE_EXPIRED: 'CLOCK_BUDGET',
@@ -36,6 +37,15 @@ function stateFileDetail(value) {
     if (value && Object.keys(value).sort().join(',') === 'check,point' && typeof point === 'string' &&
         Object.hasOwn(STATE_FILE_POINTS, point) && STATE_FILE_POINTS[point].includes(check))
       return Object.freeze({ point, check });
+  } catch {}
+  return null;
+}
+// Denial-only lease observation. Never a lease identity or recovery permission.
+function leaseObservationDetail(value) {
+  try {
+    const point = value?.point, check = value?.check;
+    if (value && Object.keys(value).sort().join(',') === 'check,point' && point === 'STAT' &&
+        ['TYPE', 'UID', 'MODE', 'LINKS', 'SIZE'].includes(check)) return Object.freeze({ point, check });
   } catch {}
   return null;
 }
@@ -101,6 +111,34 @@ function registrationFailureDiagnostic(error) {
   } catch {}
   return { cause, operationCause };
 }
+// Carry a failed coordinator result through native startup without copying its
+// arbitrary object, messages or identities. This summary is never a permission.
+const REGISTRATION_STAGES = ['scope', 'prepare-controls', 'registering', 'registration', 'finish-controls', 'verification'];
+const REGISTRATION_STEPS = ['coordinator-claim', 'control-scope', 'control-socket', 'control-info', 'shared-scope', 'worker-scope',
+  'native-inspect', 'native-activation', 'registration-claim', 'prepare-control', 'publish-registering', 'bootstrap-prepare',
+  'bootstrap-complete', 'bootstrap-verify', 'finish-control', 'final-proof', 'publish-commit', 'registered-info', 'publish-result'];
+const REGISTRATION_OPERATIONS = ['operation', 'socket-stat', 'socket-attributes', 'barrier-rpc', 'barrier-response', 'proof-read'];
+const RELEASE_STAGES = ['capability', 'scope', 'prepare-controller', 'prepare-guard', 'before-unlock', 'unlock', 'after-unlock', 'finish-controller', 'finish-guard', 'final-scope'];
+const COORDINATOR_REASONS = ['ABORTED', 'CLOCK_REGRESSION', 'DEADLINE_EXCEEDED', 'STEP_TIMEOUT', 'VERIFICATION_OR_OPERATION_REJECTED'];
+function registrationResultDiagnostic(result) {
+  try {
+    if (result?.version !== 1 || result.status !== 'unverified' || result.registrationVerified !== false ||
+        result.readyNotificationSent !== false || result.controllerAdmitted !== false || result.deploymentReady !== false) return null;
+    const d = result.diagnostic, stage = result.failureStage, step = d?.step, role = d?.role, operation = d?.operation,
+      reason = d?.reason, cause = d?.cause, operationCause = d?.operationCause, elapsedMs = d?.elapsedMs, releaseStage = d?.releaseStage;
+    const phase = source => Object.freeze(Object.fromEntries(ROLES.map(role => {
+      const value = source?.[role]; return [role, [true, false, 'unknown'].includes(value) ? value : 'unknown'];
+    })));
+    return Object.freeze({ stage: REGISTRATION_STAGES.includes(stage) ? stage : 'unknown',
+      ...(REGISTRATION_OPERATIONS.includes(operation) ? { operation } : {}),
+      ...(RELEASE_STAGES.includes(releaseStage) ? { releaseStage } : {}),
+      step: REGISTRATION_STEPS.includes(step) ? step : 'unknown', role: ['worker', ...ROLES].includes(role) ? role : null,
+      reason: COORDINATOR_REASONS.includes(reason) ? reason : 'VERIFICATION_OR_OPERATION_REJECTED',
+      cause: REGISTRATION_CAUSES.has(cause) ? cause : 'OTHER', operationCause: REGISTRATION_CAUSES.has(operationCause) ? operationCause : 'OTHER',
+      elapsedMs: Number.isSafeInteger(elapsedMs) && elapsedMs >= 0 && elapsedMs <= 60000 ? elapsedMs : null,
+      prepared: phase(result.prepared), finished: phase(result.finished) });
+  } catch { return null; }
+}
 // Consume asynchronous fd errors as well as synchronous failures: logging must
 // not bypass the caller's original stop/cleanup path when stderr is closed.
 const writeRefusal = line => require('node:fs').write(2, line, () => {});
@@ -118,6 +156,9 @@ function createControlRefusalReporter(role, write = writeRefusal) {
     if (LEDGER_REASONS.includes(reason)) {
       try { const detail = ledgerObservationDetail(error?.ledgerObservation); if (detail) record.ledgerObservation = detail; } catch {}
     }
+    if (reason === 'ENTRY_SCOPE') {
+      try { const detail = leaseObservationDetail(error?.leaseObservation); if (detail) record.leaseObservation = detail; } catch {}
+    }
     try { write(PREFIX + JSON.stringify(record) + '\n'); } catch {} // Logging must never block the original stop path.
   } });
 }
@@ -125,8 +166,8 @@ function parseControlRefusal(line) {
   if (typeof line !== 'string' || Buffer.byteLength(line) > 512 || !line.startsWith(PREFIX)) return null;
   try {
     const r = JSON.parse(line.slice(PREFIX.length));
-    const keys = Object.keys(r).sort().join(','), hasDetail = Object.hasOwn(r, 'stateFile'), hasLedger = Object.hasOwn(r, 'ledgerObservation');
-    if (keys !== (hasDetail ? 'phase,reason,role,stage,stateFile,version' : hasLedger ? 'ledgerObservation,phase,reason,role,stage,version' : 'phase,reason,role,stage,version') || r.version !== 1 ||
+    const keys = Object.keys(r).sort().join(','), hasDetail = Object.hasOwn(r, 'stateFile'), hasLedger = Object.hasOwn(r, 'ledgerObservation'), hasLease = Object.hasOwn(r, 'leaseObservation');
+    if (keys !== (hasDetail ? 'phase,reason,role,stage,stateFile,version' : hasLedger ? 'ledgerObservation,phase,reason,role,stage,version' : hasLease ? 'leaseObservation,phase,reason,role,stage,version' : 'phase,reason,role,stage,version') || r.version !== 1 ||
         !ROLES.includes(r.role) || !STAGES.includes(r.stage) || !PHASES.includes(r.phase) || !REASONS.includes(r.reason)) return null;
     if (hasDetail) {
       const detail = stateFileDetail(r.stateFile);
@@ -138,7 +179,12 @@ function parseControlRefusal(line) {
       if (!LEDGER_REASONS.includes(r.reason) || !detail) return null;
       r.ledgerObservation = detail;
     }
+    if (hasLease) {
+      const detail = leaseObservationDetail(r.leaseObservation);
+      if (r.reason !== 'ENTRY_SCOPE' || !detail) return null;
+      r.leaseObservation = detail;
+    }
     return Object.freeze(r);
   } catch { return null; }
 }
-module.exports = { createControlRefusalReporter, parseControlRefusal, registrationFailureDiagnostic };
+module.exports = { createControlRefusalReporter, parseControlRefusal, registrationFailureDiagnostic, registrationResultDiagnostic };

@@ -30,10 +30,20 @@ async function loadConfig(file = process.env.LOCALBRIDGE_CONFIG_PATH || defaultP
       const expiry = Date.parse(w.expiresAt);
       if (!Number.isFinite(expiry) || new Date(expiry).toISOString() !== w.expiresAt) throw new Error('CONFIG_INVALID: public expiry');
     } else if (w.expiresAt !== undefined) throw new Error('CONFIG_INVALID: expiry requires public mode');
-    const root = await fs.realpath(w.root);
-    if (!(await fs.stat(root)).isDirectory() || root === path.parse(root).root || root === os.homedir()) throw new Error('CONFIG_INVALID: share a specific project directory');
-    const configDir = path.dirname(await fs.realpath(file));
-    if (root === configDir || configDir.startsWith(root + path.sep)) throw new Error('CONFIG_INVALID: do not share credential directory');
+    // An unreachable root (for example an unmounted external drive) isolates its
+    // own entry instead of taking down every other share and the local CLI.
+    // Structural refusals stay fatal; only filesystem resolution may skip.
+    let root;
+    try {
+      root = await fs.realpath(w.root);
+      if (!(await fs.stat(root)).isDirectory() || root === path.parse(root).root || root === os.homedir()) throw new Error('CONFIG_INVALID: share a specific project directory');
+      const configDir = path.dirname(await fs.realpath(file));
+      if (root === configDir || configDir.startsWith(root + path.sep)) throw new Error('CONFIG_INVALID: do not share credential directory');
+    } catch (error) {
+      if (String(error.message).startsWith('CONFIG_INVALID:') || !['ENOENT', 'ENOTDIR', 'EACCES', 'EPERM', 'ELOOP', 'ESTALE'].includes(error.code)) throw error;
+      ids.add(w.id); tokens.add(w.token);
+      continue;
+    }
     ids.add(w.id); tokens.add(w.token);
     workspaces.push({ id: w.id, name: w.name, root, token: w.token, enabled: w.enabled, write: w.write,
       commands: policy.enabled, shell: data.version === 2 && w.shell, commandMode: policy.mode, legacyConfig: data.version === 1, desktop,
@@ -46,4 +56,23 @@ function matchWorkspace(workspaces, token) {
   return workspaces.find(w => w.enabled && (!w.publicReadOnly || Date.parse(w.expiresAt) > Date.now()) &&
     crypto.timingSafeEqual(Buffer.from(w.token), Buffer.from(token))) || null;
 }
-module.exports = { loadConfig, defaultPath, matchWorkspace };
+// Reports entries whose root cannot currently be resolved, so the local CLI can
+// explain an isolated share and the owner can repair the config. Guidance only:
+// never replaces loadConfig validation and never grants access.
+async function missingWorkspaceRoots(file = process.env.LOCALBRIDGE_CONFIG_PATH || defaultPath()) {
+  const st = await fs.lstat(file);
+  if (!st.isFile() || st.isSymbolicLink()) throw new Error('CONFIG_INVALID: regular config file required');
+  const data = JSON.parse(await fs.readFile(file, 'utf8'));
+  if (!data || !Array.isArray(data.workspaces)) return [];
+  const missing = [];
+  for (const w of data.workspaces) {
+    let reachable = true;
+    try {
+      const root = await fs.realpath(w.root);
+      reachable = (await fs.stat(root)).isDirectory() && root !== path.parse(root).root && root !== os.homedir();
+    } catch { reachable = false; }
+    if (!reachable) missing.push({ id: w?.id, name: w?.name, root: w?.root, enabled: w?.enabled === true });
+  }
+  return missing;
+}
+module.exports = { loadConfig, defaultPath, matchWorkspace, missingWorkspaceRoots };

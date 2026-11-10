@@ -12,13 +12,14 @@ const { authorizationFingerprint } = require('./worker-guard.cjs');
 const { sampleClock, createActivationAnchor } = require('./worker-activation.cjs');
 const { stagedUnitProperties } = require('./worker-systemd-policy.cjs');
 const { createNativeWorkerSubmitter } = require('./worker-submission.cjs');
-const { createNativeControlSubmitter, BINDING_POLICY, REGISTRATION_POLICY } = require('./worker-native-control.cjs');
+const { createNativeControlSubmitter, BINDING_POLICY } = require('./worker-native-control.cjs');
 const { createNativeWorkerReadiness } = require('./worker-readiness.cjs');
 const { createControlPairBinding } = require('./worker-control-pair.cjs');
 const { createControlRegistration } = require('./worker-control-registration.cjs');
 const { createInstanceProtocol } = require('./worker-instance-events.cjs');
 const { attachPrototypeBackend } = require('./worker-mcp.cjs');
-const { policyMode } = require('./worker-registration-policy.cjs');
+const { registrationResultDiagnostic } = require('./worker-control-diagnostics.cjs');
+const { policyMode, LIR1_REGISTRATION_POLICY } = require('./worker-registration-policy.cjs');
 const fail = () => { throw new Error('WORKER_NATIVE_STARTUP_UNVERIFIED'); };
 const hash = v => crypto.createHash('sha256').update(JSON.stringify(v)).digest('hex');
 async function once(registry, name, value) {
@@ -32,14 +33,17 @@ async function once(registry, name, value) {
     const dir = await fs.open(registry.directory, 'r'); try { await dir.sync(); } finally { await dir.close(); }
   } finally { await h?.close(); await fs.unlink(temp).catch(e => { if (e.code !== 'ENOENT') throw e; }); }
 }
-function createNativeStartup({ registry, driver, command, registrationPolicy = REGISTRATION_POLICY } = {}) {
-  if (!isInstanceRegistry(registry) || !isSystemdInstanceDriver(driver) || typeof command !== 'function' || !policyMode(registrationPolicy))
+// Select coordination only for this composition's v5 default. Explicit old
+// policies and the independent submitter/coordinator factories keep their defaults.
+function createNativeStartup({ registry, driver, command, registrationPolicy = LIR1_REGISTRATION_POLICY, registrationReleaseCoordination = registrationPolicy === LIR1_REGISTRATION_POLICY, nativeProduct } = {}) {
+  if (!isInstanceRegistry(registry) || !isSystemdInstanceDriver(driver) || typeof command !== 'function' || !policyMode(registrationPolicy) || typeof registrationReleaseCoordination !== 'boolean' || registrationReleaseCoordination && registrationPolicy !== LIR1_REGISTRATION_POLICY)
     throw new Error('WORKER_NATIVE_STARTUP_OPTIONS_INVALID');
+  if (nativeProduct && (registrationPolicy !== LIR1_REGISTRATION_POLICY || typeof nativeProduct.transportDirectory !== 'string' || typeof nativeProduct.secret !== 'string')) fail();
   let used = false;
   return Object.freeze({ deploymentReady: false,
     async start() {
       if (used) throw new Error('WORKER_NATIVE_STARTUP_ALREADY_USED'); used = true;
-      let stage = 'preflight', owner, status, claimed = false;
+      let stage = 'preflight', owner, status, registrationFailure, claimed = false;
       const origin = sampleClock(), context = registry.context, abort = new AbortController(); let last = origin;
       const untilWall = Math.min(origin.wallMs + 45000, Date.parse(context.deadline));
       const untilMono = BigInt(origin.monotonicUs) + BigInt(Math.max(0, untilWall - origin.wallMs)) * 1000n;
@@ -97,6 +101,7 @@ function createNativeStartup({ registry, driver, command, registrationPolicy = R
         const generations = Object.fromEntries(ROLES.map(role => [role, entries[role].generationId]));
         status = { version: 2, mode: 'staged-guard', launchId: owner.launchId, phase: 'starting', generations };
         await once(registry, 'launch-status.json', status);
+        const nativeProductPermit = nativeProduct ? await require('./worker-native-product-scope.cjs').issueNativeProduct(registry, nativeProduct.transportDirectory, nativeProduct.secret) : undefined;
         for (const role of ['worker', 'controller', 'guard']) {
           stage = 'submit-' + role; await check();
           const remainingMs = Math.floor(Date.parse(context.deadline) - Date.now());
@@ -106,7 +111,7 @@ function createNativeStartup({ registry, driver, command, registrationPolicy = R
             generationId: plan.generationId, role, planHash: hash(plan), identityVerified: false });
           attempted.push(role); queued[role] = 'unknown';
           const submitter = role === 'worker' ? createNativeWorkerSubmitter({ registry, command }) :
-            createNativeControlSubmitter({ registry, role, command, bindingPolicy: BINDING_POLICY, registrationPolicy });
+            createNativeControlSubmitter({ registry, role, command, bindingPolicy: BINDING_POLICY, registrationPolicy, registrationReleaseCoordination, nativeProductPermit });
           const result = await bounded(() => submitter.submit(plan, { signal: abort.signal }), 2500);
           if (result.status !== 'queued' || result.identityVerified !== false || result.readinessVerified !== false || result.deploymentReady !== false) fail();
           queued[role] = true; stage = 'entry-' + role; await bounded(() => entered(role), 1800);
@@ -124,7 +129,7 @@ function createNativeStartup({ registry, driver, command, registrationPolicy = R
         // The registration helper owns its <=15s window. Do not start one that
         // could outlive this composition's shorter process-relative budget.
         if (Number(untilMono - process.hrtime.bigint() / 1000n) / 1000 < 16000 && untilWall < Date.parse(context.deadline)) fail();
-        const registration = createControlRegistration({ registry, driver, registrationPolicy, prepare: async ({ permit, generations: ids }) => {
+        const registration = createControlRegistration({ registry, driver, registrationPolicy, registrationReleaseCoordination, prepare: async ({ permit, generations: ids }) => {
           // Status transition belongs only to the existing RG1 helper.
           const backend = await attachPrototypeBackend({ configPath: path.join(registry.directory, 'prototype.json'),
             socketPath: path.join(registry.directory, 'worker.sock'), expectedRuntimeInstanceId: context.workerRuntimeInstanceId, until: context.deadline });
@@ -135,16 +140,16 @@ function createNativeStartup({ registry, driver, command, registrationPolicy = R
         // RG1 has its own exact phase/clock checks. The immutable starting
         // snapshot must not be checked against its authorized registering state.
         const result = await registration.register();
-        if (result.status !== 'verified' || result.registrationVerified !== true) fail();
+        if (result.status !== 'verified' || result.registrationVerified !== true) { registrationFailure = registrationResultDiagnostic(result); fail(); }
         status = { ...status, phase: 'registering' }; await check();
         const outcome = { version: 1, status: 'verified', snapshotOnly: true, observedAt: new Date().toISOString(), deadline: context.deadline, launchId: owner.launchId, attempted, queueAcknowledged: queued, bound,
           startupRegisteredVerified: true, registrationId: result.registrationId, readyNotificationSent: false,
           controllerAdmitted: false, cleanupVerified: false, deploymentReady: false };
         await once(registry, 'native-startup-result.json', outcome); return Object.freeze(outcome);
-      } catch {
+      } catch (error) {
         abort.abort();
         const outcome = { version: 1, status: 'unverified', ...(owner ? { launchId: owner.launchId } : {}), attempted, queueAcknowledged: queued, bound,
-          failureStage: stage, startupRegisteredVerified: false, readyNotificationSent: false, controllerAdmitted: false,
+          failureStage: stage, failureCode: /^WORKER_[A-Z_]+$/.test(error.code || error.message) ? error.code || error.message : 'UNVERIFIED', ...(registrationFailure ? { registrationFailure } : {}), startupRegisteredVerified: false, readyNotificationSent: false, controllerAdmitted: false,
           cleanupVerified: false, deploymentReady: false };
         if (claimed) await once(registry, 'native-startup-result.json', outcome).catch(() => {});
         return Object.freeze(outcome);

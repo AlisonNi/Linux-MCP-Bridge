@@ -11,7 +11,7 @@ const { parseGroups, parseUnit, PROPERTIES } = require('../scripts/worker-deploy
 const { createActivationVerifier, sampleClock, parseSystemdDurationUs } = require('./worker-activation.cjs');
 const { LIMITS } = require('./worker-systemd-policy.cjs');
 const execute = promisify(execFile);
-const drivers = new WeakSet();
+const drivers = new WeakSet(), nativeDrivers = new WeakMap();
 const EXTRA = ['Transient', 'SendSIGKILL', 'UMask'];
 const STAGED = ['Type', 'NotifyAccess', 'TimeoutStartUSec'];
 const ACTIVATION = ['SubState', 'InactiveExitTimestampMonotonic', 'ActiveEnterTimestampMonotonic'];
@@ -40,24 +40,24 @@ function parse(textValue, unit, extra = EXTRA) {
   if (extra.some(key => !seen.has(key))) fail('WORKER_SYSTEMD_UNIT_UNVERIFIED');
   return result;
 }
-function policy(unit, staged) {
+function policy(unit, staged, nativeProduct = false) {
   const guard = unit.Id.startsWith('localbridge-guard-v2-');
   if (unit.LoadState !== 'loaded' || unit.Transient !== 'yes' || unit.UnitFileState !== 'transient' ||
       unit.KillMode !== 'control-group' || unit.SendSIGKILL !== 'yes' || unit.Restart !== 'no' ||
       unit.NoNewPrivileges !== 'yes' || unit.UMask !== '0077' || unit.BindsTo || unit.PartOf ||
       unit.Requires.split(/\s+/).filter(Boolean).some(name => !['basic.target', 'sysinit.target'].includes(name)) ||
-      duration(unit.TimeoutStopUSec) > (guard ? 5000 : 15000) || duration(unit.RuntimeMaxUSec) > (guard ? 60000 : 1800000))
+      duration(unit.TimeoutStopUSec) > (guard ? 5000 : 15000) || duration(unit.RuntimeMaxUSec) > (guard ? 60000 : nativeProduct && unit.Id.startsWith('localbridge-controller-v2-') ? 1845000 : 1800000))
     fail('WORKER_SYSTEMD_POLICY_UNVERIFIED');
   if (staged && guard && (unit.Type !== 'notify' || unit.NotifyAccess !== 'main' ||
       duration(unit.TimeoutStartUSec) > LIMITS.windowMs + LIMITS.guardStartSlackMs))
     fail('WORKER_SYSTEMD_STAGED_POLICY_UNVERIFIED');
 }
 
-function createSystemdInstanceDriver({ registry, allowStop = false, guardSelfObservation = false, stagedGuardPolicy = false, command = execute,
+function createSystemdInstanceDriver({ registry, allowStop = false, guardSelfObservation = false, stagedGuardPolicy = false, nativeProduct = false, command = execute,
   activationClock = sampleClock, readText = file => fs.readFile(file, 'utf8'), readdir = dir => fs.readdir(dir, { withFileTypes: true }) } = {}) {
   if (!isInstanceRegistry(registry) || typeof allowStop !== 'boolean' || typeof guardSelfObservation !== 'boolean' || typeof stagedGuardPolicy !== 'boolean' || typeof command !== 'function' ||
-      typeof activationClock !== 'function' || typeof readText !== 'function' || typeof readdir !== 'function') fail('WORKER_SYSTEMD_OPTIONS_INVALID');
-  const controlVerifiers = new Map();
+      typeof nativeProduct !== 'boolean' || nativeProduct && !stagedGuardPolicy || typeof activationClock !== 'function' || typeof readText !== 'function' || typeof readdir !== 'function') fail('WORKER_SYSTEMD_OPTIONS_INVALID');
+  const controlVerifiers = new Map(), terminalStops = new WeakMap();
   const uid = process.getuid(); let busy = false, activationOwner, activationVerifier;
   async function operation(fn) {
     if (busy) fail('WORKER_SYSTEMD_BUSY'); busy = true;
@@ -175,7 +175,13 @@ function createSystemdInstanceDriver({ registry, allowStop = false, guardSelfObs
     await scope(expected, check);
     const gone = before.LoadState === 'not-found';
     if (!gone) {
-      policy(before, stagedGuardPolicy);
+      policy(before, stagedGuardPolicy, nativeProduct);
+      if (nativeProduct) {
+        await require('./worker-native-product-scope.cjs').readNativeProduct(registry);
+        const spec = await registry.read('native-' + entry.role + '-request.json');
+        if (parseSystemdDurationUs(before.RuntimeMaxUSec) !== BigInt(entry.role === 'worker' ? spec.runtimeMaxUs : spec.runtimeUs))
+          fail('WORKER_SYSTEMD_POLICY_UNVERIFIED');
+      }
       const inactiveCleared = !alive && empty && ['inactive', 'failed'].includes(before.ActiveState) &&
         !before.InvocationID && !before.ControlGroup && before.MainPID === '0';
       if (!inactiveCleared && (before.InvocationID !== expected.invocationId || before.ControlGroup && before.ControlGroup !== expected.controlGroup ||
@@ -208,7 +214,7 @@ function createSystemdInstanceDriver({ registry, allowStop = false, guardSelfObs
         const initial = await inspectNativeWorkerStart(registry); check();
         const expected = { unit: initial.entry.unit, processIdentity: initial.entered.processIdentity };
         const before = await query(expected, check, until, true);
-        policy(before, true);
+        policy(before, true, nativeProduct);
         const own = parseGroups(text(await readText('/proc/self/cgroup')));
         const prefix = `/user.slice/user-${uid}.slice/user@${uid}.service/`;
         if (before.Type !== 'exec' || before.NotifyAccess !== 'none' || before.ActiveState !== 'active' || before.SubState !== 'running' ||
@@ -233,9 +239,9 @@ function createSystemdInstanceDriver({ registry, allowStop = false, guardSelfObs
       if (!['controller', 'guard'].includes(role)) return Promise.reject(new Error('WORKER_SYSTEMD_ROLE_INVALID'));
       return operation(async (check, until) => {
         const { inspectNativeControlStart } = require('./worker-native-control.cjs');
-        const initial = await inspectNativeControlStart(registry, role); check();
+        const initial = await inspectNativeControlStart(registry, role, { nativeProduct }); check();
         const expected = { unit: initial.entry.unit, processIdentity: initial.entered.processIdentity };
-        const before = await query(expected, check, until, true); policy(before, true);
+        const before = await query(expected, check, until, true); policy(before, true, nativeProduct);
         const guard = role === 'guard', own = parseGroups(text(await readText('/proc/self/cgroup')));
         const prefix = `/user.slice/user-${uid}.slice/user@${uid}.service/`;
         if (before.Type !== (guard ? 'notify' : 'exec') || before.NotifyAccess !== (guard ? 'main' : 'none') ||
@@ -251,22 +257,23 @@ function createSystemdInstanceDriver({ registry, allowStop = false, guardSelfObs
         const observed = { unit: expected.unit, invocationId: before.InvocationID, processIdentity: expected.processIdentity,
           controlGroup: before.ControlGroup, managerHierarchy: own.managerHierarchy, killMode: 'control-group' };
         if (!await processAlive(observed, check) || await groupEmpty(observed, check)) fail('WORKER_SYSTEMD_DISCOVERY_PROCESS_UNVERIFIED');
-        const after = await query(expected, check, until, true), final = await inspectNativeControlStart(registry, role); check();
+        const after = await query(expected, check, until, true), final = await inspectNativeControlStart(registry, role, { nativeProduct }); check();
         if (!same(before, after) || !same(initial, final) || !await processAlive(observed, check)) fail('WORKER_SYSTEMD_DISCOVERY_SNAPSHOT_CHANGED');
         let saved = controlVerifiers.get(role);
         if (saved && (!same(saved.owner, initial.owner) || saved.requestHash !== initial.requestHash)) fail('WORKER_SYSTEMD_ACTIVATION_SCOPE_CHANGED');
         if (!saved) {
           saved = { owner: initial.owner, requestHash: initial.requestHash,
-            verifier: createActivationVerifier({ anchor: initial.owner.clockAnchor, context: registry.context }) };
+            verifier: nativeProduct ? require('./worker-native-product-scope.cjs').nativeActivationVerifier({ anchor: initial.owner.clockAnchor, context: registry.context }) : createActivationVerifier({ anchor: initial.owner.clockAnchor, context: registry.context }) };
           controlVerifiers.set(role, saved);
         }
         const phase = guard ? 'standby' : 'running';
-        saved.verifier.verify({ role, phase, unit: before, sample: activationClock() }); check();
+        if (nativeProduct) { await require('./worker-native-product-scope.cjs').readNativeProduct(registry); saved.verifier({ role, phase, unit: before, sample: activationClock() }); }
+        else saved.verifier.verify({ role, phase, unit: before, sample: activationClock() }); check();
         return Object.freeze({ observed, requestHash: initial.requestHash, generationId: initial.entry.generationId,
           role, phase, phaseVerified: true, bound: false, readinessVerified: false, deploymentReady: false });
       });
     },
-    verifyActivation(expected, { phase = 'running' } = {}) {
+    verifyActivation(expected, { phase = 'running', terminalExecution, terminalPermit } = {}) {
       if (!stagedGuardPolicy) return Promise.reject(new Error('WORKER_SYSTEMD_ACTIVATION_DISABLED'));
       return operation(async (check, until) => {
         const entry = await scope(expected, check), owner = await registry.read('launch-owner.json');
@@ -278,7 +285,7 @@ function createSystemdInstanceDriver({ registry, allowStop = false, guardSelfObs
           fail('WORKER_SYSTEMD_ACTIVATION_SCOPE_CHANGED');
         await checkActivationOwner(owner, check);
         if (!activationVerifier) {
-          activationVerifier = createActivationVerifier({ anchor: owner.clockAnchor, context: registry.context });
+          activationVerifier = nativeProduct ? require('./worker-native-product-scope.cjs').nativeActivationVerifier({ anchor: owner.clockAnchor, context: registry.context }) : createActivationVerifier({ anchor: owner.clockAnchor, context: registry.context });
           activationOwner = owner;
         }
         const current = await inspect(expected, check, until);
@@ -292,10 +299,42 @@ function createSystemdInstanceDriver({ registry, allowStop = false, guardSelfObs
         if (!same(await registry.read('launch-owner.json'), owner) || !same(await registry.read('launch-status.json'), status))
           fail('WORKER_SYSTEMD_ACTIVATION_SCOPE_CHANGED');
         await checkActivationOwner(owner, check);
-        policy(before, true); check();
+        policy(before, true, nativeProduct); check();
+        if (nativeProduct) {
+          await require('./worker-native-product-scope.cjs').readNativeProduct(registry);
+          if (terminalExecution) await require('./worker-terminal.cjs').verifyNativeTerminalAction(registry, terminalExecution, terminalPermit, expected, 'ready');
+          return activationVerifier({ role: entry.role, phase, unit: before, sample: activationClock(), cleanup: !!terminalExecution });
+        }
         return activationVerifier.verify({ role: entry.role, phase, unit: before, sample: activationClock() });
       });
     },
+    ...(nativeProduct ? {
+      // Separate authority path: ordinary stop() still requires kind=execution.
+      stopTerminal(expected, { execution, permit, executionId, reason, signal } = {}) {
+        return operation(async (check, until) => {
+          const verify = () => require('./worker-terminal.cjs').verifyNativeTerminalAction(registry, execution, permit, expected, 'stop', { executionId, reason });
+          if (signal?.aborted || expected?.processIdentity?.pid === process.pid) fail('WORKER_SYSTEMD_SELF_STOP_REFUSED');
+          await verify(); const current = await inspect(expected, check, until);
+          if (current.unit === null) return { matched: true, stopped: true };
+          await verify(); await scope(expected, check); check();
+          let stops = terminalStops.get(execution); if (!stops) { stops = new Set(); terminalStops.set(execution, stops); }
+          if (stops.has(expected.unit)) fail('WORKER_SYSTEMD_STOP_ALREADY_ATTEMPTED');
+          stops.add(expected.unit); // Lost ACK or cancellation consumes this generation forever.
+          if (signal?.aborted) fail('WORKER_SYSTEMD_STOP_UNCERTAIN');
+          try {
+            const answer = await command('/usr/bin/systemctl', ['--user', '--no-block', 'stop', expected.unit],
+              { timeout: Math.max(1, Math.ceil(until - performance.now())), maxBuffer: 4096, encoding: 'utf8', signal });
+            if (!answer || typeof answer.stdout !== 'string' || typeof answer.stderr !== 'string' || answer.signal ||
+                answer.exitCode !== undefined && answer.exitCode !== 0 || answer.code !== undefined && answer.code !== 0 ||
+                Buffer.byteLength(answer.stdout) + Buffer.byteLength(answer.stderr) > 4096) fail('WORKER_SYSTEMD_STOP_UNCERTAIN');
+          }
+          catch { fail('WORKER_SYSTEMD_STOP_UNCERTAIN'); }
+          check(); await verify();
+          // Submission acknowledged, NOT proof of process/group exit.
+          return { matched: true, submitted: true, stopped: false };
+        });
+      }
+    } : {}),
     stop(expected, { reason = 'stop', leaseId, generations } = {}) {
       if (expected?.processIdentity?.pid === process.pid) return Promise.reject(new Error('WORKER_SYSTEMD_SELF_STOP_REFUSED'));
       if (!allowStop) return Promise.reject(new Error('WORKER_SYSTEMD_STOP_DISABLED'));
@@ -316,6 +355,6 @@ function createSystemdInstanceDriver({ registry, allowStop = false, guardSelfObs
       });
     }
   });
-  drivers.add(driver); return driver;
+  drivers.add(driver); if (nativeProduct) nativeDrivers.set(driver, registry); return driver;
 }
-module.exports = { createSystemdInstanceDriver, isSystemdInstanceDriver: driver => drivers.has(driver) };
+module.exports = { isNativeProductDriver: (driver, registry) => nativeDrivers.has(driver) && nativeDrivers.get(driver) === registry, createSystemdInstanceDriver, isSystemdInstanceDriver: driver => drivers.has(driver) };

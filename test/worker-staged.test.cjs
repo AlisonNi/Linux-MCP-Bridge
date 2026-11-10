@@ -311,3 +311,49 @@ for (const backwards of ['wall', 'boot']) test(`owner bridge: ${backwards} rollb
   await assert.rejects(f.proxy.snapshot(lease), /BUDGET_EXPIRED/);
   assert.equal(f.calls.length, 0); assert.ok(await f.registry.read('lease.json'));
 });
+
+test('owner bridge: later mutation of the caller generation map cannot retarget the original bridge', async t => {
+  const f = await bridgeModel(t), pinned = copy(f.generations);
+  f.generations.guard = crypto.randomUUID();
+  const lease = await f.proxy.acquire(pinned);
+  assert.deepEqual(lease.generations, pinned);
+  await assert.rejects(f.proxy.acquire(f.generations), /SCOPE_CHANGED|ACTION_UNVERIFIED/);
+  assert.equal((await f.proxy.finish(lease, { verified: true })).released, true);
+});
+test('owner bridge: request identity is snapshotted before asynchronous scope verification', async t => {
+  const f = await bridgeModel(t), lease = await f.proxy.acquire(f.generations);
+  const q = { id: crypto.randomUUID(), method: 'stop', params: { role: 'worker', lease, reason: 'stop' } }, originalRequest = copy(q);
+  const inspect = f.registry.inspect; let release, entered, first = true;
+  const waiting = new Promise(resolve => { entered = resolve; }), proceed = new Promise(resolve => { release = resolve; });
+  f.registry.inspect = async function(...args) { if (first) { first = false; entered(); await proceed; } return inspect.apply(this, args); };
+  t.after(() => { f.registry.inspect = inspect; release(); });
+  const pending = f.bridge.handle(q); await waiting; q.params.role = 'controller'; release();
+  const reply = await pending; assert.equal(reply.ok, true);
+  const duplicate = await f.bridge.handle(originalRequest);
+  assert.deepEqual(duplicate, reply); assert.deepEqual(f.calls, [f.entries.worker.unit]);
+  assert.equal((await f.proxy.finish(lease, { verified: true })).released, true);
+});
+test('owner bridge: nested lease data cannot mutate after request admission but before use', async t => {
+  const f = await bridgeModel(t), lease = await f.proxy.acquire(f.generations);
+  const q = { id: crypto.randomUUID(), method: 'snapshot', params: { lease: copy(lease) } };
+  const inspect = f.registry.inspect; let release, entered, first = true;
+  const waiting = new Promise(resolve => { entered = resolve; }), proceed = new Promise(resolve => { release = resolve; });
+  f.registry.inspect = async function(...args) { if (first) { first = false; entered(); await proceed; } return inspect.apply(this, args); };
+  t.after(() => { f.registry.inspect = inspect; release(); });
+  const pending = f.bridge.handle(q); await waiting; q.params.lease.generations.worker = crypto.randomUUID(); release();
+  const reply = await pending; assert.equal(reply.ok, true); assert.equal(reply.value.worker.running, true);
+  assert.equal((await f.proxy.finish(lease, { verified: true })).released, true);
+});
+
+test('owner bridge: malformed generations and unencodable requests fail before actions or cache growth', async t => {
+  const f = await bridgeModel(t);
+  for (const generations of [null, {}, { ...f.generations, extra: crypto.randomUUID() }, { ...f.generations, worker: 'bad' }])
+    assert.throws(() => createOwnerBridge({ ...f, guardIdentity: f.guard.identity, generations }), /GENERATIONS_INVALID/);
+  const lease = await f.proxy.acquire(f.generations), count = f.bridge.status().cachedRequests;
+  const cyclic = { id: crypto.randomUUID(), method: 'snapshot', params: { lease: {} } }; cyclic.params.lease.self = cyclic;
+  const extra = { id: crypto.randomUUID(), method: 'stop', params: { role: 'worker', lease, reason: 'stop', extra: undefined } };
+  const large = { id: crypto.randomUUID(), method: 'snapshot', params: { lease: { text: 'x'.repeat(16385) } } };
+  for (const q of [cyclic, extra, large]) await assert.rejects(f.bridge.handle(q), /REQUEST_INVALID/);
+  assert.equal(f.bridge.status().cachedRequests, count); assert.equal(f.calls.length, 0);
+  assert.equal((await f.proxy.finish(lease, { verified: true })).released, true);
+});

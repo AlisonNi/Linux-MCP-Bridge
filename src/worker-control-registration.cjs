@@ -5,7 +5,7 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const { isDeepStrictEqual: same } = require('node:util');
 const { isInstanceRegistry } = require('./worker-instances.cjs');
-const { isSystemdInstanceDriver } = require('./worker-systemd.cjs');
+const { isNativeProductDriver, isSystemdInstanceDriver } = require('./worker-systemd.cjs');
 const { inspectNativeControlStart, REGISTRATION_POLICY } = require('./worker-native-control.cjs');
 const { policyMode, registrationMode, matchesRequests, commitRecord } = require('./worker-registration-policy.cjs');
 const { sampleClock } = require('./worker-activation.cjs');
@@ -33,8 +33,9 @@ async function publish(registry, file, value, replace = false) {
     const dir = await fs.open(registry.directory, 'r'); try { await dir.sync(); } finally { await dir.close(); }
   } finally { await handle?.close(); await fs.unlink(tmp).catch(e => { if (e.code !== 'ENOENT') throw e; }); }
 }
-function createControlRegistration({ registry, driver, prepare, barrierRequest = controlBarrierRequest, registrationPolicy = REGISTRATION_POLICY } = {}) {
-  if (!isInstanceRegistry(registry) || !isSystemdInstanceDriver(driver) || typeof prepare !== 'function' || typeof barrierRequest !== 'function' || !policyMode(registrationPolicy))
+function createControlRegistration({ registry, driver, prepare, barrierRequest = controlBarrierRequest, registrationPolicy = REGISTRATION_POLICY, registrationReleaseCoordination = false } = {}) {
+  if (!isInstanceRegistry(registry) || !isSystemdInstanceDriver(driver) || typeof prepare !== 'function' || typeof barrierRequest !== 'function' || !policyMode(registrationPolicy) || typeof registrationReleaseCoordination !== 'boolean' ||
+      registrationReleaseCoordination && policyMode(registrationPolicy).requestVersion !== 5)
     throw new Error('WORKER_CONTROL_REGISTRATION_OPTIONS_INVALID');
   let used = false;
   return Object.freeze({ deploymentReady: false,
@@ -42,7 +43,7 @@ function createControlRegistration({ registry, driver, prepare, barrierRequest =
       if (used) throw new Error('WORKER_CONTROL_REGISTRATION_ALREADY_USED'); used = true;
       const roles = ['controller', 'guard'], states = {}, sockets = {}, pauses = {}, prepared = { controller: false, guard: false }, finished = { controller: false, guard: false };
       const abort = new AbortController(); let stage = 'scope', record, scope, proofHash, claimed = false, localClaim = false;
-      const failures = new WeakMap(); let step = 'control-scope', activeRole = null;
+      const failures = new WeakMap(); let step = 'control-scope', activeRole = null, operation = 'operation';
       const refusal = reason => { const e = new Error('WORKER_CONTROL_REGISTRATION_UNVERIFIED'); failures.set(e, reason); return e; };
       const origin = sampleClock(); let last = origin; let wallUntil = origin.wallMs + 15000, monoUntil = BigInt(origin.monotonicUs) + 15000000n;
       function check() {
@@ -52,8 +53,8 @@ function createControlRegistration({ registry, driver, prepare, barrierRequest =
         if (now.wallMs >= wallUntil || BigInt(now.monotonicUs) >= monoUntil) throw refusal('DEADLINE_EXCEEDED');
         last = now;
       }
-      async function bounded(fn, limit = 1000) {
-        check(); let timer;
+      async function bounded(fn, limit = 1000, point = 'operation') {
+        operation = point; check(); let timer;
         const left = Math.min(limit, wallUntil - Date.now(), Number(monoUntil - process.hrtime.bigint() / 1000n) / 1000);
         try { const result = await Promise.race([Promise.resolve().then(() => { check(); return fn(); }), new Promise((_, reject) => {
           timer = setTimeout(() => { abort.abort(); reject(refusal('STEP_TIMEOUT')); }, Math.max(1, left));
@@ -61,7 +62,8 @@ function createControlRegistration({ registry, driver, prepare, barrierRequest =
       }
       const socketPath = role => path.join(registry.directory, role + '-control.sock');
       async function socket(role) {
-        const st = await fs.lstat(socketPath(role));
+        operation = 'socket-stat'; const st = await fs.lstat(socketPath(role));
+        operation = 'socket-attributes';
         if (!st.isSocket() || st.uid !== process.getuid() || (st.mode & 0o777) !== 0o600 || st.nlink !== 1) fail();
         return { dev: String(st.dev), ino: String(st.ino) };
       }
@@ -82,9 +84,10 @@ function createControlRegistration({ registry, driver, prepare, barrierRequest =
         activeRegistries.add(registry); activeDrivers.add(driver); localClaim = true;
         for (const role of roles) {
           activeRole = role; step = 'control-scope';
-          states[role] = await bounded(() => inspectNativeControlStart(registry, role, { allowBound: true }));
+          states[role] = await bounded(() => inspectNativeControlStart(registry, role, { allowBound: true, nativeProduct: isNativeProductDriver(driver, registry) }));
           const s = states[role];
-          if (registrationMode(s.spec) !== policyMode(registrationPolicy) || s.entry.state !== 'bound') fail();
+          if (registrationMode(s.spec) !== policyMode(registrationPolicy) || s.entry.state !== 'bound' ||
+              (s.spec.releaseCoordination === require('./worker-registration-policy.cjs').RELEASE_COORDINATION) !== registrationReleaseCoordination) fail();
           step = 'control-socket'; sockets[role] = await socket(role);
           step = 'control-info'; const info = await bounded(() => readControlInfo(socketPath(role), s.workspace.token));
           if (info.registrationPolicy !== registrationPolicy || info.registrationState !== 'unregistered' ||
@@ -127,7 +130,8 @@ function createControlRegistration({ registry, driver, prepare, barrierRequest =
           activeRole = role; step = 'prepare-control';
           if (!same(await socket(role), sockets[role])) fail(); prepared[role] = 'unknown';
           const s = states[role], value = await bounded(() => barrierRequest(socketPath(role), s.workspace.token, 'prepare-registration',
-            { registrationId: record.registrationId, requestHash: s.requestHash, generationId: s.entry.generationId }));
+            { registrationId: record.registrationId, requestHash: s.requestHash, generationId: s.entry.generationId }), 1000, 'barrier-rpc');
+          operation = 'barrier-response';
           if (value.paused !== true || !/^[a-f0-9-]{36}$/.test(value.nonce || '') || value.registrationId !== record.registrationId ||
               value.until !== record.until || value.untilMonotonicUs !== record.untilMonotonicUs) fail();
           pauses[role] = value; prepared[role] = true;
@@ -135,18 +139,22 @@ function createControlRegistration({ registry, driver, prepare, barrierRequest =
         activeRole = null; step = 'publish-registering'; stage = 'registering';
         if (!same(await registry.read('launch-status.json'), status)) fail();
         await bounded(() => publish(registry, 'launch-status.json', { ...status, phase: 'registering' }, true));
-        scope = await bounded(() => createBootstrapScope({ registry, generations: status.generations, launchId: status.launchId, registrationId: record.registrationId }));
+        const releaseCoordinator = registrationReleaseCoordination ? require('./worker-registration-release.cjs').createReleaseCoordinator({
+          registry, record, states, pauses, sockets, barrierRequest }) : null;
+        scope = await bounded(() => createBootstrapScope({ registry, generations: status.generations, launchId: status.launchId,
+          registrationId: record.registrationId, releaseCoordinator }));
         step = 'bootstrap-prepare'; stage = 'registration';
         const receipt = await bounded(() => prepare({ permit: scope.permit, generations: status.generations, signal: abort.signal }), 15000);
         check(); step = 'bootstrap-complete'; await bounded(() => scope.complete(receipt));
         step = 'bootstrap-verify'; await bounded(() => scope.verify());
-        const proof = await registry.read('bootstrap-complete.json'); proofHash = hash(proof);
+        operation = 'proof-read'; const proof = await registry.read('bootstrap-complete.json'); proofHash = hash(proof);
         stage = 'finish-controls';
         for (const role of roles) {
           activeRole = role; step = 'finish-control';
           if (!same(await socket(role), sockets[role])) fail(); finished[role] = 'unknown';
           const value = await bounded(() => barrierRequest(socketPath(role), states[role].workspace.token, 'finish-registration',
-            { nonce: pauses[role].nonce, proofHash }));
+            { nonce: pauses[role].nonce, proofHash }), 1000, 'barrier-rpc');
+          operation = 'barrier-response';
           if (value.registered !== true || value.proofHash !== proofHash || value.admissionClosed !== true ||
               value.readyNotificationSent !== false || value.deploymentReady !== false) fail();
           finished[role] = true;
@@ -169,8 +177,8 @@ function createControlRegistration({ registry, driver, prepare, barrierRequest =
       } catch (error) {
         abort.abort(); scope?.revoke();
         const result = { version: 1, status: 'unverified', ...(record ? { registrationId: record.registrationId } : {}), prepared, finished,
-          failureStage: stage, diagnostic: { step, role: activeRole, reason: failures.get(error) || 'VERIFICATION_OR_OPERATION_REJECTED',
-            ...registrationFailureDiagnostic(error),
+          failureStage: stage, diagnostic: { step, role: activeRole, operation, reason: failures.get(error) || 'VERIFICATION_OR_OPERATION_REJECTED',
+            ...registrationFailureDiagnostic(error), ...(scope?.releaseFailure ? { releaseStage: scope.releaseFailure } : {}),
             elapsedMs: Math.max(0, Math.floor(Number(process.hrtime.bigint() / 1000n - BigInt(origin.monotonicUs)) / 1000)) }, registrationVerified: false, readyNotificationSent: false, controllerAdmitted: false, deploymentReady: false };
         if (claimed) await publish(registry, 'native-registration-result.json', result).catch(() => {});
         return Object.freeze(result);

@@ -105,6 +105,22 @@ test('lb stop/panic surface unverified Funnel cleanup instead of reporting succe
   await execute('bash', [lb, 'stop'], { env: f.env });
 });
 
+test('lb status surfaces an unreachable workspace root with a local repair hint', async t => {
+  const f = await fixture(t, true);
+  const cfg = path.join(f.env.XDG_CONFIG_HOME, 'localbridge-linux/workspaces.json');
+  const raw = JSON.parse(await fs.readFile(cfg, 'utf8'));
+  raw.workspaces.push({ id: 'external-ref', name: 'reference', root: path.join(f.env.LB_TEST_BASE, 'unmounted-drive', 'reference'),
+    token: 'b'.repeat(64), enabled: true, write: true, commands: true, shell: false });
+  await fs.writeFile(cfg, JSON.stringify(raw, null, 2) + '\n', { mode: 0o600 });
+  const env = { ...f.env, LB_NODE_DIR: path.dirname(path.dirname(process.execPath)) };
+  const { stdout } = await execute('bash', [lb, 'status'], { env });
+  assert.match(stdout, /UNREACHABLE-ROOT reference \[external-ref\] enabled=true/);
+  assert.match(stdout, /scripts\/lb remove ID/);
+  assert.doesNotMatch(stdout, /b{64}/);
+  const quiet = await execute('bash', [lb, 'status'], { env: { ...env, XDG_CONFIG_HOME: path.join(env.LB_TEST_BASE, 'empty-config') } });
+  assert.doesNotMatch(quiet.stdout, /UNREACHABLE-ROOT/);
+});
+
 test('lb public start fails readiness honestly while keeping the local service for reconnect', async t => {
   const f = await fixture(t, false);
   const result = await start(f.env);
