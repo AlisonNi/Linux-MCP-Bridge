@@ -47,6 +47,8 @@ async function startLocalProductController({ registry, terminal, onChild = () =>
     entry.child.send({ type: kind, operationId: id, secret: childCapability }, () => {});
     answer.catch(() => {}); const reply = await wait(answer, remaining());
     const exited = await wait(entry.exited, remaining());
+    // WPC-01 §5.1: reply.detached is the service-side detach receipt for this
+    // child-close step, not an owner-side replacement result.
     if (exited.code !== 0 || reply.type !== 'finished' || !(kind === 'handoff' ? reply.detached : reply.verified)) fail();
     for (const clean of entry.cleanups) clean(); child = null; return { childExited: true };
   }

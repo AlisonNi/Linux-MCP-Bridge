@@ -13,6 +13,10 @@ async function childMain(directory) {
   async function finish(kind, operationId) {
     if (ending) return; ending = true; clearInterval(timer);
     try {
+      // WPC-01 §5.1: `detached` is the service-side quiesce/detach IPC receipt,
+      // one step of closeChild('handoff'). It is NOT proof that the owner-side
+      // MCP child replacement succeeded; the owner re-verifies scope, port and
+      // child identity before reporting `open`.
       const result = instance ? await (kind === 'handoff' ? instance.maintenanceHandoff() : instance.stop()) : { verified: true };
       send({ type: 'finished', operationId, verified: result.verified === true, detached: result.detached === true });
       process.exitCode = 0;

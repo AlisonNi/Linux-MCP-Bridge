@@ -1,0 +1,433 @@
+# Worker 产品语义与生命周期技术契约
+
+**文档编号**：`WPC-01`　**版本**：`v1`（2026-11-11）　**状态**：当前有效
+**所属里程碑**：`M-P2-WORKER-CONTRACT-01`
+**上位决策**：`PROJECT_PLAN.md` 的 `M-P2-WORKER-DECISION-01`（W1–W12），正式选择 C：产品语义重构
+
+> **本文件是独立技术契约，不是开发日志、不是验收结论、不是授权书。**
+> 适用范围：后续所有 Worker 相关设计、实现、回归与验收。与历史批次记录中的旧目标表述冲突时，以本契约与**实际代码**为准；历史记录保留用于追溯。
+> 本契约**不授权**任何真实 unit 操作、公网窗口处置、生产时间常量修改、`allowStop=true`、完整 C3-B、正式后端切换、开机自启/linger 或 Git 写操作；上述事项仍需逐项单独授权。
+> `deploymentReady=false` 在本文生效期间始终有效。
+
+---
+
+## 0. 文档状态与边界
+
+| 项 | 内容 |
+|---|---|
+| 契约性质 | 产品语义 + 生命周期状态 + 恢复/交接/职责边界 + 验收矩阵；**不改变任何现有代码行为** |
+| 优先级 | 本契约 > 历史批次中的目标表述；实际代码事实 > 任何文档推断 |
+| 证据等级 | `生产`＝默认入口实际使用；`本机`＝真实 Node 进程/私有 socket/临时目录但 manager 为替身；`lab`＝隔离 UUID transient unit 的真实 systemd 证据；`未验收`＝无原生或生产证据 |
+| 契约状态 vs 代码字段 | 第 3 节的状态是**产品语义定义**，不是宣称代码中已存在同名枚举；第 3.4 节逐项标注现有实现与差距，**不为文档新增代码状态枚举** |
+| 本批交付 | 仅本文件与 `PROJECT_PLAN.md` 的进度同步；未改生产 `src`、测试、脚本、运行入口或配置 |
+
+---
+
+## 1. 产品定位与承诺边界
+
+### 1.1 目标定义
+
+长期目标为「**显式维护交接 + 已确认结果归档 + 严格失败关闭**」的受管任务执行架构。已停用为当前目标的原表述：「完整、持续、能够应对任意 MCP 重启和 owner 异常的受管 Worker 生命周期」——仅保留为历史目标。
+
+### 1.2 核心能力（`WPC-CAP-01` … `06`）
+
+| 编号 | 能力 | 边界 |
+|---|---|---|
+| `WPC-CAP-01` | 受限工作区内的独立命令执行 | 沙箱、权限、超时按既有 `Jobs` 与工作区授权 |
+| `WPC-CAP-02` | 稳定 `jobId` 与单写归档 | 同一工作区令牌持有者可查询原 `jobId`；单写者不变 |
+| `WPC-CAP-03` | 显式维护交接 | 仅在第 5 节全部前置条件成立时允许 |
+| `WPC-CAP-04` | 客户端重新初始化后按原 `jobId` 查询 | 在原授权允许范围内 |
+| `WPC-CAP-05` | 已确认结果恢复 | 受归档可用性、授权、保留策略、容量与记录完整性约束 |
+| `WPC-CAP-06` | 严格异常状态处理与失败关闭 | 执行中断、结果未确认、终止已提交未核实、清理未核实均如实保留 |
+
+### 1.3 非目标（`WPC-NON-01` … `06`）
+
+任意服务重启后的自动接管；任意 owner 死亡后的自动恢复；未知 Worker 或 lease 的自动接管；命令自动重放；无限制进程保活；通过放宽授权或延长截止时间实现表面上的恢复成功。
+
+### 1.4 产品承诺表
+
+| 承诺 | 不承诺 |
+|---|---|
+| MCP 会话断开/重新初始化后可按原 `jobId` 查询状态与已确认结果 | 旧 MCP session 自动延续 |
+| 原授权与身份有效时可做**显式**维护交接 | 任意重启后自动接管运行中 Worker |
+| 已确认最终结果可从归档恢复查询 | 运行中进程、命令或未知结果自动恢复 |
+| 未确认结果明确为执行中断/未核实 | 自动重试、自动重放、自动补成功回执 |
+| 终止请求可被提交并保留证据 | 提交停止即等于实际退出或控制组为空 |
+| 普通 `Jobs` 始终为默认生产后端 | 静默迁移运行中普通 Jobs 到 Worker |
+
+### 1.5 硬闸门
+
+`deploymentReady=false`；`M-P2-NATIVE-01` 未完成；`M-P2-ROLLOUT-01` 实施未授权；`P3` 仍排在 P2 之后；普通 `Jobs` 默认；正式 `lb` 入口与 Cloudflare/Funnel 两类公网入口均未接 Worker 后端。任何组件返回 `deploymentReady=true` 均视为越权或伪造。
+
+---
+
+## 2. 术语与生命周期事件模型
+
+### 2.1 术语
+
+| 术语 | 含义 | 不得混用为 |
+|---|---|---|
+| 维护交接 | 原 Worker/owner/`permit`/授权/`T` 有效时，MCP 子进程的受控显式替换（owner 侧）或服务侧排空脱离 | 任意重启后的自动恢复、进程永生 |
+| 结果恢复 | 已确认最终结果从归档读回 | 运行中进程或命令恢复 |
+| 执行中断 | `JOB_INTERRUPTED`，无确认最终结果 | 命令重放、自动重试 |
+| 未核实 | `unverified` / `unknown`，状态不确定、保留证据 | 失败完成或成功完成 |
+| 原生验收 | 真实 unit/READY/终止/控制组证据 | 本机替身测试、隔离 lab 证据 |
+| MCP 会话恢复 | 同一服务进程内重新 `initialize` 后按原 `jobId` 查询 | MCP 服务进程重启、Worker 进程重启、主机重启 |
+
+### 2.2 五类生命周期事件（`WPC-EV-01` … `05`）
+
+| 编号 | 事件 | 作用域 | 契约态度 |
+|---|---|---|---|
+| `WPC-EV-01` | MCP 会话断开 / 重新初始化 | 同一服务进程内 | 允许按 `jobId` 查询（`acrossMcpSessions=true`） |
+| `WPC-EV-02` | MCP 子进程受控维护替换 | 原 Worker 内部 | 仅显式交接，条件见第 5 节 |
+| `WPC-EV-03` | MCP 服务进程重启 | 进程级 | 不承诺接管或恢复未知任务（`acrossOrdinaryServiceRestart=false`） |
+| `WPC-EV-04` | Worker / controller / owner 执行进程重启 | 执行方级 | 不重建 `permit`、不接管未知 lease（`acrossExecutionOwnerRestart=false`） |
+| `WPC-EV-05` | Linux 主机重启 | 设备级 | 不承诺运行中任务恢复（`acrossDeviceRestart=false`） |
+
+**这五者不是同一个生命周期事件，任何文档、接口字段或错误恢复指引不得合并表述。**
+
+### 2.3 六类重启/恢复场景矩阵
+
+| 场景 | 对应事件 | 产品承诺 | 代码依据 | 证据等级 |
+|---|---|---|---|---|
+| MCP 会话断开 / 客户端重新初始化 | `WPC-EV-01` | 可按原 `jobId` 查询任务状态与已确认结果 | `src/jobs.cjs:5-7,248-252`；`src/command-recovery.cjs:10,26` | 生产 |
+| 受控 MCP 子进程维护替换 | `WPC-EV-02` | 全前置条件成立时允许显式维护交接；不换 Worker/归档锁、不延长 `T` | `src/worker-product.cjs:102-111`；`src/worker-mcp.cjs:128-138` | 本机 |
+| MCP 服务进程意外重启 | `WPC-EV-03` | 不承诺自动接管原 Worker 或恢复未知运行任务 | `src/command-recovery.cjs:10,26`；`src/jobs.cjs:110-125` | 生产 |
+| Worker / controller / owner 意外退出 | `WPC-EV-04` | 不自动重建 `permit`、不接管未知 lease，保留未核实状态 | `src/worker-terminal.cjs:326-327,368-369`；`src/worker-product.cjs:62-81,133-150` | 本机 |
+| Linux 主机重启 | `WPC-EV-05` | 不承诺运行中任务自动恢复 | `src/command-recovery.cjs:12,27`；`src/worker-mcp.cjs:16` | 生产 |
+| 已确认结果归档 | — | 在归档可用性、授权、保留策略允许时恢复查询 | `src/jobs.cjs:105-140` | 生产 |
+
+`src/command-recovery.cjs` 的 `runningJobs` 为上述事件提供**只读描述**，且 `advisoryOnly=true`、`grantsPermissions=false`、`renewsAccess=false`、`automaticReplay=false`；它不是授权、存活证明或续期。代码未提供比本表更宽的产品保证，故不额外承诺。
+
+---
+
+## 3. 生命周期状态契约
+
+### 3.1 正常路径
+
+```text
+任务创建 → 授权与登记 → 执行 → 显式维护交接（可选）
+        → 重新初始化客户端 → 查询原 jobId → 结果确认与归档 → 终止与清理
+```
+
+### 3.2 状态定义（产品语义，非代码枚举）
+
+| 编号 | 状态 | 定义 | 允许的后续 |
+|---|---|---|---|
+| `WPC-ST-01` | 已创建 | 任务与 `jobId` 已建立，尚未进入授权登记 | 授权与登记、拒绝 |
+| `WPC-ST-02` | 已授权与登记 | 原 owner/context/授权/截止 `T` 已绑定；登记完成**不等于**准入或保活 | 执行、拒绝、到期 |
+| `WPC-ST-03` | 执行中 | 仍在原授权内运行，`T` 未到、授权未撤 | 完成、显式维护交接、终止、到期 |
+| `WPC-ST-04` | 维护交接成功 | 同 Worker/`jobId`/归档锁/授权/原 `T`，新旧控制器身份可分辨 | 继续执行、查询、终止 |
+| `WPC-ST-05` | 已确认完成 | 终态已写入且可归档 | 归档、查询 |
+| `WPC-ST-06` | 执行中断 | 无确认最终结果，禁止重放（`JOB_INTERRUPTED`） | 只查询、保留证据 |
+| `WPC-ST-07` | 结果未确认 | `actionMayHaveCompleted` 可能为 true，不补成功回执 | 只查询、保留证据 |
+| `WPC-ST-08` | 终止已提交但尚未核实 | stop 已下发，退出/组空未证明 | 继续观察、保留未核实 |
+| `WPC-ST-09` | 资源清理未核实 | 保留 `unverified`/`unknown`，不重试、不补成功记录 | 只保留证据、人工复核 |
+
+### 3.3 允许与禁止的转移
+
+| 规则 | 内容 |
+|---|---|
+| `WPC-TR-01` | `WPC-ST-02` 不得直接跳到「已准入/可用」；READY 与准入须独立证据 |
+| `WPC-TR-02` | `WPC-ST-04` 只能由 `WPC-ST-03` 在第 5 节全部前置条件成立时进入，且失败即按 `WPC-ST-06/07/08/09` 关闭，不回滚到 `WPC-ST-03` 重试 |
+| `WPC-TR-03` | `WPC-ST-06/07/08/09` 为**终态证据状态**：不得自动转为 `WPC-ST-05`，不得强制转成功 |
+| `WPC-TR-04` | 终止优先于维护：任一终止原因（`stop`/`panic`/`expired`/`revoked`）锁定后，不再接受交接 |
+| `WPC-TR-05` | 任何 `WPC-EV-03/04/05` 不得触发自动回到 `WPC-ST-03`；新任务必须是另一个明确选择、独立核验的实例 |
+| `WPC-TR-06` | 不通过延长 `deadline`、重建 `permit` 或放宽权限使状态看起来恢复成功 |
+
+### 3.4 与现有代码字段的对应和差距
+
+| 契约状态 | 现有实现 | 证据等级 | 差距 |
+|---|---|---|---|
+| `WPC-ST-01/02` | `src/worker-native-startup.cjs:145-147` 的 `startupRegisteredVerified=true`，同时固定 `readyNotificationSent=false`、`controllerAdmitted=false`、`cleanupVerified=false` | 本机 | 无生产入口；不 READY/admit |
+| `WPC-ST-03` | `src/jobs.cjs:146-147,263-276` 运行集合与 `status()`；Worker 侧 `src/worker-terminal.cjs:330-345` 的 `budget` | 生产 / 本机 | Worker 侧仅本机 |
+| `WPC-ST-04` | `src/worker-product.cjs:102-111` 的 `handoff()`；服务侧 `src/worker-mcp.cjs:128-138` 的 `handoff()` | 本机 | 两者是**不同层级的动作**，见 5.1；真实原生未验收 |
+| `WPC-ST-05` | `src/jobs.cjs:203-212,263-276` 的 `completed=true` 与 `archive.finish` | 生产 | Worker 侧仅本机 |
+| `WPC-ST-06` | `JOB_INTERRUPTED`（`src/jobs.cjs:137-140`） | 生产 | — |
+| `WPC-ST-07` | `src/worker-submission.cjs:176`；`src/worker-terminal.cjs:383-384` | 本机 | — |
+| `WPC-ST-08` | `src/worker-systemd.cjs:333-334` 的 `submitted=true, stopped=false` | 本机 | 原生观察未验收 |
+| `WPC-ST-09` | `src/worker-product.cjs:70-78` 的 `phase:'unverified'`；`src/worker-terminal.cjs:484-509` 的 `observeClosed` 失败返回 `summary('unknown')` | 本机 | 真实 cgroup 未验收 |
+
+### 3.5 终止与清理的判定规则
+
+- 提交停止请求 ≠ 实际退出 ≠ 控制组为空（`src/worker-systemd.cjs:333-334`）。
+- 停止确认丢失时，以原 receipt + 实际原进程退出核验为准，不向替代 socket 重发 stop（`src/worker-mcp.cjs:142-160`）。
+- 组空不能只凭 manager ACK；未知 PID / `InvocationID` / 组 / 租约一律不 stop、不清理、不补成功回执，报告未核实。
+
+---
+
+## 4. 恢复契约
+
+### 4.1 `jobId` 归属与查询
+
+`jobId` 按工作区归属而非 MCP 会话归属（`src/jobs.cjs:5-7,248-252`）；同一工作区令牌持有者可查询。会话关闭、空闲回收、LRU 回收**不得**终止运行中的命令（`src/server.cjs:308-318`）。客户端重新 `initialize` 后按原 `jobId` 查询，不承诺旧 MCP session 延续。
+
+### 4.2 已确认结果恢复（`WPC-REC-01`）
+
+仅恢复 `completed=true` 且 `status` 为 `exited`/`killed`、时间戳有效的 snapshot（`src/jobs.cjs:110-125`）；受归档可用性、保留策略、容量、记录完整性与原授权约束。归档是「保存已产生的结果」，不是让运行中的命令跨服务重启继续。
+
+### 4.3 未确认结果与执行中断（`WPC-REC-02`）
+
+归档中存在无 snapshot 的记录时返回 `JOB_INTERRUPTED: no confirmed final result; command will not be replayed`（`src/jobs.cjs:127-140`）。查询动作的「无副作用」不代表原命令没有执行。
+
+### 4.4 禁止项（`WPC-REC-03`）
+
+不自动重放；不创建新 Worker 接管未知任务；不由描述推导进程重建；不把 `actionMayHaveCompleted=false` 解释为「原命令未执行」；不把 `historyRecovered=true` 解释为「原进程仍存活」。
+
+### 4.5 `commandRecovery` 字段契约
+
+`src/command-recovery.cjs` 的 `describeCommandRecovery()` 生成 `connection_info` 的只读字段（`src/server.cjs:27,80-82`）：`version=1` 是**描述格式版本**，不是 worker 协议或许可版本；`runningJobs` 六类标志与 `results`、`automaticReplay=false` 必须与第 2.3 节一致；后续实现不得新增「自动恢复」类字段或把 `acrossExplicitMaintenanceHandoff` 解释为自动能力。
+
+---
+
+## 5. 维护交接契约
+
+### 5.1 两类交接必须区分
+
+| 类型 | 代码位置 | 动作 | 契约定位 |
+|---|---|---|---|
+| 服务侧排空脱离 | `src/worker-mcp.cjs:128-138` 的 `PrototypeBackend.handoff()`；由 `src/server.cjs:370-384` 的 `close('handoff')` 调用 | 排空在途操作（`operations` 归零，≤5s）→ 重新 `checkAuthorization()` + `info()` → `state='detached'`，关闭客户端 | **不是**新 Worker 接管，**不是**任意重启恢复 |
+| owner 侧子进程替换 | `src/worker-product.cjs:102-111` 的 `handoff()` | ≤10s 且 ≤原 `T`；`check()` + `inspectTerminalProductExecution()` → `replace` → `verifiedOpen()` | 仅替换 MCP 子进程，复用同端口，不换 Worker/归档锁/授权/原 `T` |
+
+两者当前**没有统一编排**，见第 11 节待核实项。契约要求：任一失败都不得给出 detached 成功后绕过终止，也不得把服务侧脱离当作 owner 侧替换成功的证据。
+
+**C2 已落地的分层语义对齐（2026-11-11）**：`src/worker-mcp.cjs` 导出冻结常量 `HANDOFF_SEMANTICS`（`service-quiesce-detach` / `owner-child-replace`）与 `HANDOFF_ERRORS`（`WORKER_HANDOFF_DRAIN_TIMEOUT` / `WORKER_HANDOFF_OVERRIDDEN`）；`description()` 及 `handoff()` 返回值新增可选字段 `handoffSemantics: 'service-quiesce-detach'`。`src/worker-product.cjs` 导出 `OWNER_HANDOFF_SEMANTICS`，并在 `verifiedOpen()` 结果与 `session` 上返回 `handoffSemantics: 'owner-child-replace'`。`WORKER_` 前缀的错误恢复文案明确「服务侧排空脱离不是 owner 侧子进程替换，也不证明替换成功」；`src/worker-product-mcp.cjs` 与 `src/worker-product-controller.cjs` 在 `detached` 桥接点加了同样的说明注释。**错误码保持分层**：owner 侧仍为 `WORKER_PRODUCT_UNVERIFIED`（含 `productStage` / `productFailureStep`），服务侧码不得挪用到 owner 侧。`test/worker-handoff-contract.test.cjs` 锁定两侧常量一致、运行时字段可查、错误码不串用，以及分层字段不得进入 `.strict()` 的 `commandRecovery` 视图。
+
+### 5.2 前置条件（`WPC-HO-P1` … `P10`）
+
+| 编号 | 前置条件 | 代码依据 |
+|---|---|---|
+| `P1` | 原 owner 进程存活且身份未变 | `src/worker-product.cjs:49-56`；`src/worker-terminal.cjs:323` |
+| `P2` | 原 Worker、controller、guard 身份与代次未变 | `src/worker-product.cjs:48-61`；`src/worker-instances.cjs:83-90` |
+| `P3` | 原 `permit` 为原进程内的原对象，未被重建 | `src/worker-terminal.cjs:326-327,357` |
+| `P4` | 原 `registry`/`context`/授权/root/工作区绑定未变 | `src/worker-product.cjs:26-27`；`src/worker-terminal.cjs:337-344` |
+| `P5` | 原始截止时间 `T` 未到，且不延长 | `src/worker-product.cjs:105`；`src/worker-terminal.cjs:330` |
+| `P6` | 归档单写者与归档锁 inode 未变 | `src/worker-product.cjs:20-25`；`M-P2-PRODUCT-03` 批次记录 |
+| `P7` | 同 `jobId` 可查询，命令未自动重跑 | `src/jobs.cjs:137-140`；`M-P2-PRODUCT-03` 批次记录 |
+| `P8` | 替换复用同端口，先核验旧子进程退出再新建，未知端口占用不换端口 | `src/worker-product.cjs:48-59`；`M-P2-PRODUCT-03` 批次记录 |
+| `P9` | 无并发 `busy`/`closing`，终止 latch 未锁定 | `src/worker-product.cjs:96-109,113-130` |
+| `P10` | 服务侧在途操作排空完成且授权复核通过 | `src/worker-mcp.cjs:128-138` |
+
+任一条件不成立即拒绝交接并进入第 3.2 节的失败关闭状态，不重试、不回退普通 `Jobs` 重跑。
+
+### 5.3 允许与禁止动作
+
+允许：单序 `prepare/open/replace/close/status`；丢 ACK 后只查询原 `operationId`；固定 600 私有 socket；同端口子进程替换；维护后要求客户端重新 `initialize`。
+
+禁止：第二次 `prepare`、重放旧事件、更换 Worker/归档锁、延长 `T`、放宽权限、自动切回普通 `Jobs` 重跑、按裸 unit 名批量清理、对替代目标发送 stop。
+
+### 5.4 失败矩阵（`WPC-HO-F1` … `F9`）
+
+| 编号 | 失败场景 | 契约处置 |
+|---|---|---|
+| `F1` | 维护请求与在途工具并发 | 关闭新准入、排空已接受调用、原身份/授权仍有效才交接，不取消原 `T` |
+| `F2` | `stop`/`panic` 与维护并发 | 终止优先；不得给出 detached 成功后绕过终止 |
+| `F3` | 到期/撤权而控制器不在 | 原看门狗仍执行终止，不依赖新控制器连接 |
+| `F4` | RPC 确认丢失 | 停止以原 receipt + 实际退出核验；`run` 不重发，查询原 `jobId` |
+| `F5` | 未知 PID / `InvocationID` / 组 / 租约 | 不对替代目标 stop，不清理未知锁，不补成功回执，报告未核实 |
+| `F6` | 交接超时或预算耗尽 | 保留 `unverified`，失败关闭，不回滚重试 |
+| `F7` | 子进程崩溃或端口身份不符 | 不换端口、不结束未知持有者；`WPC-ST-07/09` |
+| `F8` | owner 死亡 | 不重建 `permit`、不接管 E2，仅关闭自己的入口，使用原 backend/receipt 机制 |
+| `F9` | 交接或接入失败 | 不自动切回普通 `Jobs` 重跑、不创建新 Worker 接管旧 `jobId`、不延长原 `T`；新启动必须是另一个明确选择、独立核验的实例 |
+
+### 5.5 终止优先级
+
+`stop` / `panic` / `expired` / `revoked` 任一首次锁定后即优先于维护；不新增 panic 升级协议，不因维护失败授权继续运行（`src/worker-product.cjs:62-81`；`docs/DUAL_AGENT_REVIEW_2026-10-15.md:1361-1368`）。
+
+---
+
+## 6. 普通 `Jobs` 与 Worker 职责边界
+
+### 6.1 默认后端（`WPC-BND-01`）
+
+`src/server.cjs:231-265` 默认 `commandBackend=null`，`jobs = commandBackend || new Jobs(...)`；`src/bridge.cjs:91` 调 `start()` 不传 `commandBackend`，`src/server.cjs:412-413` 调 `createApp` 也不传。**普通 `Jobs` 是且继续是默认生产后端。**
+
+### 6.2 选择规则（`WPC-BND-02`）
+
+Worker 只能通过显式 opt-in 进入；`createApp` 的混用保护 `WORKER_BACKEND_OPT_IN_INVALID` 不得删除（`src/server.cjs:233-234`）：`commandBackend` 与 `archiveDirectory`/`publicGuard`/`codingGuard`/不一致的 `configPath` 混用时直接拒绝。每请求经 `commandBackend.allows(w, list)` 复核（`src/server.cjs:298`）。`PrototypeBackend.description()` 始终为 `experimental: true`（`src/worker-mcp.cjs:97-101`）。
+
+### 6.3 迁移禁令（`WPC-BND-03`）
+
+不静默迁移正在执行的普通 `Jobs`；不在失败时自动回退普通 `Jobs` 重放原命令；换模式不重用旧运行中的 `jobId`/lease；旧结果仅在原授权归档允许范围内查询。
+
+### 6.4 职责划分
+
+| 职责 | 普通 `Jobs` | Worker（显式 opt-in） |
+|---|---|---|
+| 命令执行与 `jobId` 归属 | 生产默认 | 实验/受限实例 |
+| 已确认结果归档 | `JobArchive` 单写 | 同契约，不引入第二归档 |
+| 跨 MCP 会话查询 | 支持 | 支持（本机证据） |
+| 显式维护交接 | 不适用 | 第 5 节条件 |
+| 跨服务/设备重启续跑 | 不支持 | 不支持（非目标） |
+| 公网入口与期限 | `src/bridge.cjs` 管理 | 同一权限/停止/截止规则，不随域名改变 |
+
+---
+
+## 7. 模块分类与复用决策
+
+分类定义：`保留`＝保持现状、作为契约基线；`限制使用`＝仅在显式实验/隔离边界内；`待重构`＝契约确立后需改接口语义，须单独方案与授权；`暂不接入`＝代码保留但不接生产入口；`非目标`＝不纳入新产品范围。
+
+| 模块 | 类别 | 理由 | 后续动作 |
+|---|---|---|---|
+| `src/worker-native-product.cjs` | **保留 · 限制使用 · 暂不接入** | `used` 一次性门闩（`:14,17`）、`createNativeStartup` 的 `WORKER_NATIVE_STARTUP_ALREADY_USED`（`src/worker-native-startup.cjs:42-45`）与 `once()` 的独占 claim + `wx` 写入（`:25-35`）已实现「新实例需独立核验、失败冻结、不重试同一 registry」，与 `WPC-TR-05` 及非目标 1–5 **一致**，不是缺陷 | C3 重评后取消「待重构」分类；保留代码、不删除或大规模重写；若未来需要同一 registry 多次显式启动，属新产品需求须另行评审 |
+| `src/worker-native-startup.cjs` | 保留 | 默认 v5/LIR1；只到 `startupRegisteredVerified`，明确不 READY/admit/清理，与新契约一致 | 复用作「授权与登记」证据链 |
+| `src/worker-product.cjs` | **保留（契约基线）** | `handoff()`、`verifiedOpen()`、watchdog、`stop()` 与 `discardPrepared()` 已实现第 5 节多数失败关闭语义；C2 已导出 `OWNER_HANDOFF_SEMANTICS` 并返回 `handoffSemantics` | C1 已按 `WPC-HO-P1..P10` / `F1..F9` 编号化回归；不放宽预算 |
+| `src/worker-terminal.cjs` | 保留 | E2 准备/执行/终止/观察、`observeClosed` 失败返回 `unknown` | 保持「提交 ≠ 退出」「不重发 E2」 |
+| `src/worker-systemd.cjs` | **限制使用** | `allowStop=false` 默认拒绝普通 stop；`stopTerminal` 独立权限路径、丢 ACK 永久消耗 generation | 真实 unit/READY/终止证据范围由 `M-P2-NATIVE-01` 重评；不得据 lab 证据标为原生验收通过 |
+| `src/worker-native-product-scope.cjs` | 保留 | 私有 manifest 固定 `60000/5000/70000`，是时间不变式单一来源 | 常量值在长期约束下不变 |
+| `src/worker-instances.cjs` | 保留 | `700/600` 私有状态、`O_NOFOLLOW`、bootId/context/generation 校验 | 复用作身份与代次状态基座 |
+| `src/worker-mcp.cjs` | 保留 | `PrototypeBackend` 的 `handoff()`/`stop()`/`description()` 已具服务侧契约；C2 已落地 `HANDOFF_SEMANTICS` / `HANDOFF_ERRORS` 与分层 recovery 文案 | 与 `WPC-BND-02` 对齐；普通入口仍不选择它 |
+| `src/command-recovery.cjs` | **保留（生产）** | 只读描述已接入 `connection_info`，六类标志与新契约一致 | 后续实现不得新增「自动恢复」字段 |
+| `src/jobs.cjs` | **保留（生产）** | 默认后端、只恢复 confirmed snapshot、`JOB_INTERRUPTED` | 默认不变，不静默迁移 |
+| `src/server.cjs` | **保留（生产）** | `createApp` 默认与混用保护、`close('handoff')` 编排 | Worker opt-in 接入点留待 ROLLOUT |
+| `src/bridge.cjs` | **保留（生产）** | 公网期限、`PUBLIC_ACK`/`assertPublicReady`、隧道启停 | 暂不接 Worker 后端；外网关闭证据由 ROLLOUT 单独核验 |
+| `scripts/rollout-design-review.cjs` 等只读评审脚本 | 暂不接入 | `GATES` 仍是旧四门槛、固定行号会随文档偏移 | 需单独授权同步门槛链，见第 11 节 |
+
+---
+
+## 8. 验收矩阵
+
+> **证据不得跨层替代**（`M-P2-WORKER-DECISION-01` W7）：分阶段隔离证据链只是研发取证方法，不等于完整真实 Native 产品组合验收；本机替身测试、真实 unit 隔离测试、产品组合测试须分别标注等级。
+
+### A 层：生产现成能力（可直接复核）
+
+| 编号 | 验收项 | 证据类型 | 通过条件 | 当前状态 |
+|---|---|---|---|---|
+| `WPC-ACC-A1` | 默认后端仍为普通 `Jobs` | 源码 + 只读启动核验 | `commandBackend=null`；`createApp` 混用保护在位 | 已具备，未接 Worker |
+| `WPC-ACC-A2` | 跨 MCP 会话按 `jobId` 查询 | 生产回归 | 会话关闭/重建后仍可查，命令不被误杀 | 已具备 |
+| `WPC-ACC-A3` | 已确认结果恢复 | 生产回归 | 仅 `completed=true` snapshot 可恢复 | 已具备 |
+| `WPC-ACC-A4` | 未确认结果为 `JOB_INTERRUPTED` | 生产回归 | 不重放、不补终态 | 已具备 |
+| `WPC-ACC-A5` | `commandRecovery` 描述一致 | Schema + 回归 | 六类标志、四个 `false` 常量与第 2.3 节一致 | 已具备 |
+
+### B 层：本机契约（不得标为生产可用）
+
+| 编号 | 验收项 | 证据类型 | 通过条件 | 当前状态 |
+|---|---|---|---|---|
+| `WPC-ACC-B1` | 维护交接前置条件 | 本机受控用例 | `P1..P10` 逐项成立才交接；缺一即失败关闭 | C1 已编号化 10 条并锚定证据；`P9`/`P10` 已补真实用例，其余由既有回归锚定，仍为本机证据 |
+| `WPC-ACC-B2` | 交接失败矩阵 | 本机 9 场景 | `F1..F9` 全部保留 `unverified`/`unknown`，无自动重放 | C1 已编号化 9 条；`F6`/`F9` 已补真实用例，其余由既有回归锚定，仍为本机证据 |
+| `WPC-ACC-B3` | 终止优先于维护 | 本机双向并发 | 终止 latch 锁定后交接被拒 | 已有本机证据；C1 补 `F2/F9` 停止后拒绝交接断言 |
+| `WPC-ACC-B4` | 丢 ACK 只查询原 `operationId` | 本机 RPC 注入 | 不重发动作、不向替代 socket 发 stop | 已有本机证据 |
+| `WPC-ACC-B5` | 原 `T` 与授权不变 | 本机预算/撤权用例 | 不延长、不放宽、不重建 `permit` | 已有本机证据；C1 补 `P10` 授权复核失败拒绝 detached |
+| `WPC-ACC-B6` | 结果未确认与清理未核实 | 本机状态核验 | 不补成功回执、不重试、保留证据 | 已有本机证据；C1 补 `F6` 排空超时保留 `unverified` |
+| `WPC-ACC-B7` | 两类交接语义分层 | 本机常量/运行时字段 + 源码锚点 | 服务侧与 owner 侧语义标识不同且冻结，错误码不串用，分层字段不进入 `commandRecovery` | C2 已实现并有回归（`test/worker-handoff-contract.test.cjs`） |
+
+### C 层：原生证据（`M-P2-NATIVE-01` 重评后确定范围）
+
+> **交叉引用**：本层 `WPC-ACC-C1..C6` 的当前有效验收范围、逐项收窄结论、证据等级规则与完成标准，见 `PROJECT_PLAN.md` 的 `## M-P2-NATIVE-01 验收范围重评（2026-11-11）` 专章（N2/N3/N5）；本表验收项内容与状态不因该重评改变。
+
+| 编号 | 验收项 | 证据类型 | 通过条件 | 当前状态 |
+|---|---|---|---|---|
+| `WPC-ACC-C1` | 三角色身份与归属 | 真实 unit / `InvocationID` / `MainPID` / cgroup | 同名换代、未知调用者、错误组一律不提交/不接管 | 仅 lab 隔离证据，**未完成产品组合验收** |
+| `WPC-ACC-C2` | READY 与准入 | 原 guard 发送 + manager 独立观察 | 登记成功或 notify 回调不等于 READY 已接受 | 仅 lab 隔离证据 |
+| `WPC-ACC-C3` | 终止链与控制组排空 | 原进程退出 + cgroup 组空 + 外部核验 | ACK/receipt/组观察任一缺失即未核实 | 仅 lab 隔离证据 |
+| `WPC-ACC-C4` | 原生退出证明 | `stopTerminal` 提交后的外部观察 | `submitted=true` 不得单独宣布成功 | **未验收** |
+| `WPC-ACC-C5` | owner 失效与共同截止 | 原 `T` 不变、guard 不依赖旧 owner 会话 | owner 死亡不重建 `permit`、不接管 | 本机证据；原生未验收 |
+| `WPC-ACC-C6` | 真实维护交接 | 同 Worker/`jobId`/归档锁/授权/原 `T` | 前后身份/权限/截止变化即拒绝 | 本机证据；原生未验收 |
+
+**移出当前产品范围**（原六项矩阵中与「完整持续保活」绑定的部分）：任意 MCP 服务重启自动接管、owner 死亡自动恢复、跨主机重启任务连续性，以及以进程永生为前提的长期稳定性证明。这不等于降低安全验收标准；C1–C4 的真实证据仍不可缺少。
+
+### D 层：入口与客户端（`M-P2-ROLLOUT-01`，实施未授权）
+
+| 编号 | 验收项 | 通过条件 | 当前状态 |
+|---|---|---|---|
+| `WPC-ACC-D1` | 显式 opt-in 开关 | 关闭时行为与现状逐项一致；开启时仍不改默认后端 | 未开始 |
+| `WPC-ACC-D2` | 普通启停接线 | `start`/`stop`/`restart`/`panic`/maintenance 下 owner 绑定、截止、失败冻结、有界清理回归通过 | 未开始 |
+| `WPC-ACC-D3` | Cloudflare 与 Funnel 分别核验 | 两条路径均过 `PUBLIC_ACK` + `assertPublicReady`；退出后规则/端口/租约无残留且外网关闭 | 未开始 |
+| `WPC-ACC-D4` | 真实 ChatGPT/Arena 联调 | 长 job 交接/恢复、错误后查询、到期/撤销与外网关闭核对，含独立复核 | 未开始 |
+| `WPC-ACC-D5` | 长期稳定性与准入决定 | 仅在 S0–S4 全通过且证据充分后评审；改默认值另行评审 | 未开始 |
+
+### 8.1 验收判定规则
+
+- 任一层失败即冻结后续层，只处理仍可核实的当前 generation；`unverified` 如实记录，不自动公开、重启、续期或重放。
+- C 层不得由 A/B 层替代；D 层不得由 A/B/C 层替代。
+- `deploymentReady` 的变更只在全部必要门槛完成并独立复核后另行评审，不由任何单层通过推导。
+
+---
+
+## 9. 不变式与长期约束
+
+| 编号 | 不变式 |
+|---|---|
+| `WPC-INV-01` | 失败关闭并保留 `unverified` / `unknown` |
+| `WPC-INV-02` | E2 不重发；丢失 ACK 后只查询原 `operationId` |
+| `WPC-INV-03` | owner 死亡不重建 `permit` |
+| `WPC-INV-04` | 不接管未知 lease，不清理未知锁 |
+| `WPC-INV-05` | 终止优先于维护 |
+| `WPC-INV-06` | 单写归档；归档锁 inode/内容在交接前后一致 |
+| `WPC-INV-07` | 原始 `T` 不放宽，不延长 deadline |
+| `WPC-INV-08` | owner secret、`childCapability`、工作区 token 相互隔离 |
+| `WPC-INV-09` | 私有 `600` socket 与 `O_EXCL` 状态写入机制保持 |
+| `WPC-INV-10` | 不自动回退普通 `Jobs` 重跑 |
+| `WPC-INV-11` | 提交停止请求不等于实际退出或控制组为空 |
+| `WPC-INV-12` | 不按裸 unit 名批量清理，不结束该用户全部 node 进程 |
+
+长期不变约束（`M-P2-WORKER-DECISION-01` W6，正式拒绝 B）：不放宽 51 秒绝对验收窗口；不修改生产时间常量；不开启 `allowStop=true`；不执行完整 C3-B；不绕过原 owner/`permit`/E2/终止授权；不改变普通 `Jobs` 默认；不自动回退重放；真实 unit、公网窗口、开机自启/linger 操作始终须单独授权。
+
+**C 是产品语义调整，不代表上述机制已全部通过真实生产环境验收。**
+
+---
+
+## 10. 生产代码改造的准入条件与建议分批
+
+> **授权按批次逐项确认。** 用户先要求「交付独立技术契约文档」，再授权 `C1 → C2 → C3/C4 必要性重评`。截至 2026-11-11：`C1`/`C2` 已按 `G1..G6` 实施并回归，`C3`/`C4` 经重评**不实施**（见 10.3）。本契约本身不授权任何真实 unit、公网窗口、时间常量、`allowStop`、正式后端切换或 ROLLOUT/P3 工作。
+
+### 10.1 准入条件（`WPC-IMP-G1` … `G6`）
+
+1. 本契约经用户确认，或明确指出需修订的条款。
+2. 改造范围点名到文件、函数与接口，并列出失败矩阵与回归范围。
+3. 明确不触碰 W6 长期约束（时间常量、51 秒、`allowStop`、普通 Jobs 默认、完整 C3-B）。
+4. 明确不触碰真实 unit、现有 12 小时 Funnel 公网窗口、凭据/权限/linger/服务配置。
+5. 明确不改 `scripts/lb` 运行入口、不切正式后端、不进入 ROLLOUT 实施或 P3。
+6. 明确回归方式与「不虚构全绿」的记录口径。
+
+### 10.2 建议分批与实际状态
+
+| 批次 | 状态（2026-11-11） | 范围 | 依据 | 明确禁止 |
+|---|---|---|---|---|
+| `WPC-IMP-C1` | **已实施** | 把 `WPC-HO-P1..P10` 前置条件与 `F1..F9` 失败矩阵固化为可复核的本机契约回归（复用既有 fixture，不新增协议版本） | 第 5 节、B 层 | 不改生产入口、不改时间常量 |
+| `WPC-IMP-C2` | **已实施** | 统一 `PrototypeBackend.handoff()`（服务侧排空脱离）与 `worker-product.cjs` 的 `handoff()`（owner 侧替换）的语义描述与错误码 | 5.1、B7 | 不改后端选择、不新增自动恢复 |
+| `WPC-IMP-C3` | **评估后不实施** | 原拟为 `createNativeProduct` 的一次性语义设计「新实例需独立核验、失败冻结、不重试同一 registry」的显式边界 | 第 7 节、10.3 | 不删除或大规模重写该工厂 |
+| `WPC-IMP-C4` | **评估后不实施** | 原拟把 `commandRecovery` 字段与第 2.3 节对齐 | 4.5、10.3 | 不新增「自动恢复」字段、不改默认后端 |
+
+`M-P2-NATIVE-01` 的验收范围重评、ROLLOUT 的显式 opt-in 接线不属于本里程碑的代码改造，须在新契约稳定后分别安排。
+
+### 10.3 C3 / C4 必要性重评（2026-11-11，只读评估，不实施）
+
+**结论：`WPC-IMP-C3` 与 `WPC-IMP-C4` 均不需要生产代码改造**，本批未改这两个模块的生产代码。
+
+#### C3：一次性语义不是缺陷
+
+原动机是在旧目标（进程永生、任意重启后同一 Worker 继续）下，把「同一 registry 不可二次启动」视为待解决问题；该目标已由 `M-P2-WORKER-DECISION-01` 停用。按新契约逐项核对实际代码：
+
+| 契约要求 | 现有实现 | 判定 |
+|---|---|---|
+| 新实例需独立核验 | `src/worker-native-product.cjs:13` 校验 driver / `command` / 绝对 `transportDirectory`；`src/worker-native-startup.cjs:38-41` 校验 registry、driver、登记策略 | 已满足 |
+| 失败冻结、不重试同一 registry | `src/worker-native-product.cjs:14,17` 的 `used` 门闩；`src/worker-native-startup.cjs:42-45` 的 `used` 与 `WORKER_NATIVE_STARTUP_ALREADY_USED`；`once()` 独占 claim + `wx` 写入（`:25-35`，注释明确 "Exclusive claim survives failure"） | 已满足 |
+| 不自动接管、不重放 | `WPC-TR-05`、`WPC-NON-01..05`；`deploymentReady:false, experimental:true`（`src/worker-native-product.cjs:15`） | 已满足 |
+
+因此「显式边界」已存在，重复实现只会引入第二个状态来源。第 7 节已把该模块从「待重构」纠正为「保留 · 限制使用 · 暂不接入」。**仅保留为产品需求备选**：若未来需要同一 registry 多次显式启动，必须以新的产品需求单独评审，不属于本里程碑。
+
+#### C4：只读描述与契约已逐项一致
+
+`src/command-recovery.cjs` 的 `describeCommandRecovery()` / `commandRecoverySchema` 与 2.3、4.5 逐项比对：六类 `runningJobs` 标志分别对应 `WPC-EV-01..05` 与显式交接；`advisoryOnly=true`、`grantsPermissions=false`、`renewsAccess=false`、`automaticReplay=false`、`results.unconfirmedResultCode='JOB_INTERRUPTED'` 均一致；`.strict()` schema 与 `.describe()` 已明确「Maintenance survival requires an explicit local handoff within the original authorization」。`test/command-recovery.test.cjs:22-23` 固定了额外字段必须被拒，C2 新增的分层字段也已由 `test/worker-handoff-contract.test.cjs` 断言不得进入 `commandRecovery`。
+
+唯一潜在误读是 `acrossExplicitMaintenanceHandoff=true`（`workerPrototype=true` 时）被当作自动能力；字段名含 `Explicit`，且 2.3 / 4.5 / W12 术语表已澄清。改动描述或加「Schema 兼容字段」反而会触碰 `.strict()` 边界并增加歧义。**结论：无实质歧义，不改代码、不改 schema、不新增字段。**
+
+> 重评依据为只读源码核对与既有回归（`test/command-recovery.test.cjs`、`test/worker-native-product.test.cjs`），未新增或改写 C3/C4 的任何生产代码。
+
+---
+
+## 11. 待核实项
+
+以下内容**无法从当前工作区代码确认**，明确标记，不作推断、不作为已交付能力：
+
+1. 服务侧 `PrototypeBackend.handoff()` 与 owner 侧 `worker-product.cjs` 的 `handoff()` 在真实入口中的调用顺序与统一编排——C2 已用语义字段、错误码分层与桥接点注释消除「同一事件」的误认，但**代码中两者仍独立，未见统一编排入口**（`src/server.cjs:370-384`、`src/worker-product.cjs:102-111`）；语义对齐不等于编排已实现，不得据此推断真实入口行为。
+2. `scripts/lb` 当前 unit 模板与 Worker 显式 opt-in 接线点的实际形态——本契约未逐行核对 `scripts/lb`，仅依据第十四批只读核查的 `ExecStart=node src/bridge.cjs --funnel`。
+3. `scripts/rollout-design-review.cjs` 的 `GATES` 是否需同步新增 `M-P2-WORKER-CONTRACT-01` 门槛，以及固定行号引用的处理——须单独授权改脚本。
+4. 现有外部 12 小时 Funnel 公网窗口在第十四批之后的到期处置与实际状态——本批未做任何运行期核查，不推断。
+5. `docs/DUAL_AGENT_REVIEW_2026-10-15.md:1370-1388` 的原生验收矩阵在新契约下的逐项重评结果——属 `M-P2-NATIVE-01` 范围。
+6. C 层 `WPC-ACC-C1..C6` 在完整 `createNativeProduct` 产品组合下的真实证据——未取得，不得据 lab 证据标为通过。
+
+---
+
+**文档结束。** 本文件与 `PROJECT_PLAN.md` 的 `M-P2-WORKER-DECISION-01` 共同构成后续开发的当前有效依据；历史批次记录、真实验收结果与授权记录按原文保留。

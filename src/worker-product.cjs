@@ -7,6 +7,11 @@ const { DEFAULT_NATIVE_POLICY } = require('./worker-native-product-scope.cjs');
 const { loadPrototype } = require('./worker-prototype.cjs');
 const { OFFER, STATE, SOCKET, hash, secretHash, key, pinned, readPrivate, writePrivate, createProductScope, operationBudget, live, gone } = require('./worker-product-scope.cjs');
 const { productRpc, socketIdentity, probeProductMcp } = require('./worker-product-wire.cjs');
+// WPC-01 §5.1 / C2: same literal as HANDOFF_SEMANTICS.OWNER_CHILD_REPLACE in
+// src/worker-mcp.cjs, without adding a dependency; the C1 regression asserts the
+// two stay identical. This is the owner-side MCP child replacement, not the
+// service-side quiesce/detach whose IPC receipt is `detached`.
+const OWNER_HANDOFF_SEMANTICS = 'owner-child-replace';
 const fail = () => { throw new Error('WORKER_PRODUCT_UNVERIFIED'); };
 const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
 async function startLocalProductSession({ registry, execution, permit } = {}) {
@@ -57,7 +62,7 @@ async function startLocalProductSession({ registry, execution, permit } = {}) {
     const config = await check(), info = await probeProductMcp(child.port, config.workspace, offer.deadline, registry.context.workerRuntimeInstanceId);
     if (info.runtimeInstanceId !== child.runtimeInstanceId) fail();
     port = child.port; return { phase: 'open', ...info, mcpProcessIdentity: child.processIdentity, epoch: child.epoch,
-      sessionId: offer.sessionId, experimental: true, deploymentReady: false };
+      sessionId: offer.sessionId, handoffSemantics: OWNER_HANDOFF_SEMANTICS, experimental: true, deploymentReady: false };
   }
   async function stop(reason = 'stop') {
     if (!['stop', 'panic', 'expired', 'revoked'].includes(reason)) fail();
@@ -92,6 +97,7 @@ async function startLocalProductSession({ registry, execution, permit } = {}) {
       ...(['prepared', 'preparing', 'open', 'terminal', 'closed', 'unverified', 'detached'].includes(controllerPhase) ? { controllerPhase } : {}) });
   }
   const session = Object.freeze({ experimental: true, deploymentReady: false, sessionId: offer.sessionId,
+    handoffSemantics: OWNER_HANDOFF_SEMANTICS,
     get port() { return port; },
     async status() {
       if (closing) return closePromise || { phase: 'terminal', experimental: true, deploymentReady: false };
@@ -157,4 +163,4 @@ async function prepareLocalProductSession(options) {
   if (Date.now() - wall >= 10000 || process.hrtime.bigint() - start >= 10000000000n) { await session.stop(); fail(); }
   return session;
 }
-module.exports = { createLocalProductSession, prepareLocalProductSession };
+module.exports = { createLocalProductSession, prepareLocalProductSession, OWNER_HANDOFF_SEMANTICS };

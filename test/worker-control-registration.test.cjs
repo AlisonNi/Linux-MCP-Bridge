@@ -251,8 +251,17 @@ test('registration: competing local coordinators never share a registration clai
   assert.equal(results.filter(r => r.status === 'verified').length, 1, JSON.stringify(results)); assert.equal(calls, 1);
   assert.equal((await f.registry.read('native-registration-result.json')).status, 'verified');
 });
+// A31 verifies rival exclusion and the once-only durable claim, not the v3
+// ledger-identity boundary. Under the default v3 policy a normal atomic
+// registry.save() publication can overlap a control child's paused ledger
+// observation and be refused as LEDGER_OBSERVATION/CURRENT/IDENTITY; whether the
+// overlap happens depends on CPU contention, which made this case flaky.
+// LIR1 (v5) is an existing production policy with a bounded ledger identity
+// recheck, so the same invariant is verified deterministically. The v3/v4
+// refusal is covered by the controlled interleave case below plus PR1/PR2 and
+// runInterleavingMatrix. No production code and no default policy are changed.
 for (const shared of ['registry', 'driver']) test(`A31: shared ${shared} refuses a rival before native I/O while the original registration succeeds`, async t => {
-  const f = await fixture(t);
+  const f = await fixture(t, 'unified-v2', LIR1_REGISTRATION_POLICY);
   const alias = shared === 'driver' ? await require('../src/worker-instances.cjs').openInstanceRegistry({
     directory: f.directory, context: f.registry.context, existingOnly: true }) : f.registry;
   const rival = createControlRegistration({ registry: alias, driver: shared === 'driver' ? f.pairDriver : f.controls.controller.driver,
@@ -274,6 +283,7 @@ for (const shared of ['registry', 'driver']) test(`A31: shared ${shared} refuses
   });
   const result = await original.register();
   assert.equal(result.status, 'verified', JSON.stringify({ result, refusals: f.refusals() }));
+  assert.deepEqual(f.refusals(), { controller: null, guard: null }, 'successful registration must not carry a conservative refusal');
   assert.equal(calls, 1); assert.ok(refused);
   assert.equal((await f.registry.read('native-registration-result.json')).status, 'verified');
   await assert.rejects(rival.register(), /ALREADY_USED/); assert.equal(calls, 1);
@@ -281,6 +291,25 @@ for (const shared of ['registry', 'driver']) test(`A31: shared ${shared} refuses
   const later = await f.coordinator(async () => { calls++; assert.fail('must not replay'); }).register();
   assert.equal(later.status, 'unverified'); assert.notEqual(later.diagnostic.cause, 'COORDINATOR_BUSY');
   assert.equal(calls, 1); assert.equal(result.controllerAdmitted, false); assert.equal(result.readyNotificationSent, false);
+});
+test('M-STABILITY: normal atomic ledger publish is refused under v3/v4 and recovered once under v5', async () => {
+  const { runInterleavingCase } = require('./fixtures/worker-registration-interleaving.cjs');
+  const options = { kind: 'ledger', point: 'CURRENT', change: 'transition' };
+  for (const policy of ['v3', 'v4']) {
+    const result = await runInterleavingCase({ ...options, policy });
+    assert.equal(result.passed, true, JSON.stringify(result));
+    assert.equal(result.accepted, false);
+    assert.equal(result.opens, 1);
+    assert.equal(result.refusal?.reason, 'LEDGER_OBSERVATION');
+    assert.deepEqual(result.refusal?.ledgerObservation, { point: 'CURRENT', check: 'IDENTITY' });
+    assert.equal(result.cleanupVerified, true);
+  }
+  const recovered = await runInterleavingCase({ ...options, policy: 'v5' });
+  assert.equal(recovered.passed, true, JSON.stringify(recovered));
+  assert.equal(recovered.accepted, true);
+  assert.equal(recovered.refusal, null);
+  assert.equal(recovered.opens, 2);
+  assert.equal(recovered.cleanupVerified, true);
 });
 test('A31: an independent native inspection still refuses bootstrap acquire with its busy cause', async t => {
   const f = await fixture(t), entered = signal(), release = signal();

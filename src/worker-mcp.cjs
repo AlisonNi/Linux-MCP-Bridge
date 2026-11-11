@@ -8,6 +8,18 @@ const { outputSchema } = require('./tool-schemas.cjs');
 const { AuditLog } = require('./audit.cjs');
 const agent = require('./agent.cjs');
 const KIND = 'isolated-worker-mcp-v1';
+// WPC-01 §5.1: two distinct lifecycle events. A service quiesce/detach drains
+// in-flight tools and detaches this controller; the owner-side MCP child
+// replacement is a separate action. A detached receipt is only one step of the
+// latter, never proof that the replacement succeeded.
+const HANDOFF_SEMANTICS = Object.freeze({
+  SERVICE_QUIESCE_DETACH: 'service-quiesce-detach',
+  OWNER_CHILD_REPLACE: 'owner-child-replace'
+});
+const HANDOFF_ERRORS = Object.freeze({
+  DRAIN_TIMEOUT: 'WORKER_HANDOFF_DRAIN_TIMEOUT',
+  OVERRIDDEN: 'WORKER_HANDOFF_OVERRIDDEN'
+});
 const instances = new WeakSet();
 const uuid = z.string().uuid();
 const identitySchema = z.object({ pid: z.number().int().positive(), bootId: uuid, startTime: z.string().regex(/^\d+$/) }).passthrough();
@@ -97,6 +109,7 @@ class PrototypeBackend {
   description() {
     return { kind: KIND, experimental: true, workerRuntimeInstanceId: this.workerRuntimeInstanceId,
       authorizationExpiresAt: new Date(this.deadline).toISOString(), explicitMaintenanceHandoff: true,
+      handoffSemantics: HANDOFF_SEMANTICS.SERVICE_QUIESCE_DETACH,
       processSurvivesDeviceRestart: false, automaticReplay: false };
   }
   async request(w, action, args, tool) {
@@ -121,7 +134,7 @@ class PrototypeBackend {
     if (typeof error.retryable === 'boolean') domain.retryable = error.retryable;
     if (String(error.code || error.message).startsWith('WORKER_')) {
       domain.retryable = false;
-      domain.recovery = 'Inspect this workspace and the original worker/jobIds with the local owner. Never replay an uncertain command or automatically replace the worker.';
+      domain.recovery = 'Inspect this workspace and the original worker/jobIds with the local owner. A service-side quiesce/detach is not an owner-side MCP child replacement and does not prove that replacement succeeded. Never replay an uncertain command or automatically replace the worker.';
     }
     return result;
   }
@@ -130,9 +143,9 @@ class PrototypeBackend {
     const until = Date.now() + 5000;
     while (this.operations && this.state === 'quiescing' && Date.now() < until)
       await new Promise(resolve => setTimeout(resolve, 10));
-    if (this.operations) throw refusal('WORKER_HANDOFF_DRAIN_TIMEOUT', true);
+    if (this.operations) throw refusal(HANDOFF_ERRORS.DRAIN_TIMEOUT, true);
     await this.checkAuthorization(); await this.info();
-    if (this.state !== 'quiescing') throw refusal('WORKER_HANDOFF_OVERRIDDEN');
+    if (this.state !== 'quiescing') throw refusal(HANDOFF_ERRORS.OVERRIDDEN);
     this.state = 'detached';
     return { detached: true, ...this.description() };
   }
@@ -215,11 +228,11 @@ async function startWorkerMcp(options) {
       stopping.then(resolveCompletion, rejectCompletion);
       return stopping;
     }
-    if (stopping) return Promise.reject(refusal('WORKER_HANDOFF_OVERRIDDEN'));
+    if (stopping) return Promise.reject(refusal(HANDOFF_ERRORS.OVERRIDDEN));
     handingOff ||= (async () => {
       try {
         const result = await bridge.handoffForMaintenance();
-        if (stopping) { await stopping; throw refusal('WORKER_HANDOFF_OVERRIDDEN'); }
+        if (stopping) { await stopping; throw refusal(HANDOFF_ERRORS.OVERRIDDEN); }
         return result;
       }
       catch (error) { await finish('stop'); throw error; }
@@ -233,4 +246,4 @@ async function startWorkerMcp(options) {
   timer.unref();
   return { backend, http, completion, port: http.address().port, stop: () => finish('stop'), panic: () => finish('panic'), maintenanceHandoff: () => finish('handoff') };
 }
-module.exports = { attachPrototypeBackend, startWorkerMcp, isPrototypeBackend: value => instances.has(value), verifyWorkerStopped, KIND };
+module.exports = { attachPrototypeBackend, startWorkerMcp, isPrototypeBackend: value => instances.has(value), verifyWorkerStopped, KIND, HANDOFF_SEMANTICS, HANDOFF_ERRORS };
