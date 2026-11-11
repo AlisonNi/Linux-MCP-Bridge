@@ -38,7 +38,7 @@ python3 arena-mcp.py call get_command_output --args-json '{"jobId":"返回的job
 
 文件读写和 Git 通过同一 call 命令使用 tools 返回的实际 schema。read_file 的 SHA-256 version 原样保留，用于下一次 write_file/apply_patch。不要拿示例 jobId 或旧文件版本执行真实操作。
 
-新客户端可用 batch 在同会话顺序执行 JSONL，减少重复握手；最多 64 次/5 MiB，首错停止且不重试。已有 call 仍每次独立会话。示例与限制见 [本轮反馈处理记录](ARENA_FEEDBACK_2026-10-14.md#新接口与兼容性)。
+新客户端可用 batch 在同会话顺序执行 JSONL，减少重复握手；最多 64 次/5 MiB，首错停止且不重试。已有 call 仍每次独立会话。示例与限制见当时的「本轮反馈处理记录」（该文件后续已从仓库移除；现行 batch 限制以本页上文与 `docs/COMMANDS.md` 为准）。
 
 Arena 沙箱需要允许向该 HTTPS 端点出站，并允许执行 Python。只有在用户自己的 Arena 会话中调用成功，才能称为 Arena 端到端已接通；板端健康/本机 MCP 成功只是接入前置证据。
 

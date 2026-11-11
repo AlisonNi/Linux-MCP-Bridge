@@ -20,14 +20,14 @@ scripts/release-check.sh --with-desktop gedit   # 另加 desktop-check（需要�
 
 ## 二、人工确认
 
-- [ ] 已阅读 `docs/BEGINNER_GUIDE.md`，重启后的恢复步骤可以照做。
+- [ ] 已阅读 `BEGINNER_GUIDE.md`（仓库根目录），重启后的恢复步骤可以照做。
 - [ ] 新添加的工作区默认值符合预期（启用、可写、commands 开启、shell 关闭即沙箱、桌面关闭）。
 - [x] 隐藏文件规则已由用户确认：允许 `.git`，其余保护名称不变（见指南第四节）。
 - [ ] 沙箱模式没有 bubblewrap 时，`run_command` 拒绝执行，远端 allowUnsandboxed 不能绕过；宿主模式只能由本机 shell=true 选择。
 
 ## 三、公网
 
-- 公网模式每次最多 2 小时（`--public 2`）；到时间自动停止。
+- 公网模式示例为 2 小时（`--public 2`）；可选范围 1–72 小时（默认 12），到时间自动停止。
 - 公网重启会改变隧道地址，Arena 网页端必须移除旧连接并添加新地址。
 - 公网启动后可选执行 `node scripts/bridge-check.cjs public`。
 

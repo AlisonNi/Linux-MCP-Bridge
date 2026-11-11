@@ -1,5 +1,7 @@
 # C3-B 三选项决策评审：给 ChatGPT 的提示词与事实附录
 
+> **决策状态（2026-11-10 第十批补记）**：本文件是第九批时点为征求外部意见而写的评审材料，**第 2 节提示词正文保持原样**以便复核。用户已于 2026-11-10 就三个选项作出决定：三项已全部否决（不放宽 51 秒绝对上限、不修改生产时间常量、不开启 `allowStop=true`），即选择 A「转 M-P2-ROLLOUT-01 设计评审」。M-P2-ROLLOUT-01 设计评审已完成，结论见 `PROJECT_PLAN.md` 第十批节；完整 C3-B 窗口仍未授权、未执行，`deploymentReady=false`。第 2、3 节中「未推进 / 待决策 / 待评审建议」等表述均为该历史时点快照。
+
 ## 1. 使用方式
 
 - 仓库：`AlisonNi/Linux-Bridge-RK3588`
@@ -83,6 +85,6 @@ M-P2-REAL-01 单 unit 真实 READY 通知；M-P2-REAL-02 双真实 transient uni
 ### 3.3 不变项与已完成边界
 
 - 不变项：production `src`、`localbridge.service`、`localbridge-tailscaled.service`、公网访问、`linger`、`deploymentReady`。
-- 未运行 `scripts/lb start|stop|restart|panic`；未写 `~/.config/systemd/user/localbridge.service`；未安装持久 unit；未提交过 Git（本次上传为首次）。
+- 未运行 `scripts/lb start|stop|restart|panic`；未写 `~/.config/systemd/user/localbridge.service`；未安装持久 unit。本文件随首次提交 `f3498f9` 上传；此后第十批改动未提交，结论见 `PROJECT_PLAN.md` 第十批节。
 - 待执行：完整 C3-B 三角色产品组合、同 worker/原 jobId 一次执行、单次原 lease unlock、产品语义停止矩阵。
-- 助手此前给出的两个候选方向：A「三个都否，转 M-P2-ROLLOUT-01 设计评审」；B「①是 ②是 ③否，按 120 秒单次窗口执行，附严格回退单」。这两个是待评审的建议，不是既定结论。
+- 助手此前给出的两个候选方向：A「三个都否，转 M-P2-ROLLOUT-01 设计评审」；B「①是 ②是 ③否，按 120 秒单次窗口执行，附严格回退单」。这两点当时是待评审的建议；用户已选择 A，见本文件顶部「决策状态」。

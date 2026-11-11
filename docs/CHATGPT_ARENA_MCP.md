@@ -164,7 +164,7 @@ version=1 的 shell 是旧命令总开关，不能直接按新语义解释，否
 - 跨命令暂存使用 workspace_info.persistentScratchPath 下唯一任务子目录；它只是建议目录，不会自动创建/分配。按 commandsEnabled/hostShellAllowed 判断命令与宿主权限，旧字段仍兼容。
 - list_commands 的截断标志针对保留缓冲，get_command_output 的旧标志针对本次响应；优先用 BufferTruncated 判断缓存是否完整。git_diff.diffEmpty 不代表整个仓库干净。
 
-本轮改进和未解决项见 [Arena 反馈处理记录](ARENA_FEEDBACK_2026-10-14.md)。
+本轮改进和未解决项见当时的「Arena 反馈处理记录」（该 `ARENA_FEEDBACK_2026-10-14.md` 文件后续已从仓库移除，结论以 `PROJECT_PLAN.md` 对应历史节为准）。
 
 最新双报告修复与 R01–R08 重复验证流程见 [2026-10-15 记录](DUAL_AGENT_REVIEW_2026-10-15.md)。
 

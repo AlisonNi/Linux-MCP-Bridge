@@ -60,7 +60,7 @@ scripts/lb worker-plan --help
 
 详细责任矩阵、C2仅本机开发范围、C3实际维护授权门槛及回退执行单统一见[双Agent核查记录的P2-C1节](DUAL_AGENT_REVIEW_2026-10-15.md)。本轮只开发检查器/模板、做本机回归，不安装unit、修改业务或公开入口。
 
-2026-10-22 P1：新增`lb coding-check/start/status/url/stop`，把既有单工程、限时、强制沙箱的受管Funnel方案接入本机操作流程。check只读返回范围/摘要/原截止及可复制命令，start要求PUBLIC并在确认前后复验，仍由原受限临时unit执行；不主动执行daemon恢复或新增持久服务。coding-stop只关闭此窗口，coding-url关闭后不回退普通服务；普通stop/panic兼容。独立12/12、针对性36/36、全量362/362、静态检查通过；实机预检对未运行daemon正确拒绝，新CLI未作真实公开启动。详细使用、接续和关闭步骤见[新手指南](BEGINNER_GUIDE.md)第5节；本机/替身回归不代表新的实网公开。
+2026-10-22 P1：新增`lb coding-check/start/status/url/stop`，把既有单工程、限时、强制沙箱的受管Funnel方案接入本机操作流程。check只读返回范围/摘要/原截止及可复制命令，start要求PUBLIC并在确认前后复验，仍由原受限临时unit执行；不主动执行daemon恢复或新增持久服务。coding-stop只关闭此窗口，coding-url关闭后不回退普通服务；普通stop/panic兼容。独立12/12、针对性36/36、全量362/362、静态检查通过；实机预检对未运行daemon正确拒绝，新CLI未作真实公开启动。详细使用、接续和关闭步骤见[新手指南](../BEGINNER_GUIDE.md)第5节；本机/替身回归不代表新的实网公开。
 
 2026-10-22 C2-C：真实ChatGPT工程开发完成并与归档核对（Python12/12、CTest61/61），固定原截止下已自然关闭，规则空/凭据撤销/后端作业停止/控制登记清除均本机核验。owner独立外网反馈“显示无法访问此页面”，本轮限时单工程开发与关闭验收完成。原程序lifecyclePassed及外部验证标志保持原值，客户端/审计/关闭证据的综合结论另存acceptance-summary.json。当前无公网Coding窗口，旧URL失效，工程改动保留，私有daemon保持。本次仅补归档和文档；具体边界和证据见PROJECT_PLAN顶部。
 
@@ -76,11 +76,11 @@ scripts/lb worker-plan --help
 
 2026-10-21 Stage6-B3-A：真实daemon维护验收器已完成本机开发，真实中断未执行。续接时设备已重启，daemon/业务MCP当前inactive、端口关闭、Linger=no；本轮不恢复daemon、不安装业务drop-in或开公网。下方active/未安装记录按各阶段时间阅读，当前状态以本段和本机查询为准。下一步是单独评审B3-B最多10分钟本机维护，包含同身份恢复及新鲜预检；之后再决定linger、受管合成公网和真实项目coding。
 
-2026-10-21 Stage6-B2：独立临时systemd依赖+真实loopback只读MCP的11项实测通过：停止合成依赖关闭后端，恢复依赖不自动启动，明确启动后新实例读取同一版本；实际cgroup挂载/子组与临时凭据清理核验通过。原daemon实例/业务/QA/unit/linger不变，不安装业务drop-in或开公网。另有原绝对截止跨控制器重启的Funnel替身回归，证据分开计数。详细复用命令与限制见[新手指南](BEGINNER_GUIDE.md)第10节及迁移方案顶部。
+2026-10-21 Stage6-B2：独立临时systemd依赖+真实loopback只读MCP的11项实测通过：停止合成依赖关闭后端，恢复依赖不自动启动，明确启动后新实例读取同一版本；实际cgroup挂载/子组与临时凭据清理核验通过。原daemon实例/业务/QA/unit/linger不变，不安装业务drop-in或开公网。另有原绝对截止跨控制器重启的Funnel替身回归，证据分开计数。详细复用命令与限制见[新手指南](../BEGINNER_GUIDE.md)第10节及迁移方案顶部。
 
-2026-10-21 08:49实际更新：Stage6-B1获明确授权后完成真实私有daemon受管交接（12.06秒）。unit active/running、Restart=no、static；ExecStartPost收紧600及owner刷新/原检查器通过，规则空、MCP端口关闭、Linger=no、原业务/QA配置不变。只安装daemon unit，没有MCP依赖drop-in或公网；策略路由dump不支持独立保留未核验。详情见迁移方案顶部真实结果和[新手指南](BEGINNER_GUIDE.md)；下方未安装/未交接为此前阶段。
+2026-10-21 08:49实际更新：Stage6-B1获明确授权后完成真实私有daemon受管交接（12.06秒）。unit active/running、Restart=no、static；ExecStartPost收紧600及owner刷新/原检查器通过，规则空、MCP端口关闭、Linger=no、原业务/QA配置不变。只安装daemon unit，没有MCP依赖drop-in或公网；策略路由dump不支持独立保留未核验。详情见迁移方案顶部真实结果和[新手指南](../BEGINNER_GUIDE.md)；下方未安装/未交接为此前阶段。
 
-2026-10-21补充：专用daemon模板增加daemon-socket-ready.cjs作为ExecStartPost，只在验证unit/进程/socket归属后等待并收紧600，TimeoutStartSec=20，未安装。旧boot的owner刷新不读取历史PID，避免复用误判。全量274/274（该边界修复前）、最终owner/socket19/19和静态检查通过。设备已重启、daemon当前未运行，旧socket仅为残留；真实受管交接待明确维护范围，详见迁移方案顶部Stage6-B1与[新手指南](BEGINNER_GUIDE.md)。
+2026-10-21补充：专用daemon模板增加daemon-socket-ready.cjs作为ExecStartPost，只在验证unit/进程/socket归属后等待并收紧600，TimeoutStartSec=20，未安装。旧boot的owner刷新不读取历史PID，避免复用误判。全量274/274（该边界修复前）、最终owner/socket19/19和静态检查通过。设备已重启、daemon当前未运行，旧socket仅为残留；真实受管交接待明确维护范围，详见迁移方案顶部Stage6-B1与[新手指南](../BEGINNER_GUIDE.md)。
 
 ## 真实daemon依赖维护验收器（Stage6-B3-A，本机开发完成）
 

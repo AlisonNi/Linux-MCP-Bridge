@@ -55,6 +55,7 @@ A8的`worker-plan.runtimePolicy`仅记录当前源码/方案评审，列出admis
 - 沙箱缺失/启动失败时不自动降级；allowUnsandboxed 已废弃，不能改变本机模式。
 - 本机 set-commands ID on|off 控制执行总开关；set-shell ID on|off 选择宿主/沙箱。MCP 没有权限修改专用工具；宿主 Bash 仍拥有服务用户的文件权限，不能视为工作区强隔离。
 - version=1 旧 shell=true 映射为“启用沙箱命令”，旧 false 映射为禁用。读取不改配置，本机配置操作时原子迁移，保留 token 和原边界。
+- **历史时点说明**：`ARCHITECTURE.md`、`docs/MCP_CAPABILITIES.md`、`docs/BOARD_LOOPBACK.md` 中「2026-10-08 起默认 shell=true / 默认开启远程 shell」是当时的方向记录；现行默认以本节为准——新建普通工作区 `commands=true`、`shell=false`（沙箱）、`write=true`，另见 `README.md` 与 `BEGINNER_GUIDE.md`。
 
 ## 2. 工具
 
@@ -125,4 +126,21 @@ nice -n 10 node --test --test-concurrency=1 test/worker-mcp.test.cjs test/worker
 
 两端一律按 workspace_info.commandMode 和作业返回的 executionMode/sandboxed 判断真实模式。
 
-本轮逐项核查、示例和待办见 [Arena 反馈处理记录](ARENA_FEEDBACK_2026-10-14.md)。
+本轮逐项核查、示例和待办见当时的「Arena 反馈处理记录」（该 `ARENA_FEEDBACK_2026-10-14.md` 文件后续已从仓库移除，相关结论见 `PROJECT_PLAN.md` 历史节）。
+
+## P2 只读验收与设计评审工具（2026-11-10 补录）
+
+以下脚本**默认零副作用**：不安装/启停 unit、不切换正式后端、不改生产 `src`、不开公网或 linger。除显式 `--run` + ACK 的隔离 unit 验收外，全部为只读。
+
+| 脚本 | 可用模式 | 边界 |
+|---|---|---|
+| `scripts/c3b-window-plan.cjs` | `--plan`（默认）、`--assess`、`--check`、`--verify <dir>…` | C3-B 51 秒窗口授权材料；`executionAuthorized=false` |
+| `scripts/real-unit-check.cjs` | `--plan`、`--run` | 单 unit 真实 READY 通知；`--run` 需 `LOCALBRIDGE_REAL_UNIT_ACK` |
+| `scripts/real-unit-pair-check.cjs` | `--plan`、`--run` | 双 unit 协同；`--run` 需 `LOCALBRIDGE_REAL_UNIT_PAIR_ACK` |
+| `scripts/real-unit-matrix-check.cjs` | `--plan`、`--run` | 五场景停止矩阵；`--run` 需 `LOCALBRIDGE_REAL_UNIT_MATRIX_ACK` |
+| `scripts/real-unit-triple-check.cjs` | `--plan`、`--run` | 三 unit 真实身份；`--run` 需 `LOCALBRIDGE_REAL_UNIT_TRIPLE_ACK` |
+| `scripts/worker-deployment-check.cjs` | `--check` | 只读 worker 部署快照，不是部署授权 |
+| `scripts/rollout-design-review.cjs` | `--plan`（默认）、`--decision`、`--check` | M-P2-ROLLOUT-01 设计评审；无 `--run`、无 ACK，`implementationAuthorized=false` |
+| `scripts/p2-consistency-audit.cjs` | `--audit`（默认） | P2 一致性只读审计；无 `--run`，仅 `git status --porcelain` 一条只读外部命令 |
+
+完整 C3-B 三角色窗口仍未授权；`M-P2-NATIVE-01` 父里程碑未完成，`deploymentReady=false`，普通 `lb start` 仍使用普通 Jobs。状态以 `PROJECT_PLAN.md` 顶部「当前」段为准。

@@ -1,6 +1,10 @@
 # LocalBridge Linux / RK3588 项目总计划与交接手册
 
-**2026-11-10 当前：三 unit 真实身份验收与 C3-B 窗口冲突评估（M-P2-REAL-04）已完成并统一回归。** 用户给出「同意授权」后，先只读核查确认完整 `createNativeProduct` 三角色真实窗口与既定 51 秒绝对上限**物理冲突**：内部 `cleanupMs=60s`/`observationMs=70s`、guard `RuntimeMaxSec=60s`、startup 45s + registration 15s 均超窗口，且要求固定名 unit/无 `--collect`、`allowStop=true`、一次性 O_EXCL 状态与私有 MCP 子进程；这些属需用户决定的架构/窗口上限变更，未擅自放宽。本批在既有隔离边界内新增 `scripts/real-unit-triple-check.cjs`（三个 UUID transient unit、worker/controller `Type=exec` + guard `Type=notify`、三 owner 原子预检后有界回收），并给 `scripts/c3b-window-plan.cjs` 增加 `--assess`（6 条硬冲突、3 项待决）。最终真实执行 **exit0 / ISOLATED_REAL_UNIT_TRIPLE_CHECK_PASSED，9/9**：worker/controller/guard `MainPID=287639/287652/287660`，三个 `InvocationID`/`ControlGroup` 独立不嵌套，guard 由自身 MainPID 发送固定 `READY=1`，单序握手，三个 cgroup 组空、`socketRemoved=true`、`cleanupVerified=true`。执行中定位并修复合成角色 `save()` 并发 `.tmp` 竞争导致 MainPID 提前退出的真实缺陷（此前 pair/matrix 的 controller 也受其影响）。新增 `test/real-unit-triple-check.test.cjs` **8/8**，四套相关回归合计 **36/36**；`npm run check` exit0、`git diff --check` clean、IDE 诊断 0；全量 `npm test` **1581/1572/9**（上批 1573/1562/11，新增 8 项全过），9 项为并发时序与本机批量删除保护，串行复核 **36/36** + **135/135**。后置只读复核无遗留 lab unit/锁、业务 unit 仍 inactive。**未改生产 `src`、未装持久 unit、未开 `allowStop`/公网、未提交 Git**；`M-P2-NATIVE-01` 父里程碑与 `deploymentReady` 仍未完成，完整 C3-B 窗口需用户就 3 项决策明确表态。详见本批节。
+**2026-11-10 当前：P2 阶段性收尾与一致性审计（M-P2-CONSISTENCY-01）已完成并统一回归。** 用户要求「默认零副作用、只读核验、只允许必要的文档修订、不触碰生产源码和运行环境」。本批新增 `scripts/p2-consistency-audit.cjs`：默认 `--audit` 零副作用（12 项只读检查，唯一外部命令为 `git status --porcelain`），覆盖静态清单完整性、决策记录、决策提示词时点、当前状态标志、过度宣称、文档链接、命令登记、CLI 模式、历史 shell 口径、公开时限、批次编号与生产源码改动；`scripts/rollout-design-review.cjs --check` 复核运行环境 **11/11 ready**。修订前审计基线 **5/12**；完成 10 处失效链接、跨文档口径矛盾、批次编号与决策时点的必要修订后 **12/12，exit0**。新增 `test/p2-consistency-audit.test.cjs` **12/12**，与上一批设计评审回归合计定向 **23/23**；`npm run check` exit0、`git diff --check` clean、IDE 诊断 0；全量 `npm test` **1604/1594/10**（上批 1592/1582/10，新增 12 项全过），10 项为并发时序与本机批量删除保护，四文件串行复核 **180 项 / 179 通过 / 1 项偶发**（A31 `ACQUIRE_UNVERIFIED`），该用例三次定向重跑 **4/4**，如实记录、不虚构全绿。**本批未改任何生产 `src`、未切换正式后端、未改运行入口/配置/凭据、未启停 unit、未开公网/linger、未提交或推送 Git**（远端仍停在 `f3498f9`）。`deploymentReady=false`、`M-P2-NATIVE-01` 未完成、ROLLOUT 实施未授权、P3 仍排在 P2 之后、普通 Jobs 仍是默认。详见本批节。
+
+**2026-11-10 前一批：M-P2-ROLLOUT-01 设计评审（M-ROLLOUT-DESIGN-01）已完成并统一回归。** 用户就上一批 3 项待决明确表态：不执行完整 C3-B、不修改生产时间常量、不开启 `allowStop=true`，以「风险与开发收益之间更合理」为由优先转向 `M-P2-ROLLOUT-01` 设计评审。三项均否，故 51 秒绝对上限、固定名 unit/无 `--collect` 边界、生产时间常量、普通 Jobs 默认与 `deploymentReady=false` 全部保持不变。本批新增 `scripts/rollout-design-review.cjs`：默认 `--plan` 零副作用（目标、4 段门槛链、现状盘点、S0–S5 六阶段、5 层接口衔接、7 项风险与缓解、验收条件、失败冻结、禁止清单），`--decision` 输出 6 项全 false 的决策记录，`--check` 做 11 项只读前置核验；**无 `--run`、无 ACK、无变更性命令**。真实只读执行：`--plan`/`--decision` exit0，`--check` **exit0 / 11/11 ready**（两个业务 unit `inactive/MainPID=0`、无遗留 lab unit/锁、`PUBLIC_ACK` 未设置、默认仍普通 Jobs、公网门禁在位、`deploymentReady` 仍 false、11 份依据文件摘要固定）。新增 `test/rollout-design-review.test.cjs` **11/11**；`npm run check` exit0、`git diff --check` clean、IDE 诊断 0；全量 `npm test` **1592/1582/10**（上批 1581/1572/9，新增 11 项全过），10 项为 `test/funnel-trial.test.cjs` 7 项、`worker-control-registration` 1 项、`worker-launch` 1 项、`worker-prototype` 1 项（IDE 注入 `SAFE_DELETE_BULK_CONFIRM_REQUIRED`），四文件串行复核 **193/193**。**本批未改生产 `src`、未切换正式后端、未改变普通 Jobs 默认、未安装持久 unit、未开公网/linger、未运行 `scripts/lb start|stop|restart|panic`、未提交或推送 Git**（远端仍停在 `f3498f9`）。`M-P2-NATIVE-01` 父里程碑仍未完成，S0 门槛阻塞，ROLLOUT 实施与 P3 均未授权。详见本批节。
+
+**2026-11-10 前一批：三 unit 真实身份验收与 C3-B 窗口冲突评估（M-P2-REAL-04）已完成并统一回归。** 用户给出「同意授权」后，先只读核查确认完整 `createNativeProduct` 三角色真实窗口与既定 51 秒绝对上限**物理冲突**：内部 `cleanupMs=60s`/`observationMs=70s`、guard `RuntimeMaxSec=60s`、startup 45s + registration 15s 均超窗口，且要求固定名 unit/无 `--collect`、`allowStop=true`、一次性 O_EXCL 状态与私有 MCP 子进程；这些属需用户决定的架构/窗口上限变更，未擅自放宽。本批在既有隔离边界内新增 `scripts/real-unit-triple-check.cjs`（三个 UUID transient unit、worker/controller `Type=exec` + guard `Type=notify`、三 owner 原子预检后有界回收），并给 `scripts/c3b-window-plan.cjs` 增加 `--assess`（6 条硬冲突、3 项待决）。最终真实执行 **exit0 / ISOLATED_REAL_UNIT_TRIPLE_CHECK_PASSED，9/9**：worker/controller/guard `MainPID=287639/287652/287660`，三个 `InvocationID`/`ControlGroup` 独立不嵌套，guard 由自身 MainPID 发送固定 `READY=1`，单序握手，三个 cgroup 组空、`socketRemoved=true`、`cleanupVerified=true`。执行中定位并修复合成角色 `save()` 并发 `.tmp` 竞争导致 MainPID 提前退出的真实缺陷（此前 pair/matrix 的 controller 也受其影响）。新增 `test/real-unit-triple-check.test.cjs` **8/8**，四套相关回归合计 **36/36**；`npm run check` exit0、`git diff --check` clean、IDE 诊断 0；全量 `npm test` **1581/1572/9**（上批 1573/1562/11，新增 8 项全过），9 项为并发时序与本机批量删除保护，串行复核 **36/36** + **135/135**。后置只读复核无遗留 lab unit/锁、业务 unit 仍 inactive。**未改生产 `src`、未装持久 unit、未开 `allowStop`/公网、未提交 Git**；`M-P2-NATIVE-01` 父里程碑与 `deploymentReady` 仍未完成，完整 C3-B 窗口需用户就 3 项决策明确表态。详见本批节。
 
 **2026-11-10 前一批：C3-B 隔离停止矩阵与期限撤权真实验收（M-P2-REAL-03）已完成并统一回归。** 三角色真实窗口仍缺单独维护授权，按「阻塞时推进独立任务」在既有隔离边界内新增 `scripts/real-unit-matrix-check.cjs`：默认 `--plan` 零副作用，仅显式 ACK 才串行执行 5 个场景（`maintenance`/`normal-stop`/`panic`/`hard-exit`/`expiry`），每场景独立 UUID transient unit pair、双 owner 预检后有界停机、私有 socket 清理。最终真实执行 **exit0 / ISOLATED_STOP_MATRIX_PASSED，5/5**：controller/guard 真实 PID `248739/248748` … `248964/248972`，maintenance 单序握手、panic 立即双停、hard-exit 仅 SIGKILL 绑定 controller MainPID、expiry 由 `RuntimeMaxSec=8` 退役且零主动 stop；五场景 `socketRemoved=true`、`cleanupVerified=true`。执行中定位并修复两处真实问题：私有 `p.sock` 残留、`--collect` 竞态下 `Unit not loaded` 被误判为清理失败。新增 `test/real-unit-matrix-check.test.cjs` **10/10**；`npm run check` exit0、`git diff --check` clean、IDE 诊断 0；全量 `npm test` **1573/1562/11**（上批 1563/1552/11，新增 10 项全过），11 项为并发时序与本机批量删除保护，串行复核 **54/54**、登记文件 **133/135**（剩余 2 项定向 **2/2**）。后置只读复核确认无遗留 lab unit/锁、业务 unit 仍 inactive。**未改生产 `src`、未装持久 unit、未开 `allowStop`、未开公网、未提交 Git**；三角色产品组合与 `M-P2-NATIVE-01` 父里程碑仍未完成，`deploymentReady` 仍 false。详见本批节。
 
@@ -1152,7 +1156,7 @@ nice -n 10 npm run check
 
 证据：`~/.local/state/localbridge-linux/development-checks/native-notify-a9253025-b3d8-4169-a12b-79045586ad1d/`（700/600），包含受测摘要、统一日志、命令与退出码。首轮失败只在工具输出中，证据目录另存原因摘要，不伪造原始日志。nice10串行，可用内存约6.5GiB；没有安装依赖、操作真实服务/daemon/公网/硬件、改业务/QA/网络/账号/linger、修改普通MCP/Jobs/E2或Git提交。
 
-**2026-11-10 本轮批次（收尾与统一验证）：** 合并执行同一功能闭环的所有子任务，未逐项停顿或单独更新计划。
+**2026-11-10 第一批：收尾与统一验证（已完成）。** 合并执行同一功能闭环的所有子任务，未逐项停顿或单独更新计划。
 
 | 子任务 | 实际修改与交付 |
 |---|---|
@@ -1306,6 +1310,47 @@ nice -n 10 npm run check
 **边界与未完成**：未改任何生产 `src`（仅修复 `scripts/` 下合成角色脚本）、未安装持久 unit、未启用 linger、未开 `allowStop`、未运行 `scripts/lb start|stop|restart|panic`、未写 `~/.config/systemd/user/localbridge.service`、未改业务/QA/网络/账号、未提交 Git。本批是**合成三 unit 生命周期验收**，与 C3-B 完整清单的差距明确：无 `createNativeProduct`/manifest/`capabilityHash`、无 registry `bind`、无 `startNativeProductRole` 真实入口、无 terminal-offer/双 arm/publish、无同 worker/原 jobId 一次执行、无单次原 lease unlock、无产品语义的停止矩阵。`M-P2-NATIVE-01` 父里程碑、`M-P2-ROLLOUT-01`、`deploymentReady` 与 P3 均保持原状态。
 
 **下一整批（需用户决策，不再自动推进）**：完整 C3-B 三角色真实窗口必须先就 `--assess` 的 3 项明确表态——① 51 秒绝对上限是否放宽到覆盖 60–70 秒内部预算；② 是否允许固定名 unit、无 `--collect` 与 `allowStop=true` 的本次窗口；③ 是否允许修改生产时间常量（架构变更，需单独评审）。若三项均不放宽，则完整窗口保持未授权，后续只能做 `M-P2-ROLLOUT-01` 设计评审或维持现有隔离验收成果；P3 仍排在 P2 之后。
+
+
+**2026-11-10 第十批：M-P2-ROLLOUT-01 设计评审（M-ROLLOUT-DESIGN-01，已完成）。** 第九批留下的三项待决由用户于本日全部否决：① 不放宽 51 秒绝对上限、不执行完整 C3-B 三角色真实窗口；② 不允许固定名 unit/无 `--collect`/`allowStop=true` 的窗口；③ 不修改生产时间常量。用户理由为「风险与开发收益之间更合理的选择」，并要求优先转向 `M-P2-ROLLOUT-01` 的**设计评审**。本批据此只产出可审查、可复核、零副作用的评审材料，**不实施、不切换正式后端**；此前各批「下一整批」段中的「仍不切换正式后端」约束与「P3 仍排在 P2 之后」保持不变。
+
+| 子任务 | 实际修改与证据 |
+|---|---|
+| 决策记录 | `scripts/rollout-design-review.cjs` 的 `buildDecisionRecord()` 输出 `evidence=rollout-design-decision-record`，6 项全 false：`completeC3BWindowExecuted`、`absoluteWindowRaisedBeyond51s`、`productionTimeConstantsChanged`、`allowStopEnabled`、`fixedNameUnitsWithoutCollectAllowed`、`backendSwitched`；并记录 5 条后果（完整窗口保持未授权、既有隔离验收成果不作产品组合替代结论、父里程碑未完成不得进入实施、`deploymentReady` 保持 false、后续真实操作仍需单独授权）。 |
+| 门槛链与现状盘点 | `GATES` 固定为 `M-P2-PRODUCT-03`（本机实验已完成）→ `M-P2-NATIVE-01`（**blocking**，父里程碑仍未完成）→ `M-P2-ROLLOUT-01`（**blocking**，仅设计评审）→ `P3`（排在 P2 之后）。`inventory` 列出 7 项已具备能力（`scripts/lb`、`src/bridge.cjs`、`src/server.cjs` 默认普通 Jobs、两类隧道、`src/setup.cjs`、四套隔离验收脚本、未上线的客户端材料）与 5 项缺口（父里程碑、生产入口未接线、隧道路径未验证、真实 ChatGPT/Arena 联调、准入与长期稳定性证据）。 |
+| 阶段与接口设计 | `phases` 为 S0 前置门槛 → S1 显式可选开关 → S2 普通启停接线 → S3 两类隧道 → S4 真实客户端联调 → S5 准入决定，每阶段均有 `entryCondition`/`exitEvidence`/`rollback`；S0 明确 `blockedBy=M-P2-NATIVE-01 未完成`，S5 要求长期稳定性证据充分且「改默认值另行评审」。`interfaces` 覆盖 CLI/unit 模板、`src/bridge.cjs`、`src/server.cjs`、隧道路径与客户端 5 层，全部保持 `commandBackend=null` 默认、`PUBLIC_ACK`/`assertPublicReady` 顺序与 `WORKER_BACKEND_OPT_IN_INVALID` 校验不变。 |
+| 风险、验收与冻结 | 7 项风险（默认后端漂移、公网暴露、持久化蔓延、错代停机、一次性状态残留、会话延续、授权蔓延）各带缓解；5 条里程碑验收条件（普通 Jobs 仍默认、两条路径真实证据、真实客户端联调与外网关闭核对、无遗留资源、独立复核）；`failureFreeze` 保留冻结后续阶段、`unverified` 如实记录、禁止按裸 unit 名批量清理。`forbidden` 含切换正式后端、改变普通 Jobs 默认、修改生产时间常量、`allowStop=true`、完整 C3-B 窗口、安装持久 unit、公网/linger、Git 操作。 |
+| 只读前置核验 | `runRolloutReadinessCheck()` 11 项：平台、user manager、user bus、两个业务 unit inactive、无遗留 lab unit、无遗留状态锁、`PUBLIC_ACK` 未设置、默认仍普通 Jobs（`commandBackend \|\| new Jobs(` 与 `WORKER_BACKEND_OPT_IN_INVALID`）、公网门禁在位（`PUBLIC_ACK_REQUIRED` + `assertPublicReady`）、5 份源码 `deploymentReady: false`、11 份评审依据文件 sha256 摘要固定。命令仅 `systemctl --user show/list-units` 只读；CLI 无 `--run`、无 ACK，未知参数一律 `ROLLOUT_REVIEW_OPTIONS_REFUSED`（exit2）。 |
+| 回归与静态清单 | 新增 `test/rollout-design-review.test.cjs` **11 项**：plan 的 reviewOnly/禁止项、决策记录 6 项 false、门槛链与阻塞、阶段/清单/接口/风险/验收完整性、干净核验且无变更性命令、遗留 lab unit 与锁、业务 unit active 与 `PUBLIC_ACK`、默认后端被改或公网门禁被删、`deploymentReady` 被翻成 true、非 linux/无 bus/无 manager、`--decision` 可用且 `--run` 等被拒。`package.json` 的 `npm run check` 补入新脚本。 |
+| 执行中发现并修复 | 首次 `--check` 的 `source-digests-recorded=false`：只读清单误写 `src/worker-deployment-check.cjs`，实际路径为 `scripts/worker-deployment-check.cjs`，已修正。定向测试一处断言把「未上线」标注误判在 `note` 字段（实际在 `item`），改为 `item + note`，属测试断言错误而非产品缺陷。两处修复后复核均通过。 |
+
+**真实只读执行结果**：`node scripts/rollout-design-review.cjs --plan` **exit0**（`status=design-review-only-not-authorized`、4 gates / 6 phases / 7 risks、`implementationAuthorized=false`）；`--decision` **exit0**（6 项全 false，`chosen=M-P2-ROLLOUT-01 设计评审（仍不切换正式后端）`）；`--check` **exit0 / ready=true，11/11**：两个业务 unit 均 `ActiveState=inactive`/`MainPID=0`，`no-leftover-lab-units=none`、`no-leftover-state-locks=none`、`public-ack-unset=unset`，11 份依据文件摘要全部 64 位 sha256。零 unit 创建/启停、零配置写入、零 READY、零公网动作。
+
+**统一验证**：定向 `test/rollout-design-review.test.cjs` **11/11**（`--test-concurrency=1`，exit0）；`npm run check` **exit0**、`git diff --check` clean、IDE 诊断 0；全量 `npm test` **1592 项 / 1582 通过 / 10 失败**（上批 1581/1572/9，新增 11 项全过）。10 项为 `test/funnel-trial.test.cjs` 7 项、`test/worker-control-registration.test.cjs` 1 项、`test/worker-launch.test.cjs` 1 项、`test/worker-prototype.test.cjs` 1 项；最后一项为 IDE 注入的 `SAFE_DELETE_BULK_CONFIRM_REQUIRED`（505>500）。四个文件串行复核 **193/193，exit0**，均为并发时序与本机工具环境限制；本批未改这些模块、未虚构通过、未绕过保护。
+
+**边界与未完成**：未改任何生产 `src`（只新增 `scripts/` 与 `test/` 文件、改 `package.json` 静态清单）、未切换正式后端、未改变普通 Jobs 默认、未安装持久 unit、未启用 linger、未开 `allowStop`/公网、未运行 `scripts/lb start|stop|restart|panic`、未写 `~/.config/systemd/user/localbridge.service`、未改业务/QA/网络/账号、**未提交或推送 Git**（远端分支仍停在上一批的 `f3498f9`；`docs/C3B_DECISION_REVIEW_PROMPT.md` 在本地与远端当时均为第九批时点快照，决策状态标注由下一批补记）。`M-P2-NATIVE-01` 父里程碑、`deploymentReady`、P3 与完整 C3-B 窗口均保持原状态；S0 门槛仍阻塞，ROLLOUT **实施未授权**。
+
+**下一整批（不自动推进）**：S0 被 `M-P2-NATIVE-01` 阻塞，设计评审已完成，下一批不应自行进入实施、切换后端或推进 P3。可选方向需用户明确：① 就 `M-P2-NATIVE-01` 提交新的完整方案与单独维护授权（回到产品/架构决策，本批未获此授权）；② 维持现有隔离验收成果，仅做 P2 收尾与文档一致性复核；③ 若希望 ChatGPT 通过 GitHub 插件复核本设计评审，需另行授权把本批改动推送到远端。任何真实 unit/公网/开机自启操作仍须点名命令、隔离范围、失败冻结与回退的单独授权。
+
+
+**2026-11-10 第十一批：P2 阶段性收尾与一致性审计（M-P2-CONSISTENCY-01，已完成）。** 依用户要求，本批只做「零副作用、只读核验 + 必要的文档修订」：不触碰生产源码、运行入口、配置/凭据、真实 unit、公网与 linger，不提交或推送 Git。第十批留下的可选方向②据此收尾。
+
+| 子任务 | 实际修改与证据 |
+|---|---|
+| 只读审计工具 | 新增 `scripts/p2-consistency-audit.cjs`：默认 `--audit`，无 `--run`、无 ACK、无写入；12 项检查为静态清单完整性、决策记录、决策提示词时点、当前状态标志、过度宣称、文档链接、命令登记、CLI 模式、历史 shell 口径、公开时限、批次编号连续、生产源码未改。唯一外部命令是只读 `git status --porcelain`，且可注入；输出 `sideEffects` 明确 `fileWrites=0 / serviceActions=0 / configWrites=0 / gitMutations=0`。`package.json` 的 `npm run check` 补入新脚本。 |
+| 修订前基线 | 真实执行 `--audit` **exit1 / 5/12**：`check-list-complete`（新脚本未登记）、`decision-prompt-dated`（决策材料停在第九批待决时点）、`doc-links-resolve`（10 处失效链接）、`commands-registered`（7 个只读脚本未进命令文档）、`shell-default-noted`、`public-lifetime-consistent`、`batch-numbering-continuous`（序列为 2–10，第一批缺编号）。与只读探索结论一致，未把猜测当结论。 |
+| 必要的文档修订 | ① `docs/C3B_DECISION_REVIEW_PROMPT.md` 顶部补「决策状态」块（三项已全部否决、选择 A、结论见第十批节），**第 2 节提示词正文保留原样**以便外部复核；3.3 的「未提交过 Git（本次上传为首次）」改为首次提交 `f3498f9` 后的准确表述，A/B 标注用户已选 A。② 10 处失效链接：`BEGINNER_GUIDE.md` 3 处、`docs/BRIDGE_SERVICE.md` 4 处、`docs/COMMANDS.md`、`docs/CHATGPT_ARENA_MCP.md`、`docs/ARENA_QUICKSTART.md` 各 1 处（已删除的 `ARENA_FEEDBACK_2026-10-14.md` 改为带说明的纯文本）。③ `docs/RELEASE_CHECKLIST.md`：新手指南路径改根目录、公网时限由「每次最多 2 小时」改为「示例 2 小时，范围 1–72 小时（默认 12）」。④ `docs/COMMANDS.md` 补录 8 个零副作用脚本及其 `--plan/--assess/--check/--decision/--verify/--run/--audit` 与 ACK 边界，并加「历史时点说明」统一澄清 `ARCHITECTURE.md`、`docs/MCP_CAPABILITIES.md`、`docs/BOARD_LOOPBACK.md` 中 2026-10-08 的 `shell=true` 方向记录与现行 `shell=false` 沙箱默认（**三份历史文档原文不动**）。⑤ `PROJECT_PLAN.md`：补「第一批」编号、把不准确的固定行号引用改为节名引用、修 2 处历史日志死链与过时「第11节」、修正第十批边界段把文档滞后只归因于远端的表述。 |
+| 回归 | 新增 `test/p2-consistency-audit.test.cjs` **12 项**：干净审计全绿与零副作用元数据、清单漏检/过期条目、决策记录与提示词时点、当前状态缺标志、过度宣称、死链与跳出仓库、`extractLinks` 边界、命令未登记与 CLI 模式不符、历史口径/公开时限、批次编号断裂、`src/` 改动被拒、CLI 只读且拒绝 `--run/--fix`。全部用注入替身，不写文件、不跑服务命令。 |
+
+**真实只读执行结果**：修订后 `node scripts/p2-consistency-audit.cjs --audit` **exit0 / ready=true，12/12**（`brokenLinks=0`、`batchNumbers=1..11`、`sourceChanges=none`）；`node scripts/rollout-design-review.cjs --check` **exit0 / 11/11 ready**（两个业务 unit 仍 `inactive/MainPID=0`，无遗留 lab unit/锁，`PUBLIC_ACK` 未设置，默认仍普通 Jobs，`deploymentReady` 仍 false）。零 unit 启停、零配置写入、零 READY、零公网动作、零 Git 变更操作。
+
+**执行中发现并修复**：① `scripts/p2-consistency-audit.cjs` 的 `no-production-source-changes` 原先把 `git status --porcelain` 结果 `trim()` 后再 `slice(3)`，前导状态列被吃掉，`src/` 改动会漏判——改为保留原始行再切前三列，这是**真实缺陷**，由注入「` M src/server.cjs`」的回归用例锁定。② 同脚本 `staleInCheck` 原用 async `filter`（Promise 恒为真）导致过期条目永远为空，改为显式循环。③ 补录表格中 `LOCALBRIDGE_REAL_UNIT_MATRICK_ACK` 拼写笔误已改回 `MATRIX_ACK`。④ 测试注入不够精确（决策表述需全局替换、链接基准目录、CLI 模式需覆盖所有出现位置、批次编号应制造中间缺口）共 4 处，属测试断言修正。
+
+**统一验证**：定向 `test/p2-consistency-audit.test.cjs` + `test/rollout-design-review.test.cjs` 合计 **23/23**（`--test-concurrency=1`，exit0）；`npm run check` **exit0**、`git diff --check` clean、IDE 诊断 0；全量 `npm test` **1604 项 / 1594 通过 / 10 失败**（上批 1592/1582/10，新增 12 项全过）。10 项为 `test/funnel-trial.test.cjs` 7 项、`test/worker-control-registration.test.cjs` 1 项、`test/worker-prototype.test.cjs` 1 项、`test/worker-registration-workflow.test.cjs` 1 项；最后一项为 IDE 注入 `SAFE_DELETE_BULK_CONFIRM_REQUIRED`（505>500）。四文件串行复核 **180 项 / 179 通过 / 1 失败**：`worker-control-registration.test.cjs` 的 A31 在长串行运行中报 `bootstrap-prepare / ACQUIRE_UNVERIFIED`（期望 `verified`），该用例三次单独定向重跑均 **4/4 exit0**，属偶发时序；本批未改这些模块，如实记录、不虚构全绿、不绕过保护。
+
+**边界与未完成**：未改任何生产 `src`（`no-production-source-changes` 检查与 `git status` 双重确认）、未切换正式后端、未改普通 Jobs 默认、未改运行入口/配置/凭据、未安装持久 unit、未启用 linger、未开 `allowStop`/公网、未运行 `scripts/lb start|stop|restart|panic`、**未提交或推送 Git**（远端仍停在 `f3498f9`，因此远端看到的是第九批时点的 `docs/C3B_DECISION_REVIEW_PROMPT.md`）。`M-P2-NATIVE-01` 父里程碑、完整 C3-B 窗口、`deploymentReady`、P3 与 ROLLOUT 实施均保持原状态。已知遗留：`scripts/rollout-design-review.cjs` 中 `source: 'PROJECT_PLAN.md:1217,1308'` 一类固定行号会随文档编辑偏移，本批按「只允许必要的文档修订」未改脚本，仅登记；`PROJECT_PLAN.md` 历史日志中 `docs/BOARD_SCP.md` 等当时路径保留为历史事实。
+
+**下一整批（不自动推进）**：P2 收尾已完成，S0 仍被 `M-P2-NATIVE-01` 阻塞。可选方向需用户明确：① 授权把第十、十一批改动推送到远端，使 ChatGPT 通过 GitHub 插件读到最新决策与审计结论；② 就 `M-P2-NATIVE-01` 提交新的完整方案与单独维护授权；③ 维持现状，仅做后续复核。任何真实 unit/公网/开机自启操作仍须点名命令、隔离范围、失败冻结与回退的单独授权；P3 仍排在 P2 之后。
 
 
 ### C3-A44：短窗口对照与拒绝日志稳定性修复（2026-10-30，仅本机）
@@ -3259,7 +3304,7 @@ B4-B可审查的执行单与失败回退已写入迁移方案顶部：另行批�
 | P1 / C1 | B3通过后单独批准有绝对期限的受管合成只读公网验收；本轮不开放。 |
 | P2 / C2 | 明确真实项目公开范围后做小型读→改→沙箱运行/测试→Git差异任务；复用授权工程，QA保持停用。 |
 
-操作说明见[服务文档](docs/BRIDGE_SERVICE.md)及[新手指南](docs/BEGINNER_GUIDE.md)第11节；技术与证据范围见迁移方案顶部。本轮不提交累计未提交文件，不改认证、工具权限、系统网络或服务自启动策略。
+操作说明见[服务文档](docs/BRIDGE_SERVICE.md)及[新手指南](BEGINNER_GUIDE.md)；技术与证据范围见迁移方案顶部。本轮不提交累计未提交文件，不改认证、工具权限、系统网络或服务自启动策略。
 
 
 ## 2026-10-21 下一步执行计划：先真实daemon本机依赖，再保活与业务接入
@@ -3920,7 +3965,7 @@ TF-03/TF-04已通过。下一步：准备独立短期只读MCP的握手/无效�
 
 ## 2026-10-14 最新：Arena 黑盒评估反馈修复
 
-**本节优先于后续历史快照。** 本轮直接依据 Arena-localbridge-mcp评估报告.md 核对源码与实现，完整 16 项建议的准确性、处理和暂缓原因见 [本轮核查记录](docs/ARENA_FEEDBACK_2026-10-14.md)。原始报告保留；不扩大真实共享范围、不改变实际工作区权限、不做大规模重构。
+**本节优先于后续历史快照。** 本轮直接依据 Arena-localbridge-mcp评估报告.md 核对源码与实现，完整 16 项建议的准确性、处理和暂缓原因见当时的「本轮核查记录」（该 `docs/ARENA_FEEDBACK_2026-10-14.md` 文件后续已从仓库移除）。原始报告保留；不扩大真实共享范围、不改变实际工作区权限、不做大规模重构。
 
 - **已完成**：命令 run/query 支持 waitMs=0..10000，默认异步兼容；首轮建议轮询 200ms、逐步至 1000ms。保留合流 output，增加 bounded 开头与 stdout/stderr 尾部及截断统计；tailChars=0 默认不返回正文，显式 headChars 可覆盖；allowUnsandboxed=true 回显 ignoredFields、模式不变。
 - **已完成**：write_file.createParents（默认关闭、逐段验证、版本与原子写不变）；read_file.lineEnding、目录 EISDIR；列表 size/mtime/isSymlink（链接仍排除）；patch hunkIndex/matchCount/有界候选行与空锚点恢复；搜索四类跳过计数及完整性指引。

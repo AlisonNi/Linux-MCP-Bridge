@@ -375,4 +375,4 @@ journalctl --user -u localbridge-tailscaled.service -n 30 --no-pager
 
 最后提醒：**完整 MCP URL 含 token，等同密码**，只在私人终端取址并粘贴到可信客户端的连接设置；不要贴进聊天、报告、截图或 Git。怀疑泄露时，先按需停用工作区或急停，再用 `rotate` 轮换并更新客户端。
 
-开发进度与历史技术记录请查阅 [PROJECT_PLAN.md](../PROJECT_PLAN.md)、[docs/DUAL_AGENT_REVIEW_2026-10-15.md](DUAL_AGENT_REVIEW_2026-10-15.md) 和 [docs/LocalBridge MCP — Tailscale Funnel 安全接入与迁移实施方案.md](<LocalBridge MCP — Tailscale Funnel 安全接入与迁移实施方案.md>)。
+开发进度与历史技术记录请查阅 [PROJECT_PLAN.md](PROJECT_PLAN.md)、[docs/DUAL_AGENT_REVIEW_2026-10-15.md](docs/DUAL_AGENT_REVIEW_2026-10-15.md) 和 [docs/LocalBridge MCP — Tailscale Funnel 安全接入与迁移实施方案.md](<docs/LocalBridge MCP — Tailscale Funnel 安全接入与迁移实施方案.md>)。
