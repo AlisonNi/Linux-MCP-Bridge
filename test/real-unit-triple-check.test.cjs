@@ -112,7 +112,8 @@ test('the plan, ACK gate and C3-B feasibility assessment are concrete and refusa
   const assessment = assessC3BWindow();
   assert.equal(assessment.status, 'blocked-by-hard-constraints');
   assert.equal(assessment.executionAuthorized, false);
-  assert.equal(assessment.conflicts.length, 6);
+  assert.ok(assessment.conflicts.some(c => c.id === 'complete-c3b-prohibited'));
+  assert.equal(assessment.feasibility, 'unverified');
   assert.ok(assessment.conflicts.some(c => c.id === 'budget-overrun' && /60s/.test(c.effect)));
   assert.ok(assessment.decisionsRequired.length >= 3);
   const { stdout } = await execute(process.execPath, [C3B, '--assess']);

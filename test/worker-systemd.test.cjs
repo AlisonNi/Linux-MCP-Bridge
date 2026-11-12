@@ -414,3 +414,32 @@ test('native activation: actual owner exit during timing queries invalidates the
   await assert.rejects(d.verifyActivation(f.entries.worker.observed), /(?:SCOPE_CHANGED|UNVERIFIED)/);
   assert.equal(killed, true); assert.equal(f.calls.some(c => c.args.includes('stop')), false);
 });
+
+// Collection compatibility research only: 本机 injected observations, EV-02/EV-04.
+// A collected unit name alone cannot prove the original generation exited.
+test('collection evidence: v1/v2 require original process absence and independently readable empty groups', async t => {
+  for (const hierarchy of ['systemd-v1', 'unified-v2']) {
+    for (const scenario of ['absent', 'live-process', 'residual-group', 'unreadable-hierarchy', 'replacement']) {
+      await t.test(hierarchy + '/' + scenario, async t => {
+        const f = await fixture(t, hierarchy), e = f.entries.worker.observed, state = f.state.get(e.unit);
+        state.alive = false; state.exists = false;
+        Object.assign(state.props, { LoadState: 'not-found', ActiveState: 'inactive', InvocationID: '', MainPID: '0', ControlGroup: '' });
+        if (scenario === 'live-process') state.alive = true;
+        if (scenario === 'residual-group') state.residual = true;
+        if (scenario === 'unreadable-hierarchy') f.readHook = file => file.endsWith('/mountinfo') ? '' : undefined;
+        if (scenario === 'replacement') {
+          state.exists = true;
+          Object.assign(state.props, { LoadState: 'loaded', ActiveState: 'active', InvocationID: 'f'.repeat(32), MainPID: '710999', ControlGroup: e.controlGroup });
+        }
+        const driver = f.driver();
+        if (scenario === 'absent') {
+          const result = await driver.inspect(e);
+          assert.equal(result.unit, null);
+          assert.equal(result.groupEmpty, true);
+          assert.equal(result.lastInvocationId, e.invocationId);
+        } else await assert.rejects(driver.inspect(e), error => /^WORKER_SYSTEMD_/.test(error.message));
+        assert.ok(f.calls.every(c => c.args[1] === 'show'), 'collection inspection never submits a stop');
+      });
+    }
+  }
+});

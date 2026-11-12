@@ -11,7 +11,7 @@ const { execFile } = require('node:child_process');
 const { promisify } = require('node:util');
 const execute = promisify(execFile);
 const CLI = path.join(__dirname, '../scripts/c3b-window-plan.cjs');
-const { BUDGET, LIMIT_SECONDS, buildC3BWindowPlan, runC3BPrecheck, verifyRealUnitEvidence } = require(CLI);
+const { BUDGET, LIMIT_SECONDS, buildC3BWindowPlan, assessC3BWindow, runC3BPrecheck, verifyRealUnitEvidence } = require(CLI);
 const CLEAN_ENV = Object.freeze({ DBUS_SESSION_BUS_ADDRESS: 'unix:path=/run/user/1000/bus', XDG_RUNTIME_DIR: '/run/user/1000' });
 async function fixture(t) {
   const base = await fs.mkdtemp(path.join(os.tmpdir(), 'lb-c3b-'));
@@ -73,6 +73,8 @@ const PAIR_GUARD = Object.freeze({ pid: 180518, ready: { sent: true, bytes: 7, s
 test('the plan is complete, bounded to 51s and explicitly unauthorized', async t => {
   const plan = buildC3BWindowPlan();
   assert.equal(plan.status, 'plan-only-not-authorized');
+  assert.equal(plan.historicalPlan, true);
+  assert.equal(plan.executionProhibited, true);
   assert.equal(plan.executionAuthorized, false);
   assert.equal(plan.deploymentReady, false);
   assert.equal(plan.persistentUnitsInstalled, false);
@@ -177,4 +179,28 @@ test('a missing report is reported as missing, never assumed verified', async t 
   const result = await verifyRealUnitEvidence(dir);
   assert.equal(result.kind, 'missing');
   assert.equal(result.verified, false);
+});
+
+// 本机 static review; EV-02/EV-04 boundaries, never real product evidence.
+test('assessment distinguishes independent terminal authority, upper budgets and hard prohibitions', async () => {
+  const result = assessC3BWindow();
+  assert.equal(result.assessmentVersion, 2);
+  assert.equal(result.status, 'blocked-by-hard-constraints');
+  assert.equal(result.feasibility, 'unverified');
+  assert.equal(result.executionAuthorized, false);
+  assert.equal(result.deploymentReady, false);
+  assert.equal(result.absoluteLimitSeconds, 51);
+  assert.equal(result.evidenceTier, '本机');
+  const authority = result.verifiedMechanisms.find(x => x.id === 'terminal-authority');
+  assert.equal(authority.ordinaryStopRequiresAllowStop, true);
+  assert.equal(authority.nativeTerminalRequiresAllowStop, false);
+  assert.ok(result.verifiedMechanisms.some(x => x.id === 'handoff-orchestration'));
+  assert.ok(result.conflicts.some(x => x.id === 'complete-c3b-prohibited' && x.kind === 'hard-constraint'));
+  assert.ok(result.conflicts.some(x => x.id === 'unit-collection' && x.kind === 'implementation-gap'));
+  assert.ok(result.conflicts.some(x => x.id === 'budget-overrun' && x.kind === 'unverified-worst-case-bound'));
+  assert.ok(!result.conflicts.some(x => x.id === 'allow-stop'));
+  assert.doesNotMatch(result.safeAlternative, /--run/);
+  // CLI consumers must see the corrected classification, not an old static six-conflict payload.
+  const { stdout } = await execute(process.execPath, [CLI, '--assess']);
+  assert.deepEqual(JSON.parse(stdout), result);
 });

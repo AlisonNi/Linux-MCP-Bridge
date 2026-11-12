@@ -8,6 +8,9 @@ const { createTerminalLabDriver, verifyNativeTerminalAction } = require('../src/
 const { createSystemdInstanceDriver } = require('../src/worker-systemd.cjs');
 test('native product: actual fixed roles, same PID READY, asynchronous controller/worker exit', { timeout: 35000 }, async t => {
   const f = await nativeProductFixture(t);
+  // EV-02 本机: default allowStop stays false. Native terminal capability is separate.
+  await assert.rejects(f.driver.stop({}), /WORKER_SYSTEMD_STOP_DISABLED/);
+  assert.deepEqual(f.stopCalls, []);
   const http = require('node:http'), originalRequest = http.request, attempts = [], dropped = new Set();
   const mock = t.mock.method(http, 'request', function (options, callback) {
     if (!options.socketPath?.includes('/native-product-')) return originalRequest.call(this, options, callback);
@@ -16,6 +19,9 @@ test('native product: actual fixed roles, same PID READY, asynchronous controlle
     const end = req.end; req.end = function (body, ...args) { kind = JSON.parse(body).kind; if (kind === 'prepare') attempts.push(options.socketPath); return end.call(this, body, ...args); }; return req;
   });
   const session = await f.product().start(); mock.mock.restore(); assert.equal(attempts.length, 2); assert.equal(dropped.size, 2);
+  const controller = (await f.registry.inspect()).entries.find(e => e.role === 'controller').observed;
+  await assert.rejects(f.driver.stopTerminal(controller, { execution: {}, permit: {}, executionId: 'forged', reason: 'stop' }), /WORKER_SYSTEMD_UNVERIFIED/);
+  assert.deepEqual(f.stopCalls, [], 'forged capability cannot submit a native stop');
   const first = await session.status(), client = await mcpClient(session.port, f.workspace.token);
   const [cSpec, gSpec, manifest] = await Promise.all(['native-controller-request.json', 'native-guard-request.json', 'native-product-v1.json']
     .map(file => f.registry.read(file)));

@@ -141,7 +141,7 @@
 |---|---|---|---|
 | `WPC-ST-01/02` | `src/worker-native-startup.cjs:145-147` 的 `startupRegisteredVerified=true`，同时固定 `readyNotificationSent=false`、`controllerAdmitted=false`、`cleanupVerified=false` | 本机 | 无生产入口；不 READY/admit |
 | `WPC-ST-03` | `src/jobs.cjs:146-147,263-276` 运行集合与 `status()`；Worker 侧 `src/worker-terminal.cjs:330-345` 的 `budget` | 生产 / 本机 | Worker 侧仅本机 |
-| `WPC-ST-04` | `src/worker-product.cjs:102-111` 的 `handoff()`；服务侧 `src/worker-mcp.cjs:128-138` 的 `handoff()` | 本机 | 两者是**不同层级的动作**，见 5.1；真实原生未验收 |
+| `WPC-ST-04` | `src/worker-product.cjs` 的 `session.handoff()`；服务侧 `src/worker-mcp.cjs:128-138` 的 `handoff()` | 本机 | 两者是**不同层级的动作**，见 5.1；真实原生未验收 |
 | `WPC-ST-05` | `src/jobs.cjs:203-212,263-276` 的 `completed=true` 与 `archive.finish` | 生产 | Worker 侧仅本机 |
 | `WPC-ST-06` | `JOB_INTERRUPTED`（`src/jobs.cjs:137-140`） | 生产 | — |
 | `WPC-ST-07` | `src/worker-submission.cjs:176`；`src/worker-terminal.cjs:383-384` | 本机 | — |
@@ -186,10 +186,10 @@
 
 | 类型 | 代码位置 | 动作 | 契约定位 |
 |---|---|---|---|
-| 服务侧排空脱离 | `src/worker-mcp.cjs:128-138` 的 `PrototypeBackend.handoff()`；由 `src/server.cjs:370-384` 的 `close('handoff')` 调用 | 排空在途操作（`operations` 归零，≤5s）→ 重新 `checkAuthorization()` + `info()` → `state='detached'`，关闭客户端 | **不是**新 Worker 接管，**不是**任意重启恢复 |
-| owner 侧子进程替换 | `src/worker-product.cjs:102-111` 的 `handoff()` | ≤10s 且 ≤原 `T`；`check()` + `inspectTerminalProductExecution()` → `replace` → `verifiedOpen()` | 仅替换 MCP 子进程，复用同端口，不换 Worker/归档锁/授权/原 `T` |
+| 服务侧排空脱离 | `src/worker-mcp.cjs` 的 `PrototypeBackend.handoff()`；由 `src/server.cjs:370-384` 的 `close('handoff')` 调用 | 排空在途操作（`operations` 归零，≤5s）→ 重新 `checkAuthorization()` + `info()` → `state='detached'`，关闭客户端 | **不是**新 Worker 接管，**不是**任意重启恢复 |
+| owner 侧子进程替换 | `src/worker-product.cjs` 的 `session.handoff()` | ≤10s 且 ≤原 `T`；`check()` + `inspectTerminalProductExecution()` → `replace` → `verifiedOpen()` | 仅替换 MCP 子进程，复用同端口，不换 Worker/归档锁/授权/原 `T` |
 
-两者当前**没有统一编排**，见第 11 节待核实项。契约要求：任一失败都不得给出 detached 成功后绕过终止，也不得把服务侧脱离当作 owner 侧替换成功的证据。
+**实验产品组合已有跨进程编排**（2026-11-12 纠偏；本机静态证据，关联 `WPC-EV-02`）：`session.handoff()` → `replace` → controller `closeChild('handoff')` → MCP 子进程 `instance.maintenanceHandoff()` → `bridge.handoffForMaintenance()` → `PrototypeBackend.handoff()`；controller 核验旧子进程退出后 `spawnChild()`，owner 最后 `verifiedOpen()`。服务侧 detached 回执只是其中一步，不代表整个替换成功。正式普通入口尚未接 Worker，真实产品组合验收仍缺失；不得把已有实验编排升级为正式入口已交付。契约要求：任一失败都不得给出 detached 成功后绕过终止，也不得把服务侧脱离当作 owner 侧替换成功的证据。
 
 **C2 已落地的分层语义对齐（2026-11-11）**：`src/worker-mcp.cjs` 导出冻结常量 `HANDOFF_SEMANTICS`（`service-quiesce-detach` / `owner-child-replace`）与 `HANDOFF_ERRORS`（`WORKER_HANDOFF_DRAIN_TIMEOUT` / `WORKER_HANDOFF_OVERRIDDEN`）；`description()` 及 `handoff()` 返回值新增可选字段 `handoffSemantics: 'service-quiesce-detach'`。`src/worker-product.cjs` 导出 `OWNER_HANDOFF_SEMANTICS`，并在 `verifiedOpen()` 结果与 `session` 上返回 `handoffSemantics: 'owner-child-replace'`。`WORKER_` 前缀的错误恢复文案明确「服务侧排空脱离不是 owner 侧子进程替换，也不证明替换成功」；`src/worker-product-mcp.cjs` 与 `src/worker-product-controller.cjs` 在 `detached` 桥接点加了同样的说明注释。**错误码保持分层**：owner 侧仍为 `WORKER_PRODUCT_UNVERIFIED`（含 `productStage` / `productFailureStep`），服务侧码不得挪用到 owner 侧。`test/worker-handoff-contract.test.cjs` 锁定两侧常量一致、运行时字段可查、错误码不串用，以及分层字段不得进入 `.strict()` 的 `commandRecovery` 视图。
 
@@ -419,13 +419,13 @@ Worker 只能通过显式 opt-in 进入；`createApp` 的混用保护 `WORKER_BA
 
 ## 11. 待核实项
 
-以下内容**无法从当前工作区代码确认**，明确标记，不作推断、不作为已交付能力：
+以下逐项区分已核实实现与尚缺的真实证据（2026-11-12 更新）；不以本机实现替代产品组合验收：
 
-1. 服务侧 `PrototypeBackend.handoff()` 与 owner 侧 `worker-product.cjs` 的 `handoff()` 在真实入口中的调用顺序与统一编排——C2 已用语义字段、错误码分层与桥接点注释消除「同一事件」的误认，但**代码中两者仍独立，未见统一编排入口**（`src/server.cjs:370-384`、`src/worker-product.cjs:102-111`）；语义对齐不等于编排已实现，不得据此推断真实入口行为。
+1. 实验组合两类交接的编排已由第 5.1 节源码调用链确认（本机，`WPC-EV-02`）；缺口是正式入口接线及真实原生组合运行证据，不再列为“无共同编排者”。`prepareHandoff(quiesce)` 是另一条接收 callback 的生命周期机制，未确认其 callback 与本链的具体接线，不能借它证明或否定本链。
 2. `scripts/lb` 当前 unit 模板与 Worker 显式 opt-in 接线点的实际形态——本契约未逐行核对 `scripts/lb`，仅依据第十四批只读核查的 `ExecStart=node src/bridge.cjs --funnel`。
-3. `scripts/rollout-design-review.cjs` 的 `GATES` 是否需同步新增 `M-P2-WORKER-CONTRACT-01` 门槛，以及固定行号引用的处理——须单独授权改脚本。
+3. GATES 的 A–D 证据等级已同步，本批进一步修正阻塞理由和目标/配置清点引用；`runRolloutReadinessCheck()` 不变。尚不能由元数据同步推断门槛通过。
 4. 现有外部 12 小时 Funnel 公网窗口在第十四批之后的到期处置与实际状态——本批未做任何运行期核查，不推断。
-5. `docs/DUAL_AGENT_REVIEW_2026-10-15.md:1370-1388` 的原生验收矩阵在新契约下的逐项重评结果——属 `M-P2-NATIVE-01` 范围。
+5. 原六项矩阵范围重评已交付，见 `PROJECT_PLAN.md` N2/N3/N5；待完成的是符合全部硬约束的真实产品组合证据，而非重复重评范围。
 6. C 层 `WPC-ACC-C1..C6` 在完整 `createNativeProduct` 产品组合下的真实证据——未取得，不得据 lab 证据标为通过。
 
 ---

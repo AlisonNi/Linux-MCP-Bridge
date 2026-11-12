@@ -22,11 +22,22 @@ const REVIEW_SOURCES = ['scripts/lb', 'src/bridge.cjs', 'src/server.cjs', 'src/s
 const DEPLOYMENT_SOURCES = ['src/worker-launch.cjs', 'src/worker-product.cjs',
   'src/worker-readiness.cjs', 'src/ready-transport.cjs', 'scripts/c3b-window-plan.cjs'];
 const GATES = Object.freeze([
-  { id: 'M-P2-PRODUCT-03', name: '本机产品组合闭环', status: '本机实验已完成', source: 'PROJECT_PLAN.md:1076,1082' },
-  { id: 'M-P2-NATIVE-01', name: '真实受管进程验收', status: '父里程碑仍未完成', source: 'PROJECT_PLAN.md:1077,1130',
-    blocking: true, reason: '完整 createNativeProduct 三角色真实窗口未执行；C3-B 三项决策均为否。' },
-  { id: 'M-P2-ROLLOUT-01', name: '日常入口与客户端验收', status: '仅设计评审，实施未授权', source: 'PROJECT_PLAN.md:1078', blocking: true },
-  { id: 'P3', name: '设备只读观测与任务记录', status: '排在 P2 之后，不抢先实施', source: 'PROJECT_PLAN.md:1217,1308' }
+  { id: 'M-P2-PRODUCT-03', name: '本机产品组合闭环', status: '本机实验已完成（历史证据）',
+    source: 'PROJECT_PLAN.md § W9 里程碑依赖与路线图；docs/WORKER_PRODUCT_CONTRACT.md § 8 A/B 层',
+    evidenceTier: 'WPC-ACC-A1..A5 + WPC-ACC-B1..B7（本机/生产现成能力；不得标为真实原生验收）' },
+  { id: 'M-P2-NATIVE-01', name: '真实受管进程验收', status: '父里程碑未完成；验收范围重评已交付',
+    source: 'PROJECT_PLAN.md § M-P2-NATIVE-01 验收范围重评（N1–N8）；docs/WORKER_PRODUCT_CONTRACT.md § 8 C 层',
+    blocking: true,
+    evidenceTier: 'WPC-ACC-C1..C6（C 层原生证据；lab 证据不得升格，A/B 层不得替代）',
+    reason: 'C 层真实产品组合证据未取得；当前 submitter 未使用 --collect，51 秒内最坏失败收尾尚未证明；60/70 秒为上限而非必耗时，原生 stopTerminal 不依赖 allowStop；N4 方向性裁定已记录（A+C、拒绝 B，见 N8），N4-D 仅为当前临时冻结执行状态。完整 C3-B 未执行、未授权。' },
+  { id: 'M-P2-ROLLOUT-01', name: '日常入口与客户端验收', status: '仅设计评审，实施未授权；GATES 元数据已按 WPC 证据等级同步',
+    source: 'PROJECT_PLAN.md § W9 里程碑依赖与路线图；docs/WORKER_PRODUCT_CONTRACT.md § 8 D 层',
+    blocking: true,
+    evidenceTier: 'WPC-ACC-D1..D5（D 层入口与客户端；不得由 A/B/C 层替代）',
+    reason: 'D 层全部未开始；普通 Jobs 默认与 deploymentReady=false 不变；两类公网入口、真实客户端联调与真实 unit 操作须单独授权。' },
+  { id: 'P3', name: '设备只读观测与任务记录', status: '排在 P2 之后，不抢先实施',
+    source: 'PROJECT_PLAN.md § W9 里程碑依赖与路线图；docs/WORKER_PRODUCT_CONTRACT.md § 8.1',
+    evidenceTier: 'WPC 验收矩阵范围外；依赖全部门槛完成与独立复核' }
 ]);
 
 function buildDecisionRecord() {
@@ -60,7 +71,7 @@ function buildRolloutDesignReview() {
     status: 'design-review-only-not-authorized',
     purpose: '评审把已验收的 worker 组合显式接入普通启动/停止与两类隧道路径的设计，不实施、不切换正式后端。',
     objective: '显式接入普通启动/停止和两类隧道路径，保持普通 Jobs 默认；由真实 ChatGPT/Arena 完成长 job 交接/恢复、错误后查询和到期/撤销，并核对外网关闭。验收通过后才把 worker 列入正常可选功能；长期稳定性证据充分后另评估默认采用。',
-    objectiveSource: 'PROJECT_PLAN.md:1078；docs/DUAL_AGENT_REVIEW_2026-10-15.md:1409',
+    objectiveSource: 'PROJECT_PLAN.md § W9 里程碑依赖与路线图；docs/WORKER_PRODUCT_CONTRACT.md § 8 D 层',
     reviewOnly: true, executionAuthorized: false, implementationAuthorized: false,
     backendSwitched: false, deploymentReady: false, publicAccess: false,
     lingerChanged: false, productionUnitsChanged: false, gitOperations: false,
@@ -79,7 +90,7 @@ function buildRolloutDesignReview() {
         { item: '生产后台服务', source: 'src/bridge.cjs:46-127', note: 'runBridge、PUBLIC_ACK 门禁、assertPublicReady、bridge-status.json、到期停机。' },
         { item: 'loopback 开发入口', source: 'src/server.cjs:229-265', note: 'createApp 默认普通 Jobs；worker 后端仅显式注入且受 WORKER_BACKEND_OPT_IN_INVALID 校验；带 Origin 的浏览器请求一律 403。' },
         { item: '两类隧道路径', source: 'scripts/lb:52-79,99-118；src/funnel.cjs:61,98,167,278', note: '--named 与 --funnel；Funnel.close 做规则撤销验证并释放租约。' },
-        { item: '配置与失效可见性', source: 'src/setup.cjs:162-211；scripts/lb unreachable', note: '工作区管理与只读失效报告。' },
+        { item: '配置与失效可见性', source: 'src/setup.cjs CLI action dispatch（list / unreachable / 管理分支）；scripts/lb unreachable', note: '工作区管理包含写入分支；list / unreachable 为只读清点与失效报告。' },
         { item: '隔离验收成果', source: 'scripts/real-unit-{check,pair-check,matrix-check,triple-check}.cjs；scripts/c3b-window-plan.cjs', note: '单/双/三 UUID transient unit 真实身份与 READY、五场景停止矩阵、--assess 冲突评估。' },
         { item: '客户端材料（未上线）', source: 'scripts/arena-mcp.py；docs/CHATGPT_ARENA_MCP.md；docs/ARENA_QUICKSTART.md', note: '纯标准库工具级原型与接入说明；网页客户端仍需单独验证。' }
       ],

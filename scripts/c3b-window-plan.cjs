@@ -26,8 +26,8 @@ const LIMIT_SECONDS = 51;
 function buildC3BWindowPlan() {
   const total = BUDGET.reduce((sum, item) => sum + item.seconds, 0);
   return Object.freeze({
-    milestone: 'C3-B', status: 'plan-only-not-authorized',
-    purpose: 'One bounded, isolated real systemd window for the three-role native product combination.',
+    milestone: 'C3-B', status: 'plan-only-not-authorized', historicalPlan: true, executionProhibited: true,
+    purpose: 'Historical command and rollback inventory only. Complete C3-B is prohibited by current constraints; this is not a candidate execution plan.',
     executionAuthorized: false, deploymentReady: false, persistentUnitsInstalled: false,
     window: { absoluteLimitSeconds: LIMIT_SECONDS, budgetSeconds: total, budget: BUDGET,
       guardUpperBoundSeconds: 60, note: 'The existing business 15s TimeoutStopSec must NOT be extended to host this flow.' },
@@ -74,38 +74,50 @@ function buildC3BWindowPlan() {
     ],
     forbidden: ['scripts/lb start|stop|restart|panic', 'daemon-reload', 'enable/disable', 'linger', 'public/tunnel',
       'business MCP/daemon/QA changes', 'Git operations'],
-    requiredAuthorization: 'One separate complete maintenance authorization for THIS three-role window.'
+    requiredAuthorization: 'Historical requirement: one separate complete maintenance authorization. This does not override the current prohibition of complete C3-B; no execution is permitted.'
   });
 }
 function assessC3BWindow() {
   return Object.freeze({
-    evidence: 'c3b-window-feasibility-assessment', status: 'blocked-by-hard-constraints',
+    evidence: 'c3b-window-feasibility-assessment', assessmentVersion: 2,
+    status: 'blocked-by-hard-constraints', reviewOnly: true,
     absoluteLimitSeconds: LIMIT_SECONDS, executionAuthorized: false, deploymentReady: false,
-    finding: 'The complete createNativeProduct three-role window cannot run inside a 51s UUID-transient boundary without production changes; this is a product/architecture decision, not a missing acknowledgement.',
+    evidenceTier: '本机', lifecycleEvents: ['WPC-EV-02', 'WPC-EV-04'], evidenceNature: 'static-code-review',
+    feasibility: 'unverified',
+    finding: 'The historical complete C3-B is prohibited. Current submitters omit --collect; a compliant product acceptance and its failure cleanup within 51s remain unverified. Upper budgets are not minimum elapsed times.',
     conflicts: [
-      { id: 'fixed-unit-names', source: 'src/worker-instances.cjs:32,144; src/worker-submission.cjs:116,130-131; src/worker-native-control.cjs:49,76-77',
-        effect: 'Submitters hard-code localbridge-<role>-v2-<id>.service with no --collect; bind/validatePlan reject a UUID unit name.',
-        decisionRequired: 'Allow fixed-name transient units plus an explicit, digest-checked GC step.' },
-      { id: 'allow-stop', source: 'src/worker-systemd.cjs:56,313-336,340',
-        effect: 'stopTerminal needs allowStop=true plus execution/permit; a lost ACK permanently consumes the generation.',
-        decisionRequired: 'Allow real allowStop and generation retirement inside the window.' },
-      { id: 'one-shot-state', source: 'src/worker-native-product-scope.cjs:47; src/worker-submission.cjs:22-29; src/worker-native-control.cjs:24-30',
-        effect: 'O_EXCL manifest/outcome/entered/lease writes cannot be rewritten or replayed after a failed attempt.',
-        decisionRequired: 'Allow one-shot state writes only in the isolated fixture, with a matching rollback inventory.' },
-      { id: 'private-mcp-child', source: 'src/worker-product-controller.cjs:56; src/worker-product.cjs:50-59',
-        effect: 'The product forks a private loopback MCP child and opens a port.',
-        decisionRequired: 'Allow a private loopback MCP child and verify its port is gone after retirement.' },
-      { id: 'budget-overrun', source: 'src/worker-native-product-scope.cjs:14,26; src/worker-native-control.cjs:54-58; src/worker-native-startup.cjs:48,129-131',
-        effect: 'cleanupMs=60s, observationMs=70s, guard RuntimeMaxSec=60s and startup 45s + registration 15s exceed the 51s absolute window.',
-        decisionRequired: 'Either raise the absolute window OR change production time constants (an architecture change requiring separate review).' },
-      { id: 'authorization-scope', source: 'docs/DUAL_AGENT_REVIEW_2026-10-15.md:450,454-460; PROJECT_PLAN.md batch 8 tail',
-        effect: 'A separate authorization must name commands, isolation, absolute window, failure freeze and rollback.',
-        decisionRequired: 'An explicit decision on the four items above; a plain "proceed" cannot widen the window or change production constants.' }
+      { id: 'unit-collection', kind: 'implementation-gap',
+        source: 'src/worker-instances.cjs nameFor/allocate; src/worker-submission.cjs commandArgs; src/worker-native-control.cjs submit',
+        effect: 'Names are derived from a random UUID generation using a fixed format, not one shared fixed name. Current submitters omit --collect.',
+        decisionRequired: 'Review collection-compatible identity and exit evidence without permitting fixed names or omitting --collect; do not execute a window.' },
+      { id: 'complete-c3b-prohibited', kind: 'hard-constraint', source: 'PROJECT_PLAN.md § N8.1 / W6',
+        effect: 'The historical complete C3-B remains prohibited even if an ordinary success path could finish within 51s.',
+        decisionRequired: 'Keep complete C3-B frozen; any narrower genuine product acceptance must first be independently reviewed against all eight constraints, not merely renamed.' },
+      { id: 'one-shot-state', kind: 'authorization-condition', source: 'src/worker-native-product-scope.cjs issueNativeProduct; src/worker-submission.cjs once',
+        effect: 'O_EXCL state and original capabilities forbid replay in the same registry after an uncertain attempt.',
+        decisionRequired: 'Any future authorized fixture needs a fresh scope, evidence inventory and failure freeze; no retry of the original action.' },
+      { id: 'private-mcp-child', kind: 'authorization-condition', source: 'src/worker-product-controller.cjs spawnChild',
+        effect: 'The product forks a private loopback MCP child; its port and process exit need independent verification.',
+        decisionRequired: 'Keep real execution unauthorized; first specify the private scope and exit evidence.' },
+      { id: 'budget-overrun', kind: 'unverified-worst-case-bound',
+        source: 'src/worker-native-product-scope.cjs DEFAULT_NATIVE_POLICY; src/worker-native-startup.cjs start; src/worker-terminal.cjs execute/observeClosed',
+        effect: 'cleanupMs=60s and observationMs=70s are upper budgets, not mandatory waits; registration <=15s is inside startup <=45s. Success may finish early, but worst-case cleanup within 51s is unverified.',
+        decisionRequired: 'Prove the single absolute 51s boundary including failure containment with unchanged constants, or keep the candidate frozen.' },
+      { id: 'authorization-scope', kind: 'authorization-condition', source: 'PROJECT_PLAN.md § W6 / N5',
+        effect: 'Code capabilities do not authorize real unit operations, public access or rollout.',
+        decisionRequired: 'Real operations require a separately reviewed command list, scope, deadline, failure freeze and rollback; this assessment grants none.' }
     ],
-    decisionsRequired: ['Whether the 51s absolute window may be raised to cover 60-70s internal budgets.',
-      'Whether fixed-name units without --collect and with allowStop=true are acceptable for this one window.',
-      'Whether production time constants may be changed, or the window must stay synthetic.'],
-    safeAlternative: 'scripts/real-unit-triple-check.cjs --run: three UUID transient units, one MainPID READY, three-owner atomic stop and bounded cgroup/socket recycling inside 51s.',
+    verifiedMechanisms: [
+      { id: 'terminal-authority', ordinaryStopRequiresAllowStop: true, nativeTerminalRequiresAllowStop: false,
+        source: 'src/worker-systemd.cjs stopTerminal/stop; src/worker-terminal.cjs verifyNativeTerminalAction',
+        effect: 'Native terminal stop uses the original execution/permit, READY, stage and generation checks. An acknowledgment is not exit proof; no real stop is authorized.' },
+      { id: 'handoff-orchestration', source: 'src/worker-product.cjs handoff; src/worker-product-controller.cjs closeChild/spawnChild; src/worker-product-mcp.cjs finish; src/worker-mcp.cjs maintenanceHandoff',
+        effect: 'The experimental owner replacement already invokes service quiesce/detach through the controller and child IPC. Production entry wiring and real product acceptance remain absent.' }
+    ],
+    decisionsRequired: ['Correct assessment and contract facts without changing the product promises or eight hard constraints.',
+      'Review a collection-compatible native adapter design with original identity and permit checks intact.',
+      'Reject any candidate without a proven <=51s failure boundary; keep NATIVE incomplete and rollout/P3 frozen.'],
+    safeAlternative: 'Review-only engineering and evidence design; lab evidence is not equivalent product acceptance. No execution command is recommended.',
     unchanged: ['production src', 'localbridge.service', 'localbridge-tailscaled.service', 'public access', 'linger', 'deploymentReady']
   });
 }

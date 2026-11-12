@@ -1,6 +1,14 @@
 # LocalBridge Linux / RK3588 项目总计划与交接手册
 
-**2026-11-11 当前：M-P2-NATIVE-01 验收范围重评已交付（纯文档设计，里程碑仍未完成）。** 用户授权执行上一批定义的下一步。本批只读核对原六项原生验收矩阵（`docs/DUAL_AGENT_REVIEW_2026-10-15.md:1377-1388`）、C3-B 六条硬冲突、三项否决与 `M-P2-REAL-01..04` 隔离 lab 证据，在 `PROJECT_PLAN.md` 新增当前有效的重评章节：① 原六项逐项判定——身份/READY/终止链保留为必须并收窄对象，owner 失效拆分为「共同截止等拒绝性证据保留、失效后恢复移出」，真实维护交接限定为显式 `WPC-EV-02`，两类公网入口移出本里程碑归 ROLLOUT D 层；② 新 C 层 `WPC-ACC-C1..C6` 范围与强制证据等级规则；③ 明确 51 秒窗口与 `cleanupMs=60s` / `observationMs=70s` 的物理冲突仍构成结构性阻塞，列出 `N4-A..D` 待用户裁定项（默认 `N4-D` 维持现状），**不推荐也不实施任何放宽**；④ 完成标准与进入条件、ROLLOUT/P3 依赖不变。**本批只改 `PROJECT_PLAN.md` 与 `docs/WORKER_PRODUCT_CONTRACT.md` 的一行交叉引用，未改生产代码、测试、脚本、时间常量、`allowStop`、unit、公网窗口或配置，未执行完整 C3-B，未提交或推送 Git**。`deploymentReady=false`、`M-P2-NATIVE-01` 未完成、ROLLOUT 实施未授权、P3 仍排在 P2 之后、普通 Jobs 仍是默认。下一步须由用户就 `N4-A` 是否构成窗口语义调整作出裁定；在此之前保持 `N4-D`。详见下方重评章节。
+**2026-11-12 当前：M-P2-DECISION-SYNC-01 已完成独立复核与后续开发决策调整（研发方向待用户裁定，里程碑仍冻结）。** 基于 `M-P2-REVIEW-REPAIR-01` 与本批独立源码复核，在 `PROJECT_PLAN.md` 新增决策同步专章，并在 E2/E4/E5/E6、N8.2 与 W12 就地追加当前口径注记：① `src/worker-systemd.cjs:311-340` 的 `stopTerminal()` 走独立 execution/permit 授权、普通 `stop()` 才检查 `allowStop`，故「禁止 `allowStop` 使 C4 路径不可达」为事实错误；② `session.handoff()` → `action('replace')` → `closeChild('handoff')` → `maintenanceHandoff()` → `handoffForMaintenance()` → `PrototypeBackend.handoff()` → `spawnChild()` → `verifiedOpen()` 是已有跨进程编排，正式入口未接 Worker 才是缺口；③ `cleanupMs` / `observationMs` 是截止上限、观察轮询在确认退出后提前结束、登记 ≤15s 包含在 ≤45s 启动预算内，故「60/70 秒必耗 / 45+15 串行 / 物理不可能」表述过强，准确结论是「51 秒内的完整流程及失败收尾保证尚未证明」；④ 撤回 E5 中 `quiesce` 落到 MCP 子进程的未证实推断与 E6 对 `src/setup.cjs:162-211` 的抽样误判。**决策调整**：阻塞性质由「规范锁死 / 物理不可能」重定义为「真实产品组合证据缺失 + `--collect` 工程缺口 + 51 秒失败收尾边界未证明 + 正式入口未接」四类未闭环事项；长期方向 C、A+C 裁定、8 条硬约束、`deploymentReady=false` 均不变，`M-P2-NATIVE-01` 未完成、`M-P2-ROLLOUT-01` 不实施、P3 不提前。**DEV-COLLECT / DEV-BOUND / DEV-HOLD 三个研发方向属需用户裁定的事项，本批不代为选择、不启动任何 DEV-\* 实施、未改生产源码**；详细选项与授权边界见专章。本批仅改 `PROJECT_PLAN.md`；未执行完整 C3-B、真实 unit 启停、公网操作或 Git 写操作；普通 Jobs 仍是默认。验证：`--assess` 仍 `blocked-by-hard-constraints` / `feasibility=unverified`、`--audit` 12/12 `ready=true`、`--plan` 实施未授权、`git diff --check` exit0、三文件串行定向回归 64/64、IDE 诊断 0 条。
+
+**2026-11-12 前一批：M-P2-REVIEW-REPAIR-01 已完成事实纠偏、只读评估修复及本机取证研究；真实原生验收仍冻结。** 本批按用户“基于独立复核调整规划并执行下一步”实施：确认原生 `stopTerminal` 使用独立 execution/permit 授权、实验 owner/controller/MCP/service 交接编排已存在、60/70 秒为上限而非必耗时、登记 ≤15 秒包含在启动 ≤45 秒内；修正契约、`--assess` v2、ROLLOUT 元数据与稳定引用，补原生授权边界及 v1/v2 回收证据矩阵。当前阻塞准确表述为“submitter 未使用 `--collect`、51 秒内最坏失败收尾尚未证明、完整 C3-B 禁止、真实产品组合证据和真实操作授权缺失”。普通 Jobs 默认、`deploymentReady=false`、`M-P2-NATIVE-01` 未完成、ROLLOUT 不实施、P3 不提前；生产 `src/`、时间常量、`allowStop` 和运行配置均未改，未启停真实 unit、未操作公网、未执行 Git 写操作。当前权威后续计划见下方 `M-P2-REVIEW-REPAIR-01` 专章；先前批次原文保留，其过时结论不再支配当前开发。
+
+**2026-11-12 前一批：M-P2-EVIDENCE-MAP-01 C 层取证结构与证据缺口已交付（纯架构分析，里程碑仍未完成）。** 承接上一批「下一批建议」，本批只读核对 N2/N3、`WPC-ACC-C1..C6`、契约 2.2 / 5.1 / 8.1 / 11.1、C3-B 六条硬冲突与相关源码，在 `PROJECT_PLAN.md` 新增 `M-P2-EVIDENCE-MAP-01` 专章：① C1–C6 逐项固化「必需证据 / 允许等级 / 现有证据 / 缺口 / 授权前置 / 失败冻结」；② 五类生命周期事件 `WPC-EV-01..05` 与证据标注规则；③ 如实陈述 51 秒窗口与 `cleanupMs=60000` / `observationMs=70000` / `guardStartupSlackMs=5000` 的结构性阻塞——在 8 条硬约束下完整 C3-B 同窗口路径仍不可达，**不提出任何放宽**；④ 只读核实契约 11.1：服务侧排空脱离存在上层编排（`src/server.cjs:370-384`、`src/worker-mcp.cjs:209/234/247`、`src/worker-lifecycle.cjs:96`、`src/worker-instance-events.cjs:104-108`），owner 侧 `src/worker-product.cjs:108-117` 无共同编排者，两者仍独立，语义对齐不等于编排实现；⑤ 固定行号引用清单，`PROJECT_PLAN.md:1078` 已漂移、`src/setup.cjs:162-211` 存疑，其余抽样首行匹配，本批**未改脚本**。**本批只改 `PROJECT_PLAN.md`，未改生产代码、测试、脚本、配置、时间常量、`allowStop`、后端选择、`deploymentReady`；未执行完整 C3-B、未启停真实 unit、未触碰公网窗口、未执行 Git `add`/`commit`/`push`**。`deploymentReady=false`、`M-P2-NATIVE-01` 未完成、`M-P2-ROLLOUT-01` 不进入实施、P3 不提前、普通 Jobs 仍是默认；不得通过降低真实验收要求完成里程碑。详见专章。
+
+**2026-11-12 前一批：N4 方向性裁定已同步、P2 审计历史变更基线已建立、ROLLOUT `GATES` 元数据已同步（`M-P2-NATIVE-01` 仍未完成）。** 用户本轮确认 N4 沿用既有结论 **A+C、拒绝 B**，`N4-D` 仅作当前临时冻结执行状态、不覆盖方向性决策，8 条硬约束不变。本地只读取证发现全仓无字面 `A+C` 决策记录；历史唯一明确的方向裁决是 W1「正式选择 C：产品语义重构」「正式拒绝 B」「方向 A 不接受为等价验收、仅允许作为研发取证方法（W7）」，而当前 `N4-A..D` 是 2026-11-11 重评批次新写的另一组选项——差异清单见 N8，**两侧选项定义均按原文保留，不重新解释、不重新设计已确定的产品边界**。已把「待用户裁定」类表述全部改为已裁定口径，并将此前选择与 W2 五条结构性理由同步到 `PROJECT_PLAN.md` N8/W1 及 `docs/C3B_DECISION_REVIEW_PROMPT.md`。本批接受上一批 W12/N7/历史快照/WPC C 层交叉引用收尾成果，`WPC-ACC-C1..C6` 内容与状态不变。一致性审计方面：核对 `M-P2-WORKER-CONTRACT-01` C2 授权批次的 4 个 `src/` 改动，建立「文件 / 摘要 / 授权批次依据 / 回归证据」历史变更基线（见专章）；`no-production-source-changes` 检查项与判定逻辑未删未改，上一批 16/17 与 `ready=false` 为当时真实结果、原文保留。用户补充说明 HEAD `37bdf48` 系其让另一会话提交到 GitHub 以便 ChatGPT 分析，因此当前工作区干净、真实 `--audit` 自然为 12/12 `ready=true`；**本批未执行任何 Git 写操作，也未篡改脚本或结果**。按单独授权仅同步 `scripts/rollout-design-review.cjs` 的 `GATES` 元数据（里程碑状态、阻塞原因、稳定章节来源引用、WPC A–D 证据等级对应），未改 `runRolloutReadinessCheck()`、生产代码、时间常量、普通 Jobs 默认、`allowStop`、后端选择、`deploymentReady`、公网入口与真实 unit。`deploymentReady=false`、`M-P2-NATIVE-01` 未完成、`M-P2-ROLLOUT-01` 不进入实施、P3 不提前启动、普通 Jobs 仍是默认。详见本批记录。
+
+**2026-11-11 前一批：M-P2-NATIVE-01 验收范围重评已交付（纯文档设计，里程碑仍未完成）。** 用户授权执行上一批定义的下一步。本批只读核对原六项原生验收矩阵（`docs/DUAL_AGENT_REVIEW_2026-10-15.md:1377-1388`）、C3-B 六条硬冲突、三项否决与 `M-P2-REAL-01..04` 隔离 lab 证据，在 `PROJECT_PLAN.md` 新增当前有效的重评章节：① 原六项逐项判定——身份/READY/终止链保留为必须并收窄对象，owner 失效拆分为「共同截止等拒绝性证据保留、失效后恢复移出」，真实维护交接限定为显式 `WPC-EV-02`，两类公网入口移出本里程碑归 ROLLOUT D 层；② 新 C 层 `WPC-ACC-C1..C6` 范围与强制证据等级规则；③ 明确 51 秒窗口与 `cleanupMs=60s` / `observationMs=70s` 的物理冲突仍构成结构性阻塞，当时列出 `N4-A..D` 选项定义（默认 `N4-D` 维持现状），**不推荐也不实施任何放宽**；④ 完成标准与进入条件、ROLLOUT/P3 依赖不变。N4 方向性裁定已于 2026-11-12 同步（见 N8），本段「选项定义」与当时状态描述保留为历史快照。**本批只改 `PROJECT_PLAN.md` 与 `docs/WORKER_PRODUCT_CONTRACT.md` 的一行交叉引用，未改生产代码、测试、脚本、时间常量、`allowStop`、unit、公网窗口或配置，未执行完整 C3-B，未提交或推送 Git**。`deploymentReady=false`、`M-P2-NATIVE-01` 未完成、ROLLOUT 实施未授权、P3 仍排在 P2 之后、普通 Jobs 仍是默认。当前执行状态为 `N4-D` 临时冻结，不覆盖 N8 的方向性裁定。详见下方重评章节。
 
 **2026-11-11 前一批：M-P2-WORKER-CONTRACT-01 已完成 C1/C2 实施与 C3/C4 必要性重评（C3/C4 判定不必改造）。** 用户按「先把 C1 做扎实 → 完成 C2 分层语义对齐 → 重新评估 C3/C4 是否真的有必要改造」授权本批。C1 新增 `test/worker-handoff-contract.test.cjs`：把 `WPC-HO-P1..P10` 与 `F1..F9` 编号化为可机器复核的矩阵（证据锚点、禁止自动恢复承诺、协议版本 `version:1`、普通 Jobs 默认与 strict schema 锚点），并补齐 4 个真实本机用例（P9 并发 latch、F6 服务侧排空超时、P10 授权复核失败、F9 停止后拒绝交接且不重建 Worker）。C2 在 `src/worker-mcp.cjs` 导出冻结的 `HANDOFF_SEMANTICS` / `HANDOFF_ERRORS`，`description()` 新增可选 `handoffSemantics`；`src/worker-product.cjs` 导出 `OWNER_HANDOFF_SEMANTICS` 并在会话结果返回同一分层字段；`WORKER_` 错误恢复文案与 `src/worker-product-mcp.cjs` / `src/worker-product-controller.cjs` 的 `detached` 桥接点明确「服务侧排空脱离 ≠ owner 侧子进程替换」；错误码保持分层，未改后端选择、未新增自动恢复、未新增协议版本或新 `src` 文件。C3/C4 只读重评：`createNativeProduct` 的 `used` + `O_EXCL` 一次性语义恰好实现新契约的「新实例须独立核验、失败冻结、不重试同一 registry」，不是缺陷；`commandRecovery` 的六类标志与 `.strict()` schema 已与契约 2.3/4.5 逐项一致，故**两者均不实施生产代码改造**，仅纠正契约文档第 7 节的模块分类并新增 10.3 重评记录。回归：新增文件 5/5、`worker-mcp` + `worker-product` 37/37、产品契约/原生组合/恢复描述/私有 RPC 41/41（均串行），`node --check` 通过。**本批未改时间常量、51 秒窗口、`allowStop`、`scripts/lb`、测试以外的运行入口或配置，未启停 unit、未触碰公网窗口、未运行全仓测试、未提交或推送 Git**；工作区中此前批次遗留的未提交修改完整保留。`deploymentReady=false`、`M-P2-NATIVE-01` 未完成、ROLLOUT 实施未授权、P3 仍排在 P2 之后、普通 Jobs 仍是默认。当时规划的下一批为 `M-P2-NATIVE-01` 验收范围重评（须单独授权，本批已交付），见下方批次记录与 `docs/WORKER_PRODUCT_CONTRACT.md`；该规划为历史快照，当前有效范围见下方重评专章。
 
@@ -56,7 +64,143 @@
 
 **2026-10-29 完成：专用 tailscaled 残留 socket 就绪检查修复。** 采用方向1，ExecStartPost 不再凭文件存在判定就绪，持续等待本次受管 PID 持有监听 socket；保留私有作用域、二进制、bootId/startTicks、InvocationID/cgroup、持有者和600权限校验，不删除文件。无内核登记的残留/缺失路径超时报 SOCKET_NOT_READY，仍有登记但未核实持有者时报 SOCKET_HOLDER_UNVERIFIED。新增4项隔离回归，含真实子进程SIGKILL残留、移除/重建间隙、未知监听者保留和干净启动；针对性10/10、五文件相关57/57、npm run check及git diff --check通过。BEGINNER_GUIDE同步移除手工rm建议。本机仅只读核验：原daemon PID10753 active/running、static，socket 600且由MainPID持有，BackendState=Running、Self.Online=true、DNSName符合*.ts.net；按任务禁止真实daemon启停约束，未做真实unit强杀/重启验收，未开公网、改linger或自动提交。
 
+## M-P2-REVIEW-REPAIR-01：事实纠偏与原生取证可行性设计（2026-11-12）
+
+### R1 当前开发决策（本章覆盖此前错误事实，不改写历史选项）
+
+长期产品目标继续采用历史架构 C（显式维护交接、已确认结果归档、严格失败关闭）；历史 A 只用于研发取证，B 仍拒绝。用户原话“A+C、拒绝 B”保留，不映射成 `N4-A+N4-C`，不重新裁定旧方向。`N4-D` 仍仅表示当前真实执行冻结。后续使用本章的具名里程碑和 `DEV-*` 编号，禁止继续用无定义域的 A/B/C 表示新决策。
+
+8 条硬约束原文仍以 N8.1 为准，全部保持。本次用户已授权规划调整、文档/只读评估修复、本机回归与可行性研究；不从该授权推导真实 unit、公网、完整 C3-B、ROLLOUT、P3 或 Git 写操作权限。
+
+| 旧结论 | 当前核实事实与依据 | 对开发决策的影响 |
+|---|---|---|
+| C4 必须 `allowStop=true`，因此不可达 | `worker-systemd.cjs` 的普通 `stop()` 检查 allowStop；`stopTerminal()` 经 `worker-terminal.cjs verifyNativeTerminalAction` 独立检查原 execution/permit/READY/阶段/代次 | 撤销“allowStop 使 C4 不可达”的结论；合法 capability 不是实际操作授权，产品组合 C4 仍未验收 |
+| 两类 handoff 没有共同编排者 | `worker-product.cjs session.handoff` → replace → `worker-product-controller.cjs closeChild('handoff')` → `worker-product-mcp.cjs finish` → `maintenanceHandoff` → 服务侧排空；旧子进程退出后 spawnChild，owner verifiedOpen | 复用现有实验编排，不新造重复编排层；正式入口与真实原生验证仍缺失 |
+| 常量 60/70 秒意味着每次必耗时；startup 45+15 | `worker-terminal.cjs execute/observeClosed` 可提前完成；`worker-native-startup.cjs start/check` 将登记纳入总启动截止 | 撤销普遍物理不可能的证明；保留“51 秒最坏失败收尾尚未证明”，不凭一次成功判断可执行 |
+| 固定名、不允许 UUID | `worker-instances.cjs nameFor/allocate` 使用随机 generation UUID 的固定格式，submitter 确实未带 `--collect` | 工程缺口是 collection 兼容性，不以允许固定名/无 collect 作为解法 |
+| 全仓没有 A+C；E6 setup 范围存疑 | N8.1/W1 已有 A+C；“0 命中”仅为补记前快照。setup CLI 范围同时含管理写入与 list/unreachable 只读分支 | 历史记录加时点解释；稳定引用到符号/章节，读取整个范围再判定，不只抽首行 |
+
+以上源码核对等级为**本机（静态）**，关联 `WPC-EV-02`/`WPC-EV-04`；编号、引用和审计为五类事件的治理边界，不伪造事件执行证据。C 层真实产品组合 C1–C6 仍缺失；本机及 lab 证据均不得升格，D 层不得由 A/B/C 层替代。
+
+### R2 已执行的下一步批次与完成标准
+
+本批以“修复事实模型 → 修复只读评估 → 锁定实际授权/交接行为 → 研究自动回收证据边界”为一个完整 Milestone，已完成；不代表 `M-P2-NATIVE-01` 完成。
+
+| Task | 实际交付 |
+|---|---|
+| RR-01 契约纠偏 | `docs/WORKER_PRODUCT_CONTRACT.md` 5.1/11 区分已有实验编排和未交付正式入口；提示词补记，不改历史正文 |
+| RR-02 评估修复 | `scripts/c3b-window-plan.cjs --assess` v2 分开输出 verifiedMechanisms、工程缺口、硬禁止、授权条件和未证明最坏上限；移除错误 allow-stop 冲突；`feasibility=unverified`、status 仍 blocked；历史 `--plan` 标记 executionProhibited，不再推荐任何执行替代命令 |
+| RR-03 元数据修复 | `scripts/rollout-design-review.cjs` 修正 GATES 原因、objectiveSource 与 setup 清点描述；`runRolloutReadinessCheck()` 与 HEAD 逐字符相同 |
+| RR-04 原生权限回归 | `test/worker-native-product.test.cjs` 在原成功用例中断言普通 stop 默认禁用、伪 terminal capability 不提交停止，随后合法原生终止仍可完成；保留错误代次/丢 ACK/残留组/撤权/owner 死亡回归 |
+| RR-05 回收证据研究 | `test/worker-systemd.test.cjs` 新增 v1/v2 × 原目标消失/原进程存活/组残留/层级不可读/替代代次矩阵；只用注入查询，不能把 unit not-found 单独当作退出证明 |
+| RR-06 评估消费者回归 | `test/c3b-window-plan.test.cjs` 验证分类和 CLI 输出、硬冻结；`test/real-unit-triple-check.test.cjs` 不再依赖旧“六条冲突”的数量断言 |
+
+### R3 后续路线与下一批候选设计
+
+当前主线：本批纠偏与本机研究（已完成）→ `M-P2-NATIVE-COLLECT-01` 原生 collection 适配候选（设计已列出、尚未实施）→ `M-P2-NATIVE-BOUND-01` 51 秒失败边界复核 → 符合约束的真实产品组合验收（当前无获准方案）→ ROLLOUT → P3。后两项研究不自动解除 N5，也不把完整 C3-B 换名执行。
+
+**collection 候选的具体范围**：
+
+1. 仅研究 `src/worker-submission.cjs commandArgs` 和 `src/worker-native-control.cjs submit` 使用 `--collect` 的原生适配；保持随机 generation 名称、原 registry/context/permit/E2、原 `T`、全部时间常量和默认 Jobs。不增加正式开关、CLI 后端或公网路径。
+2. 复用 `src/worker-systemd.cjs inspect/groupEmpty` 对原注册身份、原 PID、控制组层级及成员的核验；not-found 不能单独判通过。已有分支不代表实际 systemd GC 行为已验证，尤其 GC 后属性完整性、查询非零退出码及原进程退出的采样竞态仍待验证。
+3. 扩展现有 submission/control/systemd/native-product 的注入式用例：成功收集、失败收集、缺属性、原 PID 仍活、嵌套组残留、同名换代、查询权限失败、丢 ACK；所有不确定状态保留 unverified/unknown，不重发 E2。
+4. 完成该候选也只得到**本机**证据（EV-02/EV-04），不产生产品组合 C 层通过；不自动授权真实提交。
+5. 如进入源代码实施，`no-production-source-changes` 会按现有规则因未提交 src 修改变红。应如实记录输入变化，不删检查、不强制 ready、不通过自行提交刷绿；该现象与机制回归测试失败分开报告。
+
+**51 秒边界的前置证明义务**：窗口从首次变更起到全部本次进程/子进程、端口、socket 和组的收尾验证均不得超过 51 秒；不能把观察超时或返回 unknown 当作资源已退出；不能将失败后的清理移到窗口外；不能用修改常量、延长窗口、开启 allowStop、第二个 lab 阶段或重建 permit 来闭合。当前 cleanup/observation/RuntimeMax 的上限本身不能提供该保证；owner 死亡、查询不可达、停止确认丢失、残留子进程都必须逐项证明。证明失败则候选冻结，不进入真实测试；不引入未经评审的 watchdog 或额外 kill 授权。
+
+**冻结与回退**：范围触及任一硬约束、未知代次或未验证清理时停止候选推进；保留证据与原 lease，不补成功；源码/文档回退只撤销新批次补丁，不能 restore/reset 已有用户修改。真实运行当前未启动，无运行回退动作可执行。
+
+### R4 后续投入选项（非旧 N4 选项，尚未替用户选择）
+
+| 选项 | 具体范围与收益 | 风险/不能解决什么 | 授权与里程碑 |
+|---|---|---|---|
+| `DEV-COLLECT`（建议） | 按 R3 做原生 collection 适配的本机实现与负例验证；先消除明确的工程缺口 | 可能验证后仍因 51 秒失败边界停住；不能直接通过 NATIVE；src 改动会使状态审计按原规则变红 | 涉及上述两个 submitter 及必要测试；本批未实施该源代码候选。选择该投入后继续本机开发，真实操作仍须另行授权 |
+| `DEV-BOUND` | 先深化 owner 死亡/ACK 丢失/组残留的静态与注入式有界性研究，再决定是否投入 adapter | 更早判断现有安全机制是否有可行路径；短期不消除 collect 缺口，也不保证能形成实机方案 | 不改生产 src/常量/权限；仅 P2 研究，不能将不可能性推断当真实验收 |
+| `DEV-HOLD` | 停止新增 Worker 研发投入，保留普通 Jobs 与现有实验实现；Worker 原生验收继续冻结 | 不再消耗 adapter 开发时间，但产品化延期且 C 层证据缺口保持 | 无需真实操作；不改变长期方向 C，不把里程碑取消或标完成，ROLLOUT/P3 仍阻塞 |
+
+这是一项后续研发投入选择，不要求用户重选历史 A+C，也不请求放宽任何硬约束。下一批代码范围与审计输入变化已在上表说明；真实验收仍须先拿出可评审方案，再单独取得点名操作授权。
+
+### R5 本批验证与实际边界
+
+- 六文件串行命令：`node --test --test-concurrency=1 test/c3b-window-plan.test.cjs test/real-unit-triple-check.test.cjs test/rollout-design-review.test.cjs test/worker-handoff-contract.test.cjs test/p2-consistency-audit.test.cjs test/worker-native-product.test.cjs`：**56/56、fail=0、exit0，150.737 秒**。其中 native 实验工厂走真实本机子进程与注入 manager/cgroup，等级**本机**、事件 EV-02/EV-04，不能当真实 systemd 产品组合。之后对历史 plan 增加显式禁止标志，另用下述定向命令验证，不拼接成一次全仓结果。
+- 批末定向命令：`node --test --test-concurrency=1 test/c3b-window-plan.test.cjs test/worker-systemd.test.cjs`：**54/54、fail=0、exit0，7.273 秒**，包含 v1/v2 的 10 个回收子场景及历史 plan 的 executionProhibited 断言；与上次 56/56 分别记录，不相加为全量测试。
+- 最终规划回归：`node --test --test-concurrency=1 test/p2-consistency-audit.test.cjs` **12/12、fail=0、exit0，6.304 秒**；`git diff --check` exit0，三份相关 Markdown 的 fence、表格列数、相对文件链接扫描均通过。
+- 规划更新后 `node scripts/p2-consistency-audit.cjs --audit`：**12/12、ready=true、exit0**，`findings.sourceChanges=[]`，`executionAuthorized=false`、`deploymentReady=false`、`sideEffects.fileWrites=0`、`gitMutations=0`；判定规则未改。
+- ROLLOUT 只读 `--check`：**10/11、ready=false**，唯一失败 production-units-inactive（bridge inactive、tailscaled active）；不推断公网已关闭或仍开放，不启停任何 unit。
+- `npm run check`：exit0。没有运行全仓 `npm test`，不宣称历史 funnel/DIAG1/批量删除问题已解决。
+- 本批未改 `src/`、配置、8 条硬约束、普通 Jobs 默认或 deploymentReady；未执行真实 unit、公网、完整 C3-B、ROLLOUT、P3、Git 写操作。此前三处未提交成果以增量方式保留；新增修改见 RR-01..06。
+
+## M-P2-DECISION-SYNC-01：后续开发决策调整与研发方向选项（2026-11-12）
+
+> 本批承接 `M-P2-REVIEW-REPAIR-01` 与用户提供的独立复核报告，先**独立复核源码事实**，再**重新调整后续开发决策**，最后把需用户裁定的研发方向整理成选项。**本批只改 `PROJECT_PLAN.md`**，未改生产源码、测试、脚本或配置；未执行完整 C3-B、真实 unit 启停、公网操作或 Git 写操作。**不代为选择研发方向**，不请求放宽任何硬约束。
+
+### S1 独立复核结论（本批源码证据）
+
+| 纠偏项 | 本批独立核对的源码证据 | 判定 |
+|---|---|---|
+| C4 错绑 `allowStop` | `src/worker-systemd.cjs:311-336` `stopTerminal()` 走 `verifyNativeTerminalAction`，注释 `Separate authority path: ordinary stop() still requires kind=execution`；`:340` 的普通 `stop()` 才检查 `!allowStop`。`src/worker-terminal.cjs:429-465` / `:486-510` 有提交后原代次/进程/控制组轮询与外部观察 | **纠偏成立**；E2「原生路径不可达」撤回。独立 capability ≠ 用户真实操作授权 |
+| 上限被写成最低耗时 | `src/worker-terminal.cjs:394` `executionUntil = min(now+cleanupMs, T+cleanupMs)`；`:438` `endWall = min(begin+15000, executionUntil)`；`:449` 确认退出即 `break`；`src/worker-native-startup.cjs:48` `untilWall = min(origin+45000, deadline)`，`:129-131` 登记 ≤15s 且不得超出 composition 预算 | **纠偏成立**；E4「60/70 必耗」「45+15 串行」「物理不可能」表述过强 |
+| 遗漏已有交接编排 | `src/worker-product-controller.cjs:118` `closeChild('handoff')` → `:47` 子进程 IPC → `src/worker-product-mcp.cjs:20` `maintenanceHandoff()` → `src/worker-mcp.cjs:234` `handoffForMaintenance()` → `PrototypeBackend.handoff()`；`:120` `spawnChild()`；owner `verifiedOpen()` | **纠偏成立**；E5「两者仍独立 / 无共同编排者」对实验组合不成立 |
+| `quiesce` 接线推断 | 全 `src/` 仅 3 处 `prepareHandoff`（`worker-lifecycle.cjs:96`、`worker-instance-events.cjs:104,108`），无外部传入 `quiesce` 的调用点 | **E5 该具体推断撤回**，不能借它证明或否定 controller 调用链 |
+| 固定名的描述 | `src/worker-instances.cjs:32` `nameFor` 由 `id.replaceAll('-', '')` 派生；`:142` `generationId = crypto.randomUUID()`；`src/worker-native-control.cjs:76` submit args 确未带 `--collect` | 「固定格式 + 随机代次」而非共用固定名；**未带 `--collect` 成立** |
+| E6 抽样方法 | `src/setup.cjs:162-211` 完整范围含工作区管理 CLI、unreachable 只读报告及 `set-write` 等写入分支；`PROJECT_PLAN.md:1078` 内容已再次变化；`scripts/rollout-design-review.cjs:74` `objectiveSource` 已改为稳定章节引用 | 「存疑」依据不足，改为「范围含读写两侧，不能整体称只读入口」；漂移结论已闭环 |
+| 评估脚本现状 | `scripts/c3b-window-plan.cjs --assess` 输出 `feasibility=unverified`、`budget-overrun/unverified-worst-case-bound`、`unit-collection/implementation-gap`、`verifiedMechanisms=terminal-authority,handoff-orchestration` | 修复已落地，仍 `blocked-by-hard-constraints`、未授权 |
+
+### S2 后续开发决策调整
+
+**不变项**（不重裁、不重新解释）：长期方向 **C：产品语义重构**；N4 **A+C、拒绝 B** 的方向性决策与 `N4-D` 当前临时冻结执行状态；8 条硬约束逐字不变；`deploymentReady=false`；普通 Jobs 默认；`M-P2-NATIVE-01` 未完成、`M-P2-ROLLOUT-01` 不实施、P3 不提前；历史原文与选项定义保留。
+
+**阻塞性质的重定义**：由「验收要求与执行约束互相锁死 / 物理不可能 / 规范问题」改为四类**尚未闭环**事项，既不是单纯规范问题，也不是一个待修代码缺陷：
+
+| # | 未闭环事项 | 当前状态 |
+|---|---|---|
+| 1 | C1–C6 真实产品组合证据 | 仍缺失；本机/lab 证据不得升格 |
+| 2 | 两个原生 submitter 未使用 `--collect` | 明确工程缺口（`implementation-gap`），尚未修 |
+| 3 | 51 秒内完整流程**及失败收尾**的保证 | 未证明；常量是上限而非最低耗时，成功路径可提前结束，失败路径未给出边界证明 |
+| 4 | 正式普通入口未接 Worker | 仍成立；实验组合已有编排不等于正式入口已交付 |
+
+**由此产生的决策边界**：不得再用「`allowStop` 使 C4 不可达」「45+15 必耗」「无统一编排」等已证伪论据阻断工程研究；同时不得反向推导「真实验收已可执行 / 已完成」。`--assess` 的 `feasibility=unverified` 是**未证明**，不是已证伪。真实验收方案、失败边界与操作授权仍须产品/架构层面具体裁定。
+
+### S3 需用户裁定的研发方向（本批不代为选择）
+
+| 选项 | 下一批具体工作 | 需要的新授权 | 对 `p2-consistency-audit --audit` 的影响 | 不能解决什么 |
+|---|---|---|---|---|
+| **DEV-COLLECT**（另一会话建议） | 修改两个原生 submitter，研究并实现 `--collect` 兼容；补身份、退出、残留组、失败边界回归；**仅本机**，不操作真实 unit | **生产源码改造授权**（2 个 submitter）+ 测试新增/修改；并需明确**接受审计变红** | 未提交的 `src/` 改动使 `no-production-source-changes` 按原规则 fail → **11/12 `ready=false`**；在不提交 Git、不改检查规则的条件下无法同时保持 12/12 | 仍可能卡在 51 秒失败收尾；不直接完成 `M-P2-NATIVE-01`；不产生 C 层真实产品组合证据 |
+| **DEV-BOUND** | 先研究 owner 死亡、ACK 丢失、组残留下 51 秒失败边界；**暂不改生产源码** | 仅设计/文档落盘授权（本机只读分析与本机测试不需源码授权） | 不改 `src/`，保持 12/12 `ready=true` | 暂不消除 `--collect` 缺口；不保证存在可行路径 |
+| **DEV-HOLD** | 暂停新增 Worker 研发，保留普通 Jobs 与已有实验实现 | 无需新授权（维持状态）；新增文档需授权 | 无变化，保持 12/12 | 产品化继续延期，验收缺口保持 |
+
+**DEV-COLLECT 详细说明**：目标是消除 S2 表中第 2 项这个明确的工程缺口。需先确认硬约束第 5 条的适用口径——原文「不允许固定名 transient unit 且不使用 `--collect`」针对的是 C3-B 候选方案里「固定名 + 无回收」的组合；实际 unit 名由 `randomUUID()` 派生（`src/worker-instances.cjs:32,142`），是固定格式而非共用固定名，因此补 `--collect` 按 R1 纠偏后口径**不违反**该条，且评估脚本 v2 已把 `unit-collection` 标为 `implementation-gap`。**若你对第 5 条有不同解释，请先裁定再启动。** 另 driver 已有处理 unit not-found 的原身份/进程/组核验分支（`src/worker-systemd.cjs:170`），但这不等于已证明 `--collect` 可直接加入。验收与失败冻结：普通 `stop()` 默认仍禁用、伪 capability 不提交停止、原代次/进程/组证据必须独立可读、unit 消失不能单独证明退出；若必须放松 permit / 代次 / 截止条件，或需要改动任一时间常量、`allowStop`、窗口、`deploymentReady`，立即冻结并仅撤销新增补丁。**代码授权不包含真实 unit 授权**；真实验收仍须另行点名授权。
+
+**DEV-BOUND 详细说明**：不改源码，先输出每项 C1–C6 的「真实对象 / 观察者 / 生命周期事件 / 截止 / 失败出口」设计；若 51 秒内失败收尾无法证明，直接标阻塞并停止投入。收益是更早判断 DEV-COLLECT 是否值得做，代价是不消除已知工程缺口、也不保证找到可行路径。
+
+**DEV-HOLD 详细说明**：维持现状，继续允许架构分析、证据梳理与文档完善，但不推进任何 Worker 源码改造；适合在真实验收方案未获裁定前控制投入。
+
+**三个选项的共同冻结条件**：若最终仍不能给出 51 秒内的失败收尾证明，保持冻结，**不以改名、拆窗、lab 等价或降低真实验收要求的方式通过验收**；8 条硬约束全部保持；真实 unit、公网窗口、完整 C3-B、ROLLOUT 实施、P3、Git 写操作仍须各自单独授权。
+
+### S4 本批验证与边界
+
+| 检查 | 本批实测结果 |
+|---|---|
+| `node scripts/c3b-window-plan.cjs --assess` | `status=blocked-by-hard-constraints`、`feasibility=unverified`、`executionAuthorized=false`、`deploymentReady=false`；六条冲突按 `hard-constraint` / `authorization-condition` / `implementation-gap` / `unverified-worst-case-bound` 分类；`verifiedMechanisms=terminal-authority,handoff-orchestration` |
+| `node scripts/p2-consistency-audit.cjs --audit` | **12/12 `ready=true`**、`fileWrites=0`、`gitMutations=0`、`executionAuthorized=false`、`deploymentReady=false`；判定规则未改 |
+| `node scripts/rollout-design-review.cjs --plan` | `deploymentReady=false`、`implementationAuthorized=false`；`blocking=M-P2-NATIVE-01,M-P2-ROLLOUT-01` |
+| `git diff --check` | exit0 |
+| 三文件串行定向回归 `test/c3b-window-plan.test.cjs test/worker-systemd.test.cjs test/worker-native-product.test.cjs` | **64/64、fail=0、exit0、133.45s**（本批独立实测）。另一会话报告的 56/56、54/54、12/12 为不同命令组合，**分别记录、不相加、不拼接为全量结果** |
+| IDE 诊断 / Markdown 扫描 | `PROJECT_PLAN.md` 诊断 0 条；fence 闭合、表格块列数一致（0 异常）；新增章节、纠偏注记、三选项与冻结口径定向断言全部通过 |
+
+**边界**：本批仅改 `PROJECT_PLAN.md`（顶部状态、E 章节集中纠偏注记、W12 同步、本专章；另核对 N8.2「补记前检索快照」说明已由 `M-P2-REVIEW-REPAIR-01` 写入，本批未改动）；未改生产源码、测试、脚本、配置、时间常量、`allowStop`、普通 Jobs 默认、`deploymentReady`；未执行完整 C3-B、真实 unit 启停、公网操作、Git 写操作；另一会话的未提交成果完整保留，未对任何文件整体 restore/reset。
+
+### S5 遗留问题与下一步
+
+- **已知未解**：C1–C6 真实产品组合证据缺失；两个 submitter 未使用 `--collect`；51 秒失败收尾保证未证明；正式入口未接 Worker。
+- **需用户裁定**：S3 三选一；选 DEV-COLLECT 还需同时确认「接受审计 11/12 `ready=false`」与硬约束第 5 条的适用口径。无需重新选择长期方向 C，不得由 A+C 推断授权 `N4-A` / `N4-C`。
+- **状态依赖**：`ROLLOUT --check` 上次为 10/11（`production-units-inactive`，tailscaled active / bridge inactive），不据此推断公网开放或外网关闭已独立验证；审计 CLI 用例依赖真实工作区状态；历史 funnel / DIAG1 / 批量删除问题本批未复测，不宣称已解决。
+- **下一步**：等待用户对 S3 作出裁定后，再按所选方向组织下一批次；裁定前仅允许架构分析、证据梳理与文档完善。
+
 ## M-P2-NATIVE-01 验收范围重评（2026-11-11）
+
+> **当前纠偏（2026-11-12）**：本章 N2/N3/N5 的范围、证据等级与完成标准继续有效；N1/N4/N8/E 及历史批次中“allowStop 使 C4 不可达”“无统一编排”“45+15 必耗/普遍物理不可能”“固定名排斥 UUID”等事实判断已由 `M-P2-REVIEW-REPAIR-01` R1/R3 纠正。不得继续据旧错误论据阻断工程研究，也不得反向推导真实验收已可执行。
 
 > **本章是当前有效的 `M-P2-NATIVE-01` 验收范围定义。** 依据 `M-P2-WORKER-DECISION-01` W9 与 `docs/WORKER_PRODUCT_CONTRACT.md` 第 8 节 C 层。本批为**纯文档/设计重评**：只读核对历史证据，未改生产代码、未新增测试或脚本、未启停真实 unit、未触碰公网窗口、未执行完整 C3-B、未修改 51 秒窗口/时间常量/`allowStop`、未提交 Git。
 > **`M-P2-NATIVE-01` 仍不得标记完成，`deploymentReady=false` 不变。** 本章交付的是「验收范围、证据等级与进入条件」，**不是验收通过结论**；原六项验收记录、C3-B 真实验收结果与授权记录按原文保留。
@@ -99,18 +243,20 @@
 
 **强制证据规则**：① 每条证据必须标注 `生产 / 本机 / lab / 产品组合` 之一；② 五类生命周期事件在证据中分别标注，避免把 lab 交接误当自动恢复；③ 异常状态必须保留 `unverified` / `unknown` 证据，不补成功回执；④ 遵循契约 8.1：C 层不得由 A/B 层替代，D 层不得由 A/B/C 层替代；⑤ lab 证据链按 W7 只作研发取证，不得升级为等价验收。
 
-### N4 结构性阻塞与待用户裁定的决策点
+### N4 结构性阻塞与选项定义（历史快照；方向性裁定见 N8）
 
-三项否决（不改 51 秒/时间常量/`allowStop`）、`WPC-ACC-C1..C4` 真实证据不可缺少、以及 51 秒窗口与 `cleanupMs=60s` / `observationMs=70s` / guard `60s` / startup `45s+15s` 的物理冲突，三者同时成立时，**完整产品组合验收在现有常量下无法装入 51 秒同窗口**。W7 拒绝把 lab 证据链升级为等价，W6 拒绝放宽窗口或常量。因此 `M-P2-NATIVE-01` 的完成仍需一次**新的、单独授权的、符合 N2/N3 新范围的产品组合真实验收**，且必须先由用户就下列之一作出产品/架构裁定（本批不代为决定、不推荐任何放宽项）：
+三项否决（不改 51 秒/时间常量/`allowStop`）、`WPC-ACC-C1..C4` 真实证据不可缺少、以及 51 秒窗口与 `cleanupMs=60s` / `observationMs=70s` / guard `60s` / startup `45s+15s` 的物理冲突，三者同时成立时，**完整产品组合验收在现有常量下无法装入 51 秒同窗口**。W7 拒绝把 lab 证据链升级为等价，W6 拒绝放宽窗口或常量。因此 `M-P2-NATIVE-01` 的完成仍需一次**新的、单独授权的、符合 N2/N3 新范围的产品组合真实验收**。下表为 2026-11-11 重评批次当时列出的选项定义，**「内容」列按原文保留**；方向性裁定、历史决策原文与差异清单见 N8：
 
 | 选项 | 内容 | 与既定约束的关系 |
 |---|---|---|
-| `N4-A` | 把「启动/登记/准入/执行」与「终止/清理/观察」拆成两个独立授权、独立取证的阶段，后者不受 51 秒同窗口约束 | 是否构成对 51 秒窗口语义的调整，须用户裁定；本批不推定 |
+| `N4-A` | 把「启动/登记/准入/执行」与「终止/清理/观察」拆成两个独立授权、独立取证的阶段，后者不受 51 秒同窗口约束 | 是否构成对 51 秒窗口语义的调整，2026-11-11 重评批次未推定（历史快照）；方向性裁定见 N8 |
 | `N4-B` | 单独授权修改生产时间常量或放宽窗口 | 与 W6 长期约束冲突，用户已明确否决 |
 | `N4-C` | 接受分阶段隔离证据链作为等价验收 | 与 W7 冲突，用户已明确否决 |
-| `N4-D` | 维持现状：`M-P2-NATIVE-01` 保持未完成，ROLLOUT 实施与 P3 继续阻塞 | **默认、当前状态** |
+| `N4-D` | 维持现状：`M-P2-NATIVE-01` 保持未完成，ROLLOUT 实施与 P3 继续阻塞 | **当前临时冻结执行状态**，不覆盖 N8 的方向性裁定 |
 
-在用户未就 `N4-A` 作出裁定前默认 `N4-D`：**不得据本重评把任何 lab 证据标为 C 层通过，不得宣布里程碑完成，不得据此切换正式后端或进入 ROLLOUT/P3。**
+> **当前口径（2026-11-12）**：N4 方向性裁定**已记录**（沿用既有结论 A+C、拒绝 B），本表不再作为「等待用户选择」的选项清单使用；`N4-D` 只是当前执行状态。两侧选项定义均未改写，差异见 N8。
+
+在 N8 的方向性裁定下，当前执行状态为 `N4-D` 临时冻结：**不得据本重评把任何 lab 证据标为 C 层通过，不得宣布里程碑完成，不得据此切换正式后端或进入 ROLLOUT/P3。**
 
 ### N5 完成标准与进入条件
 
@@ -118,15 +264,15 @@
 
 1. N2 中判定为「保留」的能力，在符合 N2/N3 新范围的**真实产品组合验收**中取得 `WPC-ACC-C1..C6` 证据；
 2. 证据按 N3 规则标注等级，lab 证据未升级、异常状态证据完整；
-3. 用户已就 N4 作出明确裁定；任何真实 unit 操作均有点名命令、隔离范围、窗口上限（或经裁定的独立阶段）、失败冻结与回退单的**单独授权**；
+3. N4 方向性裁定**已记录**（见 N8，不再列为待用户选择）；但任何真实 unit 操作仍须点名命令、隔离范围、窗口上限（或经裁定的独立阶段）、失败冻结与回退单的**单独授权**；
 4. 独立复核通过，且 `deploymentReady` 的变更另行评审。
 
-**本批未满足上述任何一条**，仅交付范围定义；`M-P2-NATIVE-01` 状态、W9 依赖图、ROLLOUT 的 `blocking` 与 P3 顺序均不变。
+**上述完成标准仍未满足**：仅交付范围定义与裁定同步，C 层真实产品组合证据、单独授权与独立复核均未取得；`M-P2-NATIVE-01` 状态、W9 依赖图、ROLLOUT 的 `blocking` 与 P3 顺序均不变。
 
 ### N6 与 ROLLOUT / P3 的依赖
 
 - `M-P2-ROLLOUT-01` 进入条件不变：新契约明确（已完成）+ 必要真实原生能力验收完成（未完成）+ 单独授权（未取得）。
-- `scripts/rollout-design-review.cjs:24-30` 的 `GATES` 仍标 `M-P2-NATIVE-01` `blocking: true`、S0 `blockedBy=M-P2-NATIVE-01 未完成`，与本章 N2/N3 的新范围存在**已知口径差异**；本批按边界**未改脚本**，登记在 W11，须后续单独授权同步。
+- `scripts/rollout-design-review.cjs` 的 `GATES` 元数据已于 2026-11-12 按单独授权同步：里程碑状态、阻塞原因、稳定章节来源引用与 WPC A–D `evidenceTier` 对应关系已对齐；`M-P2-NATIVE-01` 仍 `blocking: true`、S0 仍 `blockedBy=M-P2-NATIVE-01 未完成`；`runRolloutReadinessCheck()` 与其余函数未改。
 - P3 仍排在 P2 之后，不因范围重评提前。
 
 ### N7 本批交付与边界
@@ -150,6 +296,225 @@
 **遗留问题与技术限制**：① 审计闸门 `no-production-source-changes` 与授权边界的冲突沿用上一批结论，不绕过、不改脚本/测试；② C 层 `WPC-ACC-C1..C6` 的真实产品组合证据仍未取得，lab 证据不得升级；③ `scripts/rollout-design-review.cjs` 的 `GATES` 仍是旧四门槛、固定行号引用随文档编辑偏移，须单独授权同步；④ 两类交接仍无统一编排入口（契约 11.1）；⑤ `N4-A..D` 未裁定，51 秒窗口与清理/观察预算的物理冲突仍是结构性阻塞。
 
 **下一批目标**：等待用户就 `N4-A..D` 作出裁定（默认 `N4-D`，即维持 `M-P2-NATIVE-01` 未完成、ROLLOUT 实施与 P3 继续阻塞）。在裁定与逐项单独授权取得之前，不启动真实产品组合验收、不改脚本门槛口径、不切换正式后端、不触碰真实 unit 与现有公网窗口。
+
+> **当前口径（2026-11-12）**：上方「遗留问题」与「下一批目标」为 2026-11-11 时点快照，原文保留。N4 方向性裁定**已记录**（沿用 A+C、拒绝 B，见 N8），不再作为等待用户选择的事项；`scripts/rollout-design-review.cjs` 的 `GATES` 元数据已按单独授权同步；`N4-D` 保持当前临时冻结执行状态。当前下一步为架构分析、证据梳理与文档完善；真实产品组合验收、ROLLOUT 实施与 P3 仍须各自单独授权，不得通过降低真实验收要求完成里程碑。
+
+### N8 N4 方向性裁定与本地记录差异（2026-11-12）
+
+#### N8.1 本轮裁定与硬约束
+
+用户本轮明确「N4 决策沿用既有结论：**A+C、拒绝 B**」，要求核对本地决策记录、把此前的明确选择及理由同步到计划与相关决策文档，不再把已裁定事项标记为等待用户选择；`N4-D` 可继续作为**当前临时冻结执行状态**，但不得覆盖此前 A+C 的方向性决策。8 条硬约束逐字保留：
+
+| # | 硬约束 |
+|---|---|
+| 1 | 51 秒绝对窗口不变。 |
+| 2 | `cleanupMs=60000`、`observationMs=70000`、`guardStartupSlackMs=5000` 不变。 |
+| 3 | 不修改生产时间常量。 |
+| 4 | 不开启 `allowStop`。 |
+| 5 | 不允许固定名 transient unit 且不使用 `--collect`。 |
+| 6 | 不执行完整 C3-B。 |
+| 7 | 不将分阶段 lab 证据作为完整 `M-P2-NATIVE-01` 验收的替代。 |
+| 8 | 不改变 `deploymentReady=false`。 |
+
+代码侧复核：`src/worker-native-product-scope.cjs:14,26,46` 的 `DEFAULT_NATIVE_POLICY` 与 zod 字面量确为 `cleanupMs: 60000, guardStartupSlackMs: 5000, observationMs: 70000`；本批未改任何常量。
+
+#### N8.2 本地决策记录核对（只读）
+
+**补记前检索快照：全仓无字面「A+C / 采用 A+C」决策记录**（当时 0 命中；本节与 N8.1/W1 补记后已有字面记录，不代表当前检索结果）。本地唯一明确的 A/B/C 方向裁决保存在 `M-P2-WORKER-DECISION-01`，原文与理由如下：
+
+| 来源 | 原文 |
+|---|---|
+| W1（`:193`） | **正式选择 C：产品语义重构**（已定，不再提供 A/B/C 选项） |
+| W1（`:195`） | 新目标：「**显式维护交接 + 已确认结果归档 + 严格失败关闭**」的受管任务执行架构 |
+| W1（`:196`） | 方向 B **正式拒绝**；其约束清单升格为长期不变约束（W6） |
+| W1（`:197`）；W7（`:272-278`） | 方向 A **不接受为等价验收**；仅允许作为研发取证方法。**分阶段隔离证据不等于完整真实 Native 产品组合验收** |
+| W6（`:259-270`） | 不放宽 51 秒绝对窗口、不修改生产时间常量、不开 `allowStop=true`、不执行完整 C3-B、不绕过原 owner/`permit`/E2 与终止授权、不改普通 `Jobs` 默认、不自动回退重放、真实 unit/公网/linger 仍须单独授权 |
+| W8（`:284`） | **C 是产品语义调整，不代表上述机制已经全部通过真实生产环境验收。** |
+
+**选择理由**（W2，`:203-211`，五条结构性结论）：① 实验侧与生产侧是两条不同链路，产品化缺的是接口与契约而非「补一个开关」；② 一次性启动与 `O_EXCL` 状态写入限制恢复语义，失败不能重试、不能幂等恢复；③ 真实终止、外部观察与授权存在预算冲突，完整 `createNativeProduct` 三角色窗口无法装入 51 秒 UUID-transient 边界；④ 完整生命周期的真实 unit 验收与维护成本过高；⑤ 「跨 MCP 重启保活」与「已确认结果恢复」不是同一产品需求。另第十批三项否决理由为「风险与开发收益之间更合理」（`:17`）。
+
+**第三组同名字母**：`docs/C3B_DECISION_REVIEW_PROMPT.md:3` 的 A/B 是 C3-B 三选项评审候选（A = 三个都否、转 `M-P2-ROLLOUT-01` 设计评审；B = 按 120 秒单次窗口执行），与上述长期架构方向、`N4-A..D` 均不属同一编号体系。
+
+#### N8.3 差异清单（仅事实对照，不重新解释任何一侧选项）
+
+| 项 | 当前 `N4-A..D` 定义（N4 表） | 历史 A/B/C 方向定义（W1/W6/W7/W8） | 对应情况 |
+|---|---|---|---|
+| `N4-A` | 把「启动/登记/准入/执行」与「终止/清理/观察」拆成两个独立授权、独立取证的阶段，后者不受 51 秒同窗口约束 | 历史 A = 分阶段隔离证据链（仅研发取证方法）；历史 B = 放宽约束清单；历史 C = 产品语义重构。三者均无「拆成两个独立授权、独立取证阶段」的表述 | **不对应**：`N4-A` 为新增定义 |
+| `N4-B` | 单独授权修改生产时间常量或放宽窗口；标注「用户已明确否决」 | 历史 B（W6）是 8 条长期不变约束的完整清单，裁决「正式拒绝 B」 | **部分对应、范围不同**：`N4-B` 只覆盖 W6 中 2 条 |
+| `N4-C` | 接受分阶段隔离证据链作为等价验收；标注「用户已明确否决」 | 历史 A（W7）：允许作为研发取证方法、**不接受为等价验收** | **概念相同、定义与裁决表述不同**：`N4-C` 未带「允许研发取证」限定 |
+| `N4-D` | 维持现状：`M-P2-NATIVE-01` 保持未完成，ROLLOUT 与 P3 继续阻塞 | 历史 A/B/C 中无「维持现状」选项；历史 C 是已选定并落地的长期方向（W1「已定，不再提供 A/B/C 选项」） | **不对应**：`N4-D` 为新增默认状态 |
+| 历史 C | N4 表中不存在「产品语义重构 / 显式维护交接 + 已确认结果归档 + 严格失败关闭」选项 | W1 正式选择 C 并已落地 | **缺失**：历史 C 未出现在 `N4-A..D` 任一选项中 |
+| 编号体系 | 四个选项围绕 51 秒窗口、时间常量、证据等价性、维持现状，曾标「待用户裁定」 | 三个**长期架构方向**，围绕产品目标与承诺边界，标「已定」 | **定义域不同**：同用 A/B/C(/D) 字母 |
+| 决策状态 | 2026-11-11 时点文档多处写「待用户裁定 / 未裁定 / 默认 `N4-D`」 | W1「已定，不再提供 A/B/C 选项」；W1 声明本章是当前唯一有效的长期架构决策（ADR） | **曾相反**：本批已统一为「方向性裁定已记录」 |
+
+> **处理原则**：本批**不改写、不调和、不重新解释**上表任何一侧的选项定义；`N4-A..D` 的「内容」列按 N4 表原文保留，历史 A/B/C 的定义与理由按 W1/W6/W7/W8 原文引用。用户本轮「A+C、拒绝 B」按裁定原文记录，不推断其与 `N4-A` / `N4-C` 的对应关系。
+
+#### N8.4 当前执行口径
+
+- N4 **方向性决策已裁定**，文档中所有「等待用户选择 / 待用户裁定」表述已按本批同步为已裁定口径；顶部、W1、W9、W12、N4/N5/N6/N7 与 `docs/C3B_DECISION_REVIEW_PROMPT.md` 均已对齐。
+- `N4-D` **仅作当前临时冻结执行状态**：`M-P2-NATIVE-01` 未完成、`M-P2-ROLLOUT-01` 不进入实施、P3 不提前启动；它不覆盖 A+C 的方向性决策。
+- 51 秒窗口与 `cleanupMs=60000` / `observationMs=70000` 的物理冲突仍是结构性阻塞，8 条硬约束不变；C 层 `WPC-ACC-C1..C6` 内容与状态不变，lab 证据不得升格。
+- 允许继续架构分析、证据梳理与文档完善；**不得通过降低真实验收要求完成里程碑**。
+
+## P2 一致性审计历史变更基线（2026-11-12）
+
+> 本基线只登记**此前已授权并已完成**的 `src/` 变更，用于解释 `no-production-source-changes` 检查项的历史来由；**不改变检查项、不改变判定逻辑、不把任何结果写成通过**。本批未改 `scripts/p2-consistency-audit.cjs` 与 `test/p2-consistency-audit.test.cjs`。
+
+| 文件 | 改动摘要 | 授权批次依据 | 回归证据（当时） |
+|---|---|---|---|
+| `src/worker-mcp.cjs` | 新增冻结常量 `HANDOFF_SEMANTICS` / `HANDOFF_ERRORS` 并导出；`description()` 加可选 `handoffSemantics`；4 处错误码字面量改引用常量；`WORKER_` recovery 文案加分层说明 | `M-P2-WORKER-CONTRACT-01` C2「两类交接的分层语义对齐」，用户授权原话「先把 C1 做扎实，再完成 C2 的分层语义对齐，最后重新评估 C3/C4 是否真的有必要改造」（2026-11-11 批次记录 `:156-167`） | `worker-handoff-contract` 5/5；`worker-mcp` + `worker-product` 37/37 |
+| `src/worker-product.cjs` | 新增并导出 `OWNER_HANDOFF_SEMANTICS`；`verifiedOpen()` 结果与 `session` 加 `handoffSemantics` | 同上 | 同上 |
+| `src/worker-product-mcp.cjs` | 仅在 `detached` IPC 桥接点加说明注释：服务侧排空脱离回执 ≠ owner 侧子进程替换成功；未改消息结构 | 同上 | 产品契约/原生组合/恢复描述/私有 RPC 41/41 |
+| `src/worker-product-controller.cjs` | 仅在 `reply.detached` 判定处加同类说明注释；未改判定逻辑 | 同上 | 同上 |
+
+**依据链**：授权 → 批次记录（文件清单与改动摘要，`:160-167`）→ 当时回归（`:169-177`）→ 当时的闸门冲突登记（`:179` ①：`--audit` 11/12 `ready=false`、`test/p2-consistency-audit.test.cjs` 相关用例 14/15）。另工作区中的 `test/worker-control-registration.test.cjs` 改动来自 `M-P2-STABILITY-01`（A31 改用 v5/LIR1 并新增 `M-STABILITY` 用例），**不属于本基线的 4 个 `src/` 文件**，仅在此说明以免混淆。
+
+**当前 Git 事实（用户补充说明）**：上述改动连同 `PROJECT_PLAN.md`、`docs/WORKER_PRODUCT_CONTRACT.md`、`test/worker-handoff-contract.test.cjs` 已由用户让**另一会话**提交为 `37bdf48`（2026-11-11 23:23:36 +08:00，`docs: worker product contract, handoff semantics and P2 acceptance re-scope`），目的是便于 ChatGPT 分析。本批开始时 `git status --porcelain` 为空，四个 `src/` 文件的 HEAD / index / worktree 哈希一致（`2ca774af…` 等），因此 `no-production-source-changes` 的**输入**由「4 个未提交 `src/` 改动」变为空，真实 `--audit` 自然由 11/12 `ready=false` 变为 12/12 `ready=true`。
+
+**如实记录，不拼接**：上一批的 11/12 `ready=false` 与 16/17 是当时真实结果，原文保留；本批实测结果单独记于下方批次记录，不把两批数字合并、不把当前 12/12 说成是对上一批失败的「修复」。检查项仍在、判定逻辑仍是 `sourceChanges.length === 0`，本批**未删除检查项、未强行改 `ready`、未改脚本或测试**。后续若需调整闸门口径，仍须单独授权。
+
+## 2026-11-12 批次记录：N4 裁定同步、审计基线与 GATES 元数据对齐
+
+**已完成的任务**：① 核对本地 N4 决策记录，列出 `N4-A..D` 与历史 A/B/C 方向的定义差异，把此前明确选择及 W2 理由同步到计划与 `docs/C3B_DECISION_REVIEW_PROMPT.md`，并把所有「待用户裁定」口径改为已裁定；② 接受上一批 W12/N7/历史快照/WPC C 层交叉引用成果，原六项收窄结果与 `WPC-ACC-C1..C6` 内容状态不变；③ 建立 4 个 `src/` 历史变更基线；④ 按单独授权仅同步 `scripts/rollout-design-review.cjs` 的 `GATES` 元数据。
+
+**实际修改的模块与文件**
+
+| 文件 | 改动 | 性质 |
+|---|---|---|
+| `PROJECT_PLAN.md` | 新增顶部 2026-11-12 当前状态；上一批快照改「前一批」；N4 标题/引导句/状态格/约束句；N5 完成标准第 3 条、N6 的 GATES 口径；新增 N8、一致性审计历史变更基线、本批记录、W1/W9/W12 当前口径注记 | 项目计划 |
+| `docs/C3B_DECISION_REVIEW_PROMPT.md` | 决策状态段补 2026-11-12 注记（N4 裁定、编号差异、8 条硬约束、指向 N8）；第 2 节提示词正文不变 | 决策文档 |
+| `scripts/rollout-design-review.cjs` | **仅** `GATES` 常量：状态、阻塞原因、稳定章节 `source`、`evidenceTier`；4 个 id 与 `blocking` 保持 | 评审脚本元数据 |
+
+**未修改**：`runRolloutReadinessCheck()`、`buildDecisionRecord()`、`REVIEW_SOURCES`、`DEPLOYMENT_SOURCES`、`phases`、`nextBatch`；`scripts/p2-consistency-audit.cjs`、`test/p2-consistency-audit.test.cjs`、`docs/WORKER_PRODUCT_CONTRACT.md` 的 `WPC-ACC-C1..C6` 与 C 层交叉引用；任何生产 `src/`、时间常量、`allowStop`、普通 Jobs 默认、后端选择、`deploymentReady`、公网入口、真实 unit；Git 未 `add`/`commit`/`push`。
+
+**测试内容与结果**（均为本批实测，未运行全仓 `npm test`；与历史批次结果分开记录，不拼接）
+
+| 命令 / 检查 | 结果 |
+|---|---|
+| `node --check scripts/rollout-design-review.cjs` | exit0 |
+| `npm run check`（全仓语法检查） | exit0 |
+| `node --test --test-concurrency=1 test/rollout-design-review.test.cjs` | **11/11**，exit0 |
+| GATES 定向断言（`node -e`：4 个 id、阻塞位、`evidenceTier`、稳定章节 `source` 无行号、冻结性） | **PASS** |
+| `HEAD` 版与工作区版 `runRolloutReadinessCheck()` / `buildDecisionRecord()` 逐字比对 | 完全一致，证明仅 `GATES` 元数据被改动 |
+| `--plan` / `--decision` 只读输出 | `deploymentReady=false`、`implementationAuthorized=false`、`backendSwitched=false`、6 项 C3-B 决策全 `false`；4 门槛顺序与 `blocking` 不变 |
+| `--check` 只读前置核验 | **10/11**、`ready=false`；唯一失败 `production-units-inactive`（外部既有 active 业务 unit，第十四批已查明，非本批引入，未启停） |
+| `node scripts/p2-consistency-audit.cjs --audit` | **12/12**、`ready=true`、`sourceChanges=[]`、`brokenLinks=0`；上一批为 11/12 `ready=false`，变化源于另一会话把 4 个 `src/` 改动提交为 `37bdf48` 后 `git status` 输入为空，**非脚本或结果篡改** |
+| `node --test --test-concurrency=1 test/worker-handoff-contract.test.cjs test/p2-consistency-audit.test.cjs` | **17/17**，`worker-handoff-contract` 5/5；上一批为 **16/17**，唯一失败用例因真实 `--audit` 现为 exit0 而通过。两批结果分别如实记录，不把当前 17/17 说成是对上一批失败的修复 |
+| `git diff --check` | exit0，无空白错误或冲突标记 |
+| Markdown 只读扫描（3 份文档） | 代码块 fence 平衡、表格块列数一致（0 异常）、N8 / 基线 / 本批记录 / C 层交叉引用均存在 |
+| IDE 诊断（3 个改动文件） | 0 条 |
+
+**遗留问题与技术限制**：① `--check` 的 10/11 由外部既有 active 业务 unit 造成，本批不干预、不据此推断公网可达性；② C 层 `WPC-ACC-C1..C6` 真实产品组合证据仍未取得，lab 证据不得升格；③ 两类交接仍无统一编排入口（契约 11.1）；④ `scripts/rollout-design-review.cjs` 中 `GATES` 之外的固定行号引用、`PROJECT_PLAN.md` 中的历史源码行号仍是快照，须按需核对；⑤ `N4-A..D` 与历史 A/B/C 方向及 C3-B 候选 A/B 的编号差异已列清单但未调和，后续引用须注明定义域；⑥ 一致性审计基线目前只在文档中登记，脚本未消费，`no-production-source-changes` 判定逻辑仍为 `sourceChanges.length === 0`；若需让脚本区分「已登记历史变更」与「新增未授权改动」，须单独授权；⑦ `M-P2-NATIVE-01` 未完成，`M-P2-ROLLOUT-01` 不进入实施，P3 不提前启动。
+
+**下一批建议**：继续架构分析与证据梳理（C 层真实产品组合证据的取证方案、两类交接统一编排入口的契约 11.1 待核实项、`GATES` 之外固定行号引用的按需核对）；真实产品组合验收、ROLLOUT 实施、P3、公网窗口与真实 unit 操作仍须各自单独授权；不得通过降低真实验收要求完成里程碑。
+
+## M-P2-EVIDENCE-MAP-01：C 层取证结构与证据缺口（2026-11-12）
+
+> **当前口径纠偏（2026-11-12，`M-P2-REVIEW-REPAIR-01` R1/R3 + `M-P2-DECISION-SYNC-01` 独立复核）**：本章 E2 / E4 / E5 / E6 正文保留为 2026-11-12 早间时点快照，其中四处事实判断**已被证伪或表述过强**，以本节纠偏为准；N2/N3/N5 的范围、证据等级与完成标准继续有效。
+>
+> - **E2 · C4**：`src/worker-systemd.cjs:311-336` 的 `stopTerminal()` 走独立 execution/permit 授权路径（源码注释 `Separate authority path`），普通 `stop()` 在 `:340` 才检查 `allowStop`；`src/worker-terminal.cjs:429-465` / `:486-510` 已有提交后的原代次、进程、控制组轮询与外部观察。故「禁止 `allowStop` 使 C4 原生路径不可达」**不成立**。独立 capability 不等于用户真实操作授权；真实产品组合退出证明仍缺失。
+> - **E4 · 时间预算**：`src/worker-terminal.cjs:394` 用 `cleanupMs` 计算截止上限，`:438` / `:449` 在确认退出后提前结束轮询；`src/worker-native-startup.cjs:48` 的 `untilWall = min(origin+45000, deadline)` 且 `:129-131` 的登记 ≤15s 受同一总截止约束。「60/70 秒为最低耗时」「45+15 串行」「任何成功路径物理上不可能」均表述过强。准确结论：**当前预算不能保证完整流程及失败收尾都在 51 秒内完成；符合全部硬约束的真实产品组合方案尚未证明可行**——仍是阻塞，但不是物理不可能。
+> - **E5 · 交接编排**：实验产品组合已有跨进程编排（`src/worker-product-controller.cjs:118` `closeChild('handoff')` → `src/worker-product-mcp.cjs:20` `instance.maintenanceHandoff()` → `src/worker-mcp.cjs:234` `bridge.handoffForMaintenance()` → `PrototypeBackend.handoff()` → `:120` `spawnChild()` → owner `verifiedOpen()`，本机静态证据，`WPC-EV-02`）。「两者仍独立 / owner 侧无共同编排者」对实验组合不成立；仍成立的是**正式普通入口未接 Worker、真实产品组合运行验证未完成**。另撤回 E5 表中「`prepareHandoff(quiesce)` 的 callback 落到 MCP 子进程」这一未证实推断：全 `src/` 仅 3 处 `prepareHandoff`，无外部传入 `quiesce` 的调用点。
+> - **E6 · 抽样方法**：仅读目标行首行不足以判定范围是否对应。`src/setup.cjs:162-211` 完整范围含工作区管理 CLI、unreachable 只读报告**及写入分支**，判定应由「存疑」改为「范围含读写两侧，不能整体称只读入口」；`PROJECT_PLAN.md:1078` 内容已随文档再次插入而变化，且 `scripts/rollout-design-review.cjs:74` 的 `objectiveSource` 已改为稳定章节引用，「已漂移」结论已闭环。
+>
+> 不得据旧错误论据阻断工程研究，也不得反向推导真实验收已可执行或已完成；`M-P2-NATIVE-01` 仍未完成，`deploymentReady=false` 不变。
+
+> 本批承接上一批「下一批建议」，为**纯架构分析 / 证据梳理 / 文档完善**：C 层取证结构与缺口、契约 11.1 统一编排入口只读核实、固定行号引用核对。未改生产代码、测试、脚本或配置；未执行完整 C3-B、未启停真实 unit、未触碰公网窗口、未执行 Git 写操作。**不提出、不推荐、不隐含任何放宽路径**；`deploymentReady=false`、`M-P2-NATIVE-01` 未完成、ROLLOUT 实施未授权、P3 不提前的状态不变。
+
+> **2026-11-12 独立复核纠偏**：E1–E7 是本批之前的证据映射快照。E2/E4 的 C4→allowStop 依赖错误，E5 漏掉 controller/child IPC 的实际编排，E6 仅抽首行不能判 setup 整段不对应；时间上限也不能当必耗时。当前结论、代码符号依据与后续计划见 `M-P2-REVIEW-REPAIR-01`；本章历史内容原样保留，不再作为上述错误事实的当前结论。
+
+### E1 目标与依据
+
+| 类别 | 依据 |
+|---|---|
+| 上位决策 | N8（A+C、拒绝 B；8 条硬约束逐字见 N8.1）、W1 / W6 / W7 / W8、W2 五条结构性理由 |
+| 验收范围 | N2 原六项逐项收窄、N3 C 层范围与强制证据规则、`docs/WORKER_PRODUCT_CONTRACT.md` §8 C 层 `WPC-ACC-C1..C6`、§8.1 判定规则 |
+| 生命周期事件 | 契约 2.2 `WPC-EV-01..05`、2.3 六类场景矩阵 |
+| 结构性阻塞 | `scripts/c3b-window-plan.cjs:80-110`：`status='blocked-by-hard-constraints'`、六条冲突、`executionAuthorized=false` |
+| 现有证据 | N1：`M-P2-REAL-01` 7/7、`M-P2-REAL-02` 9/9、`M-P2-REAL-03` 5/5、`M-P2-REAL-04` 9/9，均为 **lab**；C1 本机矩阵 5/5 为 **本机** |
+
+### E2 C 层逐项取证结构
+
+| 编号 | 必需证据 | 允许证据等级 | 现有证据（等级） | 缺口 | 授权前置与失败冻结 |
+|---|---|---|---|---|---|
+| `WPC-ACC-C1` | 真实 unit / `InvocationID` / `MainPID` / cgroup；同名换代、未知调用者、错误组的拒绝性观察 | lab 身份证据 + 本机组合绑定；**产品组合**为最终等级 | `M-P2-REAL-04` 三角色真实身份 9/9（lab） | 完整 `createNativeProduct` 产品组合下的身份与归属拒绝性证据 | 点名命令、隔离范围、窗口上限、失败冻结、回退单；不匹配即不提交不接管，保留 `unverified` |
+| `WPC-ACC-C2` | 原 guard 发送 + manager 独立观察；登记成功或 notify 回调不等于 READY 已接受 | lab 真实 READY + 本机 `startupRegisteredVerified`；**产品组合**为最终等级 | `M-P2-REAL-01` 单角色 READY 7/7（lab）；`src/worker-native-startup.cjs:145` 只到 `verified/snapshotOnly`（本机） | 产品组合下「登记/notify ≠ 准入」的独立观察 | 不得以登记快照或 notify 回调当准入；ACK 缺失即未核实 |
+| `WPC-ACC-C3` | 原进程退出 + cgroup 组空 + 外部核验，三者齐全 | lab 停止矩阵 + 本机 E2 终止回归；**产品组合**为最终等级 | `M-P2-REAL-03` 五场景 5/5（lab）；本机 E2 回归 | 产品组合下 ACK / receipt / 组观察齐全的终止链证据 | 任一缺失即 `unverified`，不补成功回执、不重试 |
+| `WPC-ACC-C4` | `stopTerminal` 提交后的外部观察；`submitted=true` 不得单独宣布成功 | **仅产品组合** | `src/worker-systemd.cjs:333-334` 的 `submitted=true, stopped=false`（本机）；产品组合未验收 | 原生退出证明完全未取得。`scripts/c3b-window-plan.cjs:89-90` 指出 `stopTerminal` 需 `allowStop=true`，而硬约束第 4 条禁止开启 `allowStop`——**在现有硬约束下该原生路径不可达** | 不得据提交回执宣布成功；本批不提出放宽，须由用户就产品/架构层面另行裁定 |
+| `WPC-ACC-C5` | 原 `T` 不变、guard 不依赖旧 owner 会话；owner 死亡不重建 `permit` 不接管 | 本机失败关闭 + 原生撤权/到期证据；**产品组合**为最终等级 | 本机组合有失败关闭证据 | 原生撤权 / 到期 / 共同截止证据 | 不得推断「失效后可恢复」；不延长 `T`、不重建 `permit` |
+| `WPC-ACC-C6` | 显式维护交接 `WPC-EV-02`：同 Worker / `jobId` / 归档锁 / 授权 / 原 `T` | C1 本机矩阵 + 真实交接证据；**产品组合**为最终等级 | `test/worker-handoff-contract.test.cjs` 5/5（本机）；lab 交接证据 | 真实显式交接在与 `WPC-EV-01/03/04/05` 严格区分下的守恒证据 | 前后身份/权限/截止变化即拒绝；不得与自动恢复、服务进程重启混用 |
+
+**跨项规则**：每条证据必须标注 `生产 / 本机 / lab / 产品组合` 之一与所属生命周期事件；异常状态保留 `unverified` / `unknown`；遵循契约 8.1，C 层不得由 A/B 层替代、D 层不得由 A/B/C 层替代；lab 证据链按 W7 只作研发取证，不得升级为等价验收。
+
+### E3 五类生命周期事件的取证标注
+
+| 事件 | 契约态度 | 取证标注要求 |
+|---|---|---|
+| `WPC-EV-01` MCP 会话断开 / 重新初始化 | 允许按 `jobId` 查询 | 不得标注为「交接」或「进程级恢复」 |
+| `WPC-EV-02` MCP 子进程受控维护替换 | 仅显式交接，须 `WPC-HO-P1..P10` 全成立 | C6 唯一适用事件；须记录同 Worker / `jobId` / 归档锁 / 授权 / 原 `T` |
+| `WPC-EV-03` MCP 服务进程重启 | 不承诺接管或恢复未知任务 | 任何 lab 交接证据不得标为此事件 |
+| `WPC-EV-04` Worker / controller / owner 执行进程重启 | 不重建 `permit`、不接管未知 lease | C5 拒绝性证据；不得推断失效后可恢复 |
+| `WPC-EV-05` Linux 主机重启 | 不承诺运行中任务恢复 | 不属 C 层验收范围，仅作边界标注 |
+
+### E4 结构性阻塞（如实陈述，不提供路径）
+
+51 秒绝对窗口为 `1+6+15+15+6+3+5=51`；生产侧 `cleanupMs=60000` / `observationMs=70000` / `guardStartupSlackMs=5000`（`src/worker-native-product-scope.cjs:14,26,46`）、guard `RuntimeMaxSec=60s`、startup `45s+15s`。`scripts/c3b-window-plan.cjs:85-103` 列出六条冲突：`fixed-unit-names`、`allow-stop`、`one-shot-state`、`private-mcp-child`、`budget-overrun`、`authorization-scope`。
+
+逐条对照 8 条硬约束：第 5 条禁止固定名 transient unit 与无 `--collect`，封住 `fixed-unit-names` 解法；第 4 条禁止 `allowStop=true`，封住 `allow-stop` 解法，也使 C4 原生路径不可达；第 1/2/3/6 条禁止放宽窗口、改生产时间常量、执行完整 C3-B，封住 `budget-overrun` 的两种 `decisionRequired`；第 7 条禁止把分阶段 lab 证据升级为等价验收。`one-shot-state`、`private-mcp-child`、`authorization-scope` 属工程与授权条件，不是常量放宽，但仍须点名命令、隔离范围、失败冻结与回退单的单独授权。
+
+**结论**：N8 的 A+C 方向性裁定是产品语义决策，**不等于已给出取证路径**；在现有常量与硬约束下，「一次 51 秒同窗口内完整 C3-B 三角色产品组合验收」仍无可行路径。本章只固化证据结构与缺口，**不构成验收方案批准**，不得据此降低真实验收要求或宣布 `M-P2-NATIVE-01` 完成。
+
+### E5 契约 11.1 两类交接统一编排：只读核实结论
+
+| 链路 | 代码位置 | 编排关系 |
+|---|---|---|
+| 服务侧排空脱离 | `src/worker-mcp.cjs:141-150` `PrototypeBackend.handoff()`；`src/server.cjs:370-384` `close('handoff')` → `commandBackend.handoff()` | **有上层编排**：排空 → 重新授权 → `state='detached'` |
+| 服务侧实验组合封装 | `src/worker-mcp.cjs:209,234,247` `createApp({commandBackend})` / `handoffForMaintenance()` / `maintenanceHandoff()` | 同一服务侧链的封装与暴露 |
+| v2 实例生命周期（补充发现） | `src/worker-lifecycle.cjs:96-115` `prepareHandoff(quiesce)`；`src/worker-instance-events.cjs:104-108`；`quiesce` 落到 `src/worker-product-mcp.cjs:20` 的 `instance.maintenanceHandoff()` | 对**服务侧**排空脱离的外层编排（身份、授权、permit 校验），**不是两类交接的统一编排** |
+| owner 侧子进程替换 | `src/worker-product.cjs:108-117` `session.handoff()` → `replace` → `verifiedOpen()` | 在已核对模块中**未见共同编排者** |
+| 生产入口 | `src/server.cjs:412` `createApp(...)` 不传 `commandBackend`；`src/bridge.cjs` 不传 | 普通 Jobs 仍是默认，`handoffForMaintenance` 仅在显式注入后端时出现 |
+
+**判定**：契约 11.1「代码中两者仍独立、未见统一编排入口」**仍成立**，但表述应细化为「服务侧有上层编排（含 v2 生命周期的 permit 校验），owner 侧无共同编排者，两者之间无统一编排」。C2 的语义字段、错误码分层与桥接点注释只消除「同一事件」的误认，**语义对齐不等于编排已实现**，不得据此推断真实入口行为。本批只核实，不实现统一编排（属生产代码改造，须单独授权）。
+
+### E6 固定行号引用核对清单
+
+抽样方式：读取目标行首行内容，与引用处的 `note` / 描述对照；**未逐行复核整个范围**。
+
+| 引用 | 所在 | 抽样结果 | 判定 | 本批处理 |
+|---|---|---|---|---|
+| `PROJECT_PLAN.md:1078` | `scripts/rollout-design-review.cjs:74` `objectiveSource` | 当前第 1078 行是「当前限制与判断：公共 I/O 实现替换…」，与 ROLLOUT 目标不对应 | **已漂移**（文档前部插入大量内容所致） | 仅登记；改脚本须单独授权 |
+| `docs/DUAL_AGENT_REVIEW_2026-10-15.md:1409` | 同上 | 仍为「worker 接入判断和下一批」 | 基本准确（该文档未改） | 保留 |
+| `scripts/lb:158-191,238-268,288-315` | inventory「生产控制入口」 | 首行分别 `start()` / `stop_service()` / `cmd="${1:-status}"` | 首行匹配 | 保留 |
+| `src/bridge.cjs:46-127` | inventory「生产后台服务」 | 首行 `async function runBridge(...)` | 首行匹配 | 保留 |
+| `src/server.cjs:229-265` | inventory「loopback 开发入口」 | 首行 `function createApp(...)` | 首行匹配 | 保留 |
+| `scripts/lb:52-79,99-118` / `src/funnel.cjs:61,98,167,278` | inventory「两类隧道路径」 | 首行 `start_options()` / `Environment=LOCALBRIDGE_PUBLIC_ACK` / `class Funnel` | 首行匹配 | 保留 |
+| `src/setup.cjs:162-211` | inventory「配置与失效可见性」 | 首行为 `if (require.main === module) {`，与「工作区管理与只读失效报告」不完全对应 | **存疑** | 仅登记；改脚本须单独授权 |
+| `src/worker-native-startup.cjs:145-147` | N2 表 ② | 首行 `const outcome = { version: 1, status: 'verified', snapshotOnly: true …` | 首行匹配 | 保留 |
+| `src/worker-systemd.cjs:333-334` | N2 表 ③ | 首行注释 `Submission acknowledged, NOT proof of process/group exit.` | 首行匹配 | 保留 |
+| `src/worker-native-product-scope.cjs:14,26,46` | N8.1 / E4 | `DEFAULT_NATIVE_POLICY` 与 zod 字面量 `60000 / 5000 / 70000` | 匹配 | 保留 |
+
+`GATES` 的来源引用已于上一批改为稳定章节名（`§`），不受行号漂移影响。本批**未改任何脚本**；`PROJECT_PLAN.md` 中的大量历史源码行号仍是批次快照，按既定原则保留原文。
+
+### E7 本批交付与边界
+
+**实际修改**：`PROJECT_PLAN.md`（本专章、顶部状态、W12 未完成清单同步）。**只读核对**：`docs/WORKER_PRODUCT_CONTRACT.md`（2.2 / 5.1 / 8 / 8.1 / 11.1）、`scripts/c3b-window-plan.cjs`、`scripts/rollout-design-review.cjs`、`src/server.cjs`、`src/worker-mcp.cjs`、`src/worker-product.cjs`、`src/worker-product-mcp.cjs`、`src/worker-product-controller.cjs`、`src/worker-lifecycle.cjs`、`src/worker-instance-events.cjs`、`src/worker-native-product-scope.cjs`、`src/worker-native-startup.cjs`、`src/worker-systemd.cjs`、`scripts/lb`、`src/bridge.cjs`、`src/funnel.cjs`、`src/setup.cjs`、`docs/DUAL_AGENT_REVIEW_2026-10-15.md`。
+
+**未执行**：未改生产 `src` / 测试 / 脚本 / 运行入口 / 配置；未改时间常量、51 秒窗口、`allowStop`、普通 Jobs 默认、后端选择、`deploymentReady`；未安装/启停/删除真实 unit；未操作现有公网窗口；未执行完整 C3-B；未 `git add`/`commit`/`push` 或切换分支；未运行全仓 `npm test` 或新增测试。
+
+**本批验证**（纯文档改动，未运行全仓 `npm test`）：
+
+| 检查 | 结果 |
+|---|---|
+| `git diff --check` | exit0，无空白错误或冲突标记 |
+| Markdown 只读扫描（`PROJECT_PLAN.md`） | 代码块 fence 平衡、表格块列数一致（0 异常） |
+| E1–E7 定向断言（C1–C6 证据结构、`WPC-EV-01..05`、结构性阻塞、11.1 结论、行号判定、阻塞口径） | **PASS** |
+| `node scripts/p2-consistency-audit.cjs --audit` | **12/12**、`ready=true`、`executionAuthorized=false`、`deploymentReady=false`；清单 150/150、断链 0；本批未改脚本或测试，结果与前一批一致 |
+| IDE 诊断（`PROJECT_PLAN.md`） | 0 条 |
+| 工作区改动范围 | 本批仅改 `PROJECT_PLAN.md`；另两项（`docs/C3B_DECISION_REVIEW_PROMPT.md`、`scripts/rollout-design-review.cjs`）为上一批遗留的未提交修改，本批未触碰 |
+
+**遗留问题与技术限制**：① C1–C6 真实产品组合证据仍未取得，lab 证据不得升格；② C4 在禁止 `allowStop` 的硬约束下无原生退出证明路径（见 E2 / E4）；③ 51 秒同窗口结构性阻塞未解，本章不提供放宽路径；④ 契约 11.1 统一编排仍未实现，实现属生产代码改造须单独授权；⑤ `PROJECT_PLAN.md:1078` 已漂移、`src/setup.cjs:162-211` 存疑，改脚本须单独授权；⑥ `--check` 的 10/11 由外部既有 active unit 造成，本批不干预；⑦ `M-P2-NATIVE-01` 未完成、`M-P2-ROLLOUT-01` 不进入实施、P3 不提前启动。
+
+**下一批建议**：等待用户就取证路径与结构性阻塞作产品/架构裁定（本批不代为决定）；裁定前可继续只读证据梳理、契约 11.1 编排设计评审与文档完善。真实产品组合验收、ROLLOUT 实施、P3、公网窗口与真实 unit 操作仍须各自单独授权。
 
 ## 2026-11-11 批次记录：M-P2-WORKER-CONTRACT-01 实施与 C3/C4 重评
 
@@ -180,7 +545,7 @@
 
 **下一批目标**：`M-P2-NATIVE-01` 验收范围重评（按 W9 重新界定原六项原生验收要求的保留/移除范围，纯文档与设计，须单独授权）；ROLLOUT 实施、正式后端接线、真实 unit 与公网窗口操作、P3 仍须各自单独授权。
 
-> **当前口径（2026-11-11）**：上列「下一批目标」中的验收范围重评已于本批交付，原文保留为批次快照；当前有效范围见文档前部 `## M-P2-NATIVE-01 验收范围重评（2026-11-11）` 专章。`N4-A..D` 待用户裁定，默认 `N4-D`（维持未完成）。
+> **当前口径（2026-11-11，2026-11-12 更新）**：上列「下一批目标」中的验收范围重评已交付，原文保留为批次快照；当前有效范围见文档前部 `## M-P2-NATIVE-01 验收范围重评（2026-11-11）` 专章。N4 方向性裁定**已记录**（A+C、拒绝 B，见 N8），`N4-D` 仅为当前临时冻结执行状态；`scripts/rollout-design-review.cjs` 的 `GATES` 元数据已于 2026-11-12 按单独授权同步，原文中「须单独授权改脚本」及当时的审计结果为历史快照，当前口径见本批记录与一致性审计基线专章。
 
 ## M-P2-WORKER-DECISION-01：Worker 产品语义重构与长期架构决策（2026-11-11）
 
@@ -197,6 +562,7 @@
 | 方向 A | **不接受为等价验收**；仅允许作为研发取证方法（W7） |
 | 本批范围 | 只修改 `PROJECT_PLAN.md`；未改任何 `src`/`test`/`scripts`/配置，未新增测试，未启停 unit、未触碰公网窗口、未运行生产测试、未提交或推送 Git |
 | 硬闸门 | `deploymentReady=false`、`M-P2-NATIVE-01` 未完成、ROLLOUT 实施未授权、P3 仍排在 P2 之后 |
+| N4 方向性裁定（2026-11-12 补记） | **沿用既有结论 A+C、拒绝 B**；`N4-D` 仅为当前临时冻结执行状态，不覆盖方向性决策；8 条硬约束不变。本地记录核对与选项定义差异见 `### N8 N4 方向性裁定与本地记录差异（2026-11-12）` |
 
 ### W2 决策背景
 
@@ -305,11 +671,11 @@ P3 / Release（继续依赖 P2 必要门槛，不提前）
 |---|---|---|---|
 | `M-P2-PRODUCT-03` | 本机实验已完成（历史） | 保留实现与回归记录，作为本机证据，不改结论 | 已完成 |
 | **`M-P2-WORKER-CONTRACT-01`** | **已完成**：契约文档已交付；`C1`/`C2` 已实施并回归，`C3`/`C4` 重评后判定不必改造 | 正式确定产品定位；完成生命周期状态及恢复契约；明确维护交接前置条件与失败处理；明确普通 Jobs 与 Worker 职责边界；对现有模块做复用/保留/重构/非目标分类；建立符合新承诺的验收矩阵。交付物以独立契约文档、模块映射与 A–D 四层验收矩阵为主，已落地 | 本次决策已落地即可启动；不依赖真实 unit 或公网窗口 |
-| `M-P2-NATIVE-01` | **父里程碑未完成**；**验收范围重评已交付**（见专章）；历史实现与验收记录全部保留 | 原六项已逐项重评：身份/READY/终止链保留并收窄对象，owner 失效拆分为拒绝性证据保留与恢复目标移出，维护交接限定为显式 `WPC-EV-02`，两类公网入口移至 ROLLOUT D 层；新 C 层 `WPC-ACC-C1..C6` 范围与强制证据等级规则已定。51 秒窗口与清理/观察预算的物理冲突仍构成结构性阻塞，`N4-A..D` 待用户裁定，默认 `N4-D` | 仅当重评章节 N5 的四条完成标准全部满足、且任何真实 unit 操作均取得单独授权后才可考虑标记完成；本批不得提前宣布通过 |
+| `M-P2-NATIVE-01` | **父里程碑未完成**；**验收范围重评已交付**（见专章）；历史实现与验收记录全部保留 | 原六项已逐项重评：身份/READY/终止链保留并收窄对象，owner 失效拆分为拒绝性证据保留与恢复目标移出，维护交接限定为显式 `WPC-EV-02`，两类公网入口移至 ROLLOUT D 层；新 C 层 `WPC-ACC-C1..C6` 范围与强制证据等级规则已定。当前 submitter 未使用 --collect、51 秒内最坏失败收尾尚未证明，完整 C3-B 禁止；纠偏及下一批候选见 R1–R4。N4 方向性裁定**已记录**（A+C、拒绝 B，见 N8），`N4-D` 为当前临时冻结执行状态 | 仅当重评章节 N5 的四条完成标准全部满足、且任何真实 unit 操作均取得单独授权后才可考虑标记完成；本批不得提前宣布通过 |
 | `M-P2-ROLLOUT-01` | 仅设计评审已完成（第十批），实施未授权 | 继续保持普通 Jobs 默认、Worker 显式选择、不静默迁移正在执行的普通 Jobs、不自动回退与重放；Cloudflare 与 Funnel 两类入口分别核验；外网关闭及撤销必须有独立证据 | 新契约明确 + 必要的真实原生能力验收完成 + 单独授权 |
 | `P3` / Release | 排在 P2 之后 | 继续依赖 P2 必要门槛，不因本次产品语义调整提前 | P2 门槛完成 |
 
-**当前主线与下一步**：`M-P2-WORKER-CONTRACT-01` → 依其结论重评 `M-P2-NATIVE-01` → `M-P2-ROLLOUT-01` → `P3`。原先 `NATIVE → ROLLOUT → P3` 的链并未作废，而是前置插入 `CONTRACT` 并重新界定 `NATIVE` 的验收范围，避免出现逻辑断层。`scripts/rollout-design-review.cjs` 的 `GATES`（`:24-30`）仍是旧四门槛、S0 仍标 `blockedBy=M-P2-NATIVE-01 未完成`，本批按授权边界**未改脚本**，该工具与本文的不一致登记在 W11，须后续单独授权处理。**2026-11-11 进展（已更新）**：`M-P2-WORKER-CONTRACT-01` 的独立契约已交付（`docs/WORKER_PRODUCT_CONTRACT.md`）；用户随后按 `C1 → C2 → C3/C4 重评` 逐批授权，`C1`/`C2` 已完成实施与回归，`C3`/`C4` 重评后**不实施**（见契约 10.3 与上方批次记录）。下一步：`M-P2-NATIVE-01` 验收范围重评已于本批交付（见专章）；当前停在 `N4-D`（维持未完成），须由用户就 `N4-A` 是否构成 51 秒窗口语义调整作出裁定，之后才谈真实产品组合验收与 ROLLOUT。
+**当前主线与下一步（2026-11-12）**：CONTRACT 与验收范围重评已交付；`M-P2-REVIEW-REPAIR-01` 已完成事实纠偏和本机研究。后续按 R3/R4 在 collection 适配或失败边界研究之间分配研发投入，之后才可能形成符合全部约束的真实产品组合验收候选。N5 与 NATIVE→ROLLOUT→P3 依赖不变，不重复已完成的契约/范围批次；`runRolloutReadinessCheck()` 未改。此前“物理不可能/无共同编排者/C4 因 allowStop 不可达”的错误事实不再作为当前路线图依据。
 
 ### W10 现有模块映射（按实际代码核对）
 
@@ -368,7 +734,7 @@ P3 / Release（继续依赖 P2 必要门槛，不提前）
 **当前未完成（明确列出，不使用「基本完成」「只差接线」）**：
 
 - `M-P2-WORKER-CONTRACT-01` **已完成**：契约文档、`C1` 编号化回归、`C2` 分层语义对齐均已交付并回归；`C3`/`C4` 重评后判定不必改造。**剩余工作**：C 层 `WPC-ACC-C1..C6` 真实产品组合证据、ROLLOUT 实施与 P3；`deploymentReady=false` 仍有效，两类交接的统一编排仍待核实（契约 11.1）。
-- `M-P2-NATIVE-01` 父里程碑**未完成**：新契约下的原生验收范围重评**已于本批交付**（见文档前部 `## M-P2-NATIVE-01 验收范围重评（2026-11-11）` 专章：原六项逐项收窄、C 层证据等级规则、完成标准与 `N4-A..D` 裁定点）；真实 READY/准入、三角色身份、控制组排空与原生退出证明仍未取得完整产品组合证据，`N4-A..D` 待用户裁定，默认 `N4-D`（维持未完成）。
+- `M-P2-NATIVE-01` 父里程碑**未完成**：新契约下的原生验收范围重评**已交付**（见文档前部 `## M-P2-NATIVE-01 验收范围重评（2026-11-11）` 专章：原六项逐项收窄、C 层证据等级规则、完成标准与 N4 选项定义）；真实 READY/准入、三角色身份、控制组排空与原生退出证明仍未取得完整产品组合证据。N4 方向性裁定**已记录**（A+C、拒绝 B，见 N8），`N4-D` 仅为当前临时冻结执行状态（维持未完成）；C 层取证结构与缺口已于 2026-11-12 梳理（见 `## M-P2-EVIDENCE-MAP-01` E2），**仍不构成验收方案批准**；该章 E2/E4/E5/E6 的四处事实判断已按 `M-P2-REVIEW-REPAIR-01` 与 `M-P2-DECISION-SYNC-01` 纠偏（见该章开头当前口径注记）。后续开发决策已由「物理不可能 / 规范锁死」调整为「真实产品组合证据缺失 + `--collect` 工程缺口 + 51 秒失败收尾保证未证明 + 正式入口未接」四类未闭环事项；研发方向 `DEV-COLLECT / DEV-BOUND / DEV-HOLD` **待用户裁定**，本批不代为选择、不启动实施。
 - `M-P2-ROLLOUT-01` 实施未授权：普通 `lb` 启停与 Cloudflare/Funnel 两类入口均未接 Worker 后端；真实 ChatGPT/Arena 长 job 交接/恢复、错误后查询、到期/撤销与外网关闭核对未做。
 - 「任意 MCP 重启保活」已不再作为产品目标；**已确认结果恢复**与**显式维护交接**仍需在新契约下完成产品级验收，不得据本机替身结果标为生产可用。
 - `deploymentReady=false` 仍有效；当前存在外部既有公网窗口，任何停止、重启、撤销或依赖窗口的验收须单独授权。
