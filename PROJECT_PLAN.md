@@ -1,6 +1,12 @@
 # LocalBridge Linux / RK3588 项目总计划与交接手册
 
-**2026-11-12 当前：M-P2-DECISION-SYNC-01 已完成独立复核与后续开发决策调整（研发方向待用户裁定，里程碑仍冻结）。** 基于 `M-P2-REVIEW-REPAIR-01` 与本批独立源码复核，在 `PROJECT_PLAN.md` 新增决策同步专章，并在 E2/E4/E5/E6、N8.2 与 W12 就地追加当前口径注记：① `src/worker-systemd.cjs:311-340` 的 `stopTerminal()` 走独立 execution/permit 授权、普通 `stop()` 才检查 `allowStop`，故「禁止 `allowStop` 使 C4 路径不可达」为事实错误；② `session.handoff()` → `action('replace')` → `closeChild('handoff')` → `maintenanceHandoff()` → `handoffForMaintenance()` → `PrototypeBackend.handoff()` → `spawnChild()` → `verifiedOpen()` 是已有跨进程编排，正式入口未接 Worker 才是缺口；③ `cleanupMs` / `observationMs` 是截止上限、观察轮询在确认退出后提前结束、登记 ≤15s 包含在 ≤45s 启动预算内，故「60/70 秒必耗 / 45+15 串行 / 物理不可能」表述过强，准确结论是「51 秒内的完整流程及失败收尾保证尚未证明」；④ 撤回 E5 中 `quiesce` 落到 MCP 子进程的未证实推断与 E6 对 `src/setup.cjs:162-211` 的抽样误判。**决策调整**：阻塞性质由「规范锁死 / 物理不可能」重定义为「真实产品组合证据缺失 + `--collect` 工程缺口 + 51 秒失败收尾边界未证明 + 正式入口未接」四类未闭环事项；长期方向 C、A+C 裁定、8 条硬约束、`deploymentReady=false` 均不变，`M-P2-NATIVE-01` 未完成、`M-P2-ROLLOUT-01` 不实施、P3 不提前。**DEV-COLLECT / DEV-BOUND / DEV-HOLD 三个研发方向属需用户裁定的事项，本批不代为选择、不启动任何 DEV-\* 实施、未改生产源码**；详细选项与授权边界见专章。本批仅改 `PROJECT_PLAN.md`；未执行完整 C3-B、真实 unit 启停、公网操作或 Git 写操作；普通 Jobs 仍是默认。验证：`--assess` 仍 `blocked-by-hard-constraints` / `feasibility=unverified`、`--audit` 12/12 `ready=true`、`--plan` 实施未授权、`git diff --check` exit0、三文件串行定向回归 64/64、IDE 诊断 0 条。
+**2026-11-12 当前：M-P2-NATIVE-GC-PREP-01 已完成 M1/M2 收尾核对与 M3 真实 GC 验收方案准备；M3 真实验证仍未获授权、未执行，DEV-COLLECT 仍冻结。** 本批只读核对 + 必要的文档/测试证据纠偏 + 完整定向回归（含 W7b）+ 方案编写，**未创建、停止或回收任何真实 systemd unit**。收尾核对结论：① 51 秒窗口只在 `prepareExecution(options, native=true)` 构造，即 `prepareNativeTerminalExecution()` ← `createNativeProduct()`；该路径**没有「验收模式」开关**，窗口对此组合下每一次执行无条件生效，未来正常 Native 产品执行同样被 51 秒收紧（不是授权放宽）；普通 Jobs / 正常 Worker / 全部 E2 lab 传 `window=null`，生产入口无任何 `createNativeProduct` 引用。② `S→W` 的全部钳制点已逐条核实（`left()`、`before()`、`observe()`、`check()`、`bounded()`、`execute()` 六组截止、`observeClosed()` 一组截止），外部参数与 `eventSchema.strict()` 无法延长；但 `prepareExecution` 既有的 `clock` 注入点只拒绝回拨、不拒绝停滞恒定时钟，属进程内代码权限而非外部参数，已列最小加固建议且不实施。③ **纠偏**：`lease.json` 的 `terminalLeaseSchema` 只有 `{version:2, kind, executionId, leaseId, owner}`，**不含 `until` 或任何时间字段**；时间字段只在 `CLAIM` 与 `publication`。④ 运行时窗口以 `S` 为起点；测试的墙钟区间从 `session.stop()` 起算（`≤ S`），是 `[S, 结论]` 的**超集**、故断言更强；启动、登记、`action('close', 6500)` 与 `gone(guard)` 5s 等待**在窗口之外**，M1 结论只覆盖 terminal execution 的失败收尾，不覆盖整个产品生命周期。⑤ 窗口到期后 `RESULT`/`ledger.save`/`once()`/本地 fs I/O 与产品层 `gone(guard)` 等待**无严格实时保证**，已区分有界操作与无界操作并给出最小修复方案（本批不实施）。**最终回归**：六文件串行定向回归（含 W7b）**107/107、fail=0、exit0、698.464 秒**；首轮曾因 W8 子进程在长串行负载下 20s 内未发 `ready` 而 106/107，属测试装配超时而非生产逻辑，已加固 W8 诊断与等待上限后复跑全绿（详见 G2）；`npm run check` exit0、`git diff --check` exit0、IDE 诊断 0。`p2-consistency-audit --audit` 仍 **11/12、ready=false**（唯一失败 `no-production-source-changes` 全部来自上一批 `src/` 改动），按裁定保留红色，未改规则、未提交 Git；本批**未新增生产源码改动**。**M3 方案**：独立 UUID transient unit、精确 `systemd-run --user --collect` / `systemctl --user show|stop|kill` 命令、全隔离范围、原 PID/startTime/bootId/InvocationID/ControlGroup 预采集、五类场景（正常/失败退出、残留子进程、快速 GC、generation 换代）、51 秒实验观察窗起止、超时/ACK 丢失/组残留冻结、仅对身份核实一致资源的回退清单与「归属不明即停止自动清理」闸门，全部写入专章 G3；明确**不以** unit not-found / `MainPID=0` / 目录不存在作为单独成功证据，且**不等同于 C1–C6 完整产品组合验收**。**门槛**：M3 只有用户单独批准具体命令与维护窗口后才可执行；证明 `--collect` 与原身份验证、独立退出证据兼容，才提交 DEV-COLLECT 最小生产修改方案；若关键证据不可恢复或无法排除残留/换代混淆，则冻结 DEV-COLLECT、不降低证据标准。8 条硬约束不变；`deploymentReady=false`、`M-P2-NATIVE-01` 未完成、`M-P2-ROLLOUT-01` 不实施、P3 不提前、普通 Jobs 仍是默认；未改 51 秒限制、原 `T`、`60000/5000/70000`、`allowStop`；未执行完整 C3-B、正式 Worker 后端、ROLLOUT/P3、公网及业务 unit、Git 写操作。详见专章。
+
+**2026-11-12 前一批：M-P2-NATIVE-BOUND-IMPL-01 已交付 M1+M2 受限实施，结论「可行（仅限 51 秒失败收尾边界的本机工程验证）」；M3 未获授权、DEV-COLLECT 继续暂缓。** 用户认可 `M-P2-NATIVE-BOUND-01` 的 B 结论并批准 M1+M2。M1 在**仅** `prepareNativeTerminalExecution` 路径新增 51 秒绝对验收窗口：`src/worker-native-product-scope.cjs` 导出 `NATIVE_ACCEPTANCE_WINDOW_MS=51000`；`src/worker-terminal.cjs` 新增一次性 `acceptanceWindow()`、`timerBudget(scope, clock, window)` 的双时钟 `left()` 钳制，并在 `execute()` / `observeClosed()` 把实际截止压到 `min(原截止, 窗口截止)`；`src/worker-native-product.cjs` 增加可选 `clock` 注入（默认不变）供受控回归。窗口起点取原 owner 进程内**首次事件接受时的 `budget.now()` 双时钟样本**（permit + `eventSchema.strict()` + `used` 单次门），不可由请求字段构造、延长或刷新；原 `T`、`clockAnchor`、`60000/5000/70000`、capability 校验、普通 Jobs / 正常 Worker / 全部 E2 lab 行为均未改。M2 新增 `test/worker-native-bound-window.test.cjs` **11/11**（含真实墙钟 15s、两角色 15s+15s 串行残留、wall/mono/both 双时钟越界、ACK 丢失＋残留、提前 GC、迟到回执、真实 owner 死亡），三种结论区分与「无第二次 stop / 无 E2 重发 / 无 permit 重建 / 无超时后成功回执」均断言。**验证**：六文件串行定向回归 **106/106、fail=0**；新增文件 **11/11**；`npm run check` exit0、`git diff --check` exit0、IDE 诊断 0。`p2-consistency-audit --audit` **11/12、ready=false**、其测试 **11/12**：唯一失败为 `no-production-source-changes`，实施前基线只有 `PROJECT_PLAN.md` 未提交，本次三处 `src/` 改动全部来自本批；按用户裁定如实保留红色，未删检查项、未改判定规则、未提交 Git。未运行全仓 `npm test`（已知该审计测试按原规则会红）。**结论边界**：只证明本机注入环境下 51 秒失败收尾可被收紧并安全冻结；真实 systemd 快速 GC 证据（M3）、C1–C6 真实产品组合证据、两个 submitter 的 `--collect` 缺口、完整 C3-B 禁令仍未解除，未纳入 `bounded()` 的本地 fs 读取极端挂起是既有实现限制。8 条硬约束不变；`deploymentReady=false`、`M-P2-NATIVE-01` 未完成、`M-P2-ROLLOUT-01` 不实施、P3 不提前、普通 Jobs 仍是默认；未执行真实 unit、公网、业务 unit、ROLLOUT、P3、Git 写操作。详见专章。
+
+**2026-11-12 前一批：M-P2-NATIVE-BOUND-01 已交付 51 秒失败收尾边界分析与 C1–C6 证据/失败矩阵，结论 B（有条件可行），不进入 DEV-COLLECT。** 用户正式选择 DEV-BOUND；本批纯只读分析，只更新 `PROJECT_PLAN.md`。核心证据：① 运行时 `src/` 全域**无 51 秒硬门禁**（检索 0 命中），`timerBudget` 以原 `T` 为锚，`observe()=T+70s`、`executionUntil=min(now+60s, T+60s)`；51 秒只是 `scripts/c3b-window-plan.cjs` 的静态评估窗口与 W6 文字约束，未下发运行时，且窗口起点（通知）与 `T` 的时钟基准未统一。② 成功路径确认退出即提前结束（`src/worker-terminal.cjs:449` / `:495`），但失败路径（MainPID 退出 + cgroup 残留）最多耗到每角色 15s + guard 5s，**没有任何用例测量「从首个 stop 到三种结论之一」≤51s**，测试用虚拟时钟越界只证「到期拒绝」。③ 五类失败场景（owner 死亡、ACK 丢失、残留组、提前 GC、多角色顺序）均有本机结果状态断言，但无 51 秒耗时边界断言，且缺组合场景。④ `inspect()` 对 unit not-found 要求 `!alive && empty` 且三属性全空，依赖原 PID `/proc` 缺席 + 原 cgroup 目录递归空 + 双 `show` 快照；`--collect` 快速 GC 下这些独立证据仅有本机注入测试，**无真实 systemd 证据**。⑤ 两个门禁独立已复核：普通 `stop()` 用 `allowStop`+REASONS+stopLease，`stopTerminal()` 用 execution/permit+阶段/目标/请求+一次性 stops，互不读取对方门禁变量。**直接决定：不进入 DEV-COLLECT**——其当前定义只改两个 submitter 的 `--collect`，既不提供 51 秒运行时门禁，也不提供快速 GC 的真实身份/组证据，单独实施无法使 C1–C6 验收可行。条件为三个有明确终点的可验证步骤（M1 门禁接口与时钟锚、M2 51 秒内失败收尾端到端断言、M3 真实 GC 证据，须独立授权）；若 M1 证明任一失败分支无法在 51 秒内安全冻结，结论自动转 C 并停止投入。**本批未改 `src`/`test`/`scripts`、未运行真实 unit、未改时间常量/`allowStop`/`deploymentReady`、未碰公网与业务 unit、未执行完整 C3-B/ROLLOUT/P3、未做 Git 写操作**；8 条硬约束、长期方向 C、A+C 裁定不变；`deploymentReady=false`、`M-P2-NATIVE-01` 未完成、`M-P2-ROLLOUT-01` 不实施、P3 不提前、普通 Jobs 仍是默认。详见专章。
+
+**2026-11-12 前一批：M-P2-DECISION-SYNC-01 已完成独立复核与后续开发决策调整（研发方向待用户裁定，里程碑仍冻结）。** 基于 `M-P2-REVIEW-REPAIR-01` 与本批独立源码复核，在 `PROJECT_PLAN.md` 新增决策同步专章，并在 E2/E4/E5/E6、N8.2 与 W12 就地追加当前口径注记：① `src/worker-systemd.cjs:311-340` 的 `stopTerminal()` 走独立 execution/permit 授权、普通 `stop()` 才检查 `allowStop`，故「禁止 `allowStop` 使 C4 路径不可达」为事实错误；② `session.handoff()` → `action('replace')` → `closeChild('handoff')` → `maintenanceHandoff()` → `handoffForMaintenance()` → `PrototypeBackend.handoff()` → `spawnChild()` → `verifiedOpen()` 是已有跨进程编排，正式入口未接 Worker 才是缺口；③ `cleanupMs` / `observationMs` 是截止上限、观察轮询在确认退出后提前结束、登记 ≤15s 包含在 ≤45s 启动预算内，故「60/70 秒必耗 / 45+15 串行 / 物理不可能」表述过强，准确结论是「51 秒内的完整流程及失败收尾保证尚未证明」；④ 撤回 E5 中 `quiesce` 落到 MCP 子进程的未证实推断与 E6 对 `src/setup.cjs:162-211` 的抽样误判。**决策调整**：阻塞性质由「规范锁死 / 物理不可能」重定义为「真实产品组合证据缺失 + `--collect` 工程缺口 + 51 秒失败收尾边界未证明 + 正式入口未接」四类未闭环事项；长期方向 C、A+C 裁定、8 条硬约束、`deploymentReady=false` 均不变，`M-P2-NATIVE-01` 未完成、`M-P2-ROLLOUT-01` 不实施、P3 不提前。**DEV-COLLECT / DEV-BOUND / DEV-HOLD 三个研发方向属需用户裁定的事项，本批不代为选择、不启动任何 DEV-\* 实施、未改生产源码**；详细选项与授权边界见专章。本批仅改 `PROJECT_PLAN.md`；未执行完整 C3-B、真实 unit 启停、公网操作或 Git 写操作；普通 Jobs 仍是默认。验证：`--assess` 仍 `blocked-by-hard-constraints` / `feasibility=unverified`、`--audit` 12/12 `ready=true`、`--plan` 实施未授权、`git diff --check` exit0、三文件串行定向回归 64/64、IDE 诊断 0 条。
 
 **2026-11-12 前一批：M-P2-REVIEW-REPAIR-01 已完成事实纠偏、只读评估修复及本机取证研究；真实原生验收仍冻结。** 本批按用户“基于独立复核调整规划并执行下一步”实施：确认原生 `stopTerminal` 使用独立 execution/permit 授权、实验 owner/controller/MCP/service 交接编排已存在、60/70 秒为上限而非必耗时、登记 ≤15 秒包含在启动 ≤45 秒内；修正契约、`--assess` v2、ROLLOUT 元数据与稳定引用，补原生授权边界及 v1/v2 回收证据矩阵。当前阻塞准确表述为“submitter 未使用 `--collect`、51 秒内最坏失败收尾尚未证明、完整 C3-B 禁止、真实产品组合证据和真实操作授权缺失”。普通 Jobs 默认、`deploymentReady=false`、`M-P2-NATIVE-01` 未完成、ROLLOUT 不实施、P3 不提前；生产 `src/`、时间常量、`allowStop` 和运行配置均未改，未启停真实 unit、未操作公网、未执行 Git 写操作。当前权威后续计划见下方 `M-P2-REVIEW-REPAIR-01` 专章；先前批次原文保留，其过时结论不再支配当前开发。
 
@@ -130,6 +136,339 @@
 - ROLLOUT 只读 `--check`：**10/11、ready=false**，唯一失败 production-units-inactive（bridge inactive、tailscaled active）；不推断公网已关闭或仍开放，不启停任何 unit。
 - `npm run check`：exit0。没有运行全仓 `npm test`，不宣称历史 funnel/DIAG1/批量删除问题已解决。
 - 本批未改 `src/`、配置、8 条硬约束、普通 Jobs 默认或 deploymentReady；未执行真实 unit、公网、完整 C3-B、ROLLOUT、P3、Git 写操作。此前三处未提交成果以增量方式保留；新增修改见 RR-01..06。
+
+## M-P2-NATIVE-GC-PREP-01：真实 systemd GC 验收准备（2026-11-12）
+
+> **授权边界**：本批只授权最终代码核对、必要的本机回归、真实验收方案准备。**不授权创建、停止或回收任何真实 systemd unit**；下列所有 `systemd-run` / `systemctl stop|kill` / 清理命令均为**待授权的书面方案文本，不是执行记录**。本批未新增生产源码改动、未新增通用评审工具、未改时间常量/门禁；改动仅 `PROJECT_PLAN.md` 与 `test/worker-native-bound-window.test.cjs`（测量起点注释、W8 诊断加固）。证据等级：源码静态核对 + 本机回归；M3 本身尚无真实 systemd 证据。
+
+### G1 M1/M2 收尾核对（六项，只读）
+
+**G1.1 窗口作用域（回答「是否无条件影响未来正常 Native 产品执行」）**：`window` 只在 `prepareExecution(options, native = true)` 中由 `acceptanceWindow(nativeScope.NATIVE_ACCEPTANCE_WINDOW_MS)` 构造，唯一生产调用链是 `prepareNativeTerminalExecution()` ← `createNativeProduct()`（显式原 owner 组合、私有 manifest、`isNativeProductDriver`）。全仓检索确认：`src/server.cjs`、`scripts/lb`、`src/bridge.cjs` 等生产入口**没有任何** `worker-native-product.cjs` 引用；`src/worker-product.cjs:160` 走 `prepareTerminalExecution()`（`native=false`）；`startTerminalRole()` 的 `timerBudget(scope, clock)` 不传 window。**结论**：普通 MCP / Jobs / 正常 Worker / 全部 E2 lab 不受影响（107/107 覆盖）。但**该路径内部不存在「验收模式」开关**：窗口对此组合下**每一次** `execute()` / `observeClosed()` 无条件生效，所以未来任何正常 Native 产品执行同样被 51 秒收紧，原 60s/70s 上限不再可用。这是收紧而非授权放宽，不会伪造成功，但会让 >51s 的合法清理提前冻结。I1「仅约束验收路径」的措辞已按此纠偏。
+
+**G1.2 `S→W` 双时钟与全部钳制点**：`S = execute()` 内 `used=true` 后首个 `budget.now()`；`W = {wall: S.wall+51000, mono: S.mono+51000000n}`，`open()` 只在 `!start` 时写一次。逐条核实：`timerBudget.left(wall, mono)` 把 `wall`/`mono` 分别压到 `W` 并取 `min(wall剩余, mono剩余)`；`before()`=`left(T,monoT)`、`observe()`=`left(T+70000, monoT+70000000n)` 均被钳制；`check(grace)` 的 standby 分支 `min(before(), left(setupWall,setupMono))`（只在 `S` 之前调用）、其余分支 `observe()` 被钳制；`bounded(ms, phase)` 的前后 `check()` 与 `Promise.race` 定时器上限 `min(ms, left)` 被钳制；`execute()` 的 `executionUntil/executionMono`、`publishUntil/publishMono`、每角色 `endWall/endMono` 全部由 `min(原截止, W)` 派生；`observeClosed()` 的 `until/mono` 加入 `W`。**不可延长性**：`eventSchema.strict()` 只接受 `eventId/executionId/reason`，`offer` 由原进程 `crypto.randomUUID()` 生成并通过 `O_EXCL` 单写，`used` 一次门使重放走 `query()`，`now()` 拒绝 wall/mono 回拨，故外部参数、普通 MCP/Jobs 无法构造、延长或刷新窗口。**已记录的注入点限制**：`prepareExecution` 既有 `clock = sampleClock` 参数（本批只是把它从 `createNativeProduct` 透传），`now()` 只拒绝**回拨**、不拒绝**停滞**；若同一进程内故意注入恒定时钟，wall/mono 都不前进，窗口不会到期。这属于进程内代码权限，不是外部参数；最小加固建议是把该注入约束为显式测试能力或移除透传改用测试预加载，但**本批不实施**，因为它不改变生产入口（一律 `sampleClock`）。
+
+**G1.3 `CLAIM` / `lease.json` / `publication` 实际 schema（纠偏）**：
+
+| 文件 | 实际字段 | 时间字段 |
+|---|---|---|
+| `terminal-claim-v1.json`（`CLAIM`） | `{version:1, executionId, eventId, requestHash, until, untilMonotonicUs}` | **有**：`until`（wall）、`untilMonotonicUs`（mono） |
+| `lease.json`（`terminalLeaseSchema`） | `{version:2, kind:'terminal-execution', executionId, leaseId, owner}` | **无**：不含 `until`、不含任何时间字段 |
+| `terminal-publication-v1.json`（`publicationSchema`） | `{event, leaseId, until, untilMonotonicUs, publishUntil, publishUntilMonotonicUs}` | **有**：两组 wall/mono 截止，均由 `executionUntil/executionMono` 派生并受 `W` 钳制 |
+
+上一批 I1「钳制后的 `until` 写入 `CLAIM`、`lease.json` 与 `publication`」**不成立，已就地更正**。角色侧实际只从 `publication`（以及 `CLAIM` 的 `until`）读取钳制值；`lease.json` 只是授权绑定凭据，不携带截止。
+
+**G1.4 51 秒测量起点与窗口外阶段**：运行时窗口严格以 `S` 为起点。M2 的墙钟/单调钟区间全部在 `session.stop()` **调用前**取起点，而 `worker-product.cjs:73` 先执行 `action('close', 6500)`、之后才进入 `execute()` 采样 `S`，故测试区间 `[stopStart, 结论] ⊇ [S, 结论]`，断言 `≤51000ms` 是**比直接测 `S` 更强**的保守上界（已在测试文件头注明）。**窗口之外**：`createNativeStartup` 启动、≤15s 的登记（含在 ≤45s 启动预算内）、`action('close', 6500)`、`nativeActivationVerifier`、以及 `worker-product.cjs:79-80` 的 `gone(guard)` 等待（`end = min(now+5000, deadline+observationMs)`，不读 `W`）。因此 M1 的准确结论是「**terminal execution 及其失败收尾结论**在所有 budgeted await 上被 `W` 钳制」，**不**声称整个产品生命周期或整个 `session.stop()` 包装器 ≤51s；51 秒静态评估窗口对应的是停止/失败收尾窗口，不含启动与登记。
+
+**G1.5 窗口到期后的 I/O 与「无严格实时保证」分类**：
+
+| 类别 | 具体操作 | 是否有 `W` 边界保证 |
+|---|---|---|
+| 有界 | 所有 `bounded()` 包裹的 RPC / `driver.inspect` / `observeReady` / `verifyActivation` / `stopTerminal` / publication 写入 / `registry.save`；每个 `check()` 开头的 `budget.left()`；每次轮询的 `budget.left(until, mono)` | **有**：下一次 `check()` / `left()` 在 `W` 即抛 `WORKER_TERMINAL_EXPIRED`，结论在进入 catch 时产生 |
+| 无严格实时保证 | `once(OFFER/CLAIM/RESULT/FINISH/CLOSED)` 内的 `fs.open/writeFile/sync/read`；`registry.check()` / `pinned()` 的 fs 读；`execute()` 成功路径 `registry.save(ledger)`；`observeClosed()` 的 `registry.save/unlock`；catch 中 `read(RESULT,true)` 与 `once(RESULT,result)`；产品层 `gone(guard)` 的 5s 轮询 | **无**：这些是本地 fs I/O，没有定时器包裹；若挂起，结论对象虽已在 `W` 生成，**其持久写入可能晚于 `W`** |
+
+具体风险两处：① `execute()` catch 里 `once(RESULT, result)` 是冻结证据写入，本来就允许发生在 `W` 之后，但文档不得把它算作「51 秒内完成」；② `observeClosed()` 在 `check('observe')` 通过之后、`once(CLOSED, {verified:true, released:true})` 完成之前若跨越 `W`，理论上会写出一份**时间上晚于 `W` 的成功回执**（状态本身是已核实的，不是伪造）。M2 的 W6 证明「迟到异步返回不能把已冻结链路翻成成功」，但**不能**排除这一 fs 边界效应。**最小修复方案（仅报告、本批不实施）**：在 `observeClosed()` 的 `once(FINISH)`、`registry.save/unlock`、`once(CLOSED)` 之前各加一次 `budget.left(until, mono)`（或等价的 `check('observe')`），并在 `execute()` 的 `once(RESULT)` 前记录 `windowExpiredAtWrite` 标记；若要严格实时保证，则需把 `once()` / `registry.save()` / `registry.unlock()` 纳入带 deadline 的原子写（`O_EXCL` + rename），属更大改动，须单独授权。另需把产品层 `gone(guard)` 的 `end` 也压到 `W`（可通过 execution 暴露只读 `windowDeadline`）。这些都不改变 51 秒限制、原 `T` 或时间常量。**本批不修改任何生产源码**。
+
+**G1.6 最终回归**：见 G2。
+
+### G2 最终回归记录与已知限制
+
+- 六文件串行定向回归（含新增 `W7b`）：`node --test --test-concurrency=1 test/worker-native-bound-window.test.cjs test/worker-native-product.test.cjs test/worker-terminal.test.cjs test/worker-terminal-publication.test.cjs test/worker-terminal-review-native.test.cjs test/c3b-window-plan.test.cjs` → **107/107、pass=107、fail=0、cancelled=0、skipped=0、exit0、698464.307602ms**。
+- **首轮并非全绿，如实记录**：首轮同命令 **106/107、fail=1**，`M2-W8` 报 `OWNER_WAIT_READY`（fork 出的 owner 子进程在 10 个重负载用例之后未于 20s 内发出 `ready`）。定位为**测试装配超时**，非生产逻辑缺陷：W8 单独复跑 **1/1、exit0、11.363s**。修正仅为测试证据加固——捕获子进程 stdout/stderr、对 `ready:false`/提前退出做带诊断的快速失败、`ready` 等待上限 20s→40s、`polling` 25s、用例 timeout 45s→70s；**未放宽任何生产断言**。随后第二轮 107/107 全绿。
+- `npm run check` **exit0**；`git diff --check` **exit0**；`node --check` 覆盖新增测试与改动 fixture；IDE 诊断 **0 条**。
+- `node scripts/p2-consistency-audit.cjs --audit` → **11/12、ready=false、exit1**；唯一失败 `no-production-source-changes`，`findings.sourceChanges = ['src/worker-native-product-scope.cjs','src/worker-native-product.cjs','src/worker-terminal.cjs']`，`executionAuthorized=false`、`deploymentReady=false`。**本批未新增 `src/` 改动**，这三项全部来自上一批；实施前基线仅 `PROJECT_PLAN.md` 未提交。按用户裁定保留红色，未删检查项、未改判定规则、未提交 Git。`test/p2-consistency-audit.test.cjs` 中「`--audit` 应 exit0」一项按原规则仍会红；未运行全仓 `npm test`，不虚构通过。
+- 已知限制：G1.2 的 `clock` 停滞注入点、G1.5 的无界 fs I/O 与产品层 `gone(guard)` 等待、W8 在极端串行负载下的启动敏感性、以及 M3 真实证据完全缺失。
+
+### G3 M3 真实 systemd GC 验收方案（**待单独授权，本批不执行**）
+
+**G3.1 目标与非目标**：只验证**真实 systemd `--collect` 快速 GC 下的原身份验证与独立退出证据是否可恢复**（M3 = B3 的 E1/E2/E3）。不执行完整 C3-B、不接正式 Worker、不构造 `createNativeProduct` 三角色组合、不产生 `WPC-EV-02` 交接证据；因此**不等同于 C1–C6 完整产品组合验收**，`M-P2-NATIVE-01` 仍未完成、`deploymentReady=false` 不变。**不使用项目现有业务 unit**（`localbridge.service` / `localbridge-tailscaled.service` 等名称不出现在任何命令中，也不对其执行 show/stop/kill）。
+
+**G3.2 精确命令清单**（占位符：`<UUID>` = `crypto.randomUUID()` 去连字符的 32 位小写十六进制；`<RUN_DIR>` = `$HOME/.local/state/localbridge-linux/real-unit-gc-<UUID>`；`<SCENARIO>` ∈ `normal|failed|residual|collected|generation`；`<UNIT>` = `lb-realpair-gc-<UUID>-<SCENARIO>.service`；`<NODE>` = `process.execPath` 绝对路径；`<MAIN_PID>`/`<CONTROL_GROUP>`/`<CGROUP_MOUNT>` 取自 G3.5 绑定）：
+
+```
+# 0) 只读预检（不创建任何 unit）
+systemctl --user show -p Version
+systemctl --user list-units --all --no-legend --no-pager 'lb-realpair-gc-*'
+id -u
+cat /proc/sys/kernel/random/boot_id
+cat /proc/self/mountinfo
+printf '%s\n' "$XDG_RUNTIME_DIR" "$DBUS_SESSION_BUS_ADDRESS"
+
+# 1) 每个场景各创建一个 UUID transient unit（--collect 是本实验的研究变量）
+systemd-run --user --quiet --collect --unit=<UNIT> \
+  --property=Type=exec --property=KillMode=control-group --property=SendSIGKILL=yes \
+  --property=Restart=no --property=UMask=0077 --property=NoNewPrivileges=yes \
+  --property=Nice=10 --property=RuntimeMaxSec=45 --property=TimeoutStopSec=10 \
+  -- <NODE> <RUN_DIR>/<SCENARIO>/gc-role.cjs <SCENARIO> <RUN_DIR>/<SCENARIO>
+
+# 2) 身份预采集 / 退出后取证：连续两次相同快照
+systemctl --user show <UNIT> -p LoadState -p ActiveState -p SubState -p MainPID -p InvocationID \
+  -p ControlGroup -p Type -p NotifyAccess -p ExecMainStartTimestamp -p ActiveEnterTimestamp \
+  -p InactiveExitTimestampMonotonic -p ActiveEnterTimestampMonotonic -p RuntimeMaxUSec \
+  -p TimeoutStopUSec -p KillMode -p SendSIGKILL
+cat /proc/<MAIN_PID>/stat
+cat /proc/<MAIN_PID>/status
+cat /proc/<MAIN_PID>/cgroup
+cat /proc/<MAIN_PID>/cmdline
+cat <CGROUP_MOUNT><CONTROL_GROUP>/cgroup.procs
+find <CGROUP_MOUNT><CONTROL_GROUP> -maxdepth 4 -name cgroup.procs -type f -print -exec cat {} \;
+cat /proc/sys/kernel/random/boot_id
+
+# 3) 有界动作：每个 unit 全程最多一次 stop 或一次 kill，且只在身份复核一致后执行
+systemctl --user --no-block stop <UNIT>
+systemctl --user kill --signal=SIGKILL --kill-who=main <UNIT>     # 仅 failed 场景，作为 stop 的互斥替代
+```
+
+所有 `systemctl` 均为 `--user`；**禁止** `daemon-reload`、`enable/disable`、`linger`、`reset-failed`、`set-property`、`scripts/lb start|stop|restart|panic`、`pkill`、按裸名 kill、Git 操作、公网/隧道操作。命令须整批写入授权申请，用户批准具体命令与维护窗口后方可执行。
+
+**G3.3 `--collect` 的具体方式**：只在创建时给 `systemd-run --user` 加 `--collect`（与 `scripts/real-unit-pair-check.cjs:25` 的 `pairProperties` 一致），让管理器在 unit 退出后卸载该 transient unit；不额外设置 `CollectMode`，不手工触发 GC，不 `daemon-reload`。这会使 `LoadState=not-found`、`InvocationID`/`MainPID`/`ControlGroup` 可能被清空，正是要测的证据丢失条件。对照事实：生产 `src/worker-submission.cjs` 的 `commandArgs()` 与 `src/worker-native-control.cjs` 的 `args` **当前都不含 `--collect`**；M3 只研究其后果，**不改这两处生产代码**。
+
+**G3.4 隔离范围**：
+
+| 维度 | 范围 |
+|---|---|
+| Unit | 仅本次创建的 `lb-realpair-gc-<UUID>-<SCENARIO>.service`，UUID transient + `--collect`；不写 unit 文件、无 `[Install]`、无 enable/disable、无 linger；现有业务 unit 名称不出现在任何命令中 |
+| 进程 | 仅由上述 `systemd-run` 从 `<RUN_DIR>` 启动的合成 Node 角色；无 MCP 子进程、无 `createNativeProduct`、无 `native-product-v1.json`、无 registry/lease/permit、无 `allowStop=true`、无 workspace/tunnel/公网路由/Tailscale |
+| Socket | 仅 `<RUN_DIR>/<SCENARIO>/p.sock`（`0600`，短 `sun_path`）；不监听 6793/443，不用任何现有 socket |
+| 文件 | 仅 `<RUN_DIR>`（`0700`）及其 `<SCENARIO>` 子目录（`0700`），所有角色/证据文件 `0600`；不写 `~/.config/systemd/user`、项目 `src/`、`scripts/lb`、业务 unit 配置或身份文件 |
+| 预检闸门 | 若 `lb-realpair-gc-*` 已有残留 unit、或 `<RUN_DIR>` 已存在、或用户管理器不可达 / `XDG_RUNTIME_DIR` 缺失 / 内存余量不足，则**中止并报告**，不创建任何 unit |
+
+**G3.5 原身份预采集（全部在 `S_gc` 之前完成，绑定后不可变）**：① `bootId` = `/proc/sys/kernel/random/boot_id`（读两次须一致，verdict 时再读一次）；② `uid` = `id -u`，要求 `/proc/<pid>/status` 的 `Uid:` 四值全等；③ 两次**完全一致**的 `systemctl show` 快照 → `InvocationID`（32 位小写 hex）、`MainPID>0`、绝对且规范化的 `ControlGroup`（位于 user slice、不与观察者自身 cgroup 重叠或嵌套）、`Type=exec`、启动时间戳；④ 原 PID 身份 = `/proc/<pid>/stat` 字段 22 `starttime`（ticks）+ `/proc/<pid>/cgroup` 必须包含该 `ControlGroup` + `/proc/<pid>/cmdline` 必须等于合成角色路径；角色自身在 `<RUN_DIR>` 写 `identity.json` 记录 `pid/ppid/startTimeTicks/uid/bootId`；⑤ cgroup 基线：由 `/proc/self/mountinfo` 解析 `<CGROUP_MOUNT>`（同 `scripts/dependency-check.cjs` 的 `cgroupLocations`），递归快照该组下所有 `cgroup.procs`；⑥ 六元组 `{unit, invocationId, mainPid, controlGroup, startTimeTicks, bootId}` 与 uid 写入不可变 `binding.json` 并计算摘要。此后任一字段不一致即 `GENERATION_CHANGED` 冻结。**PID 复用排除**：仅凭 PID 不存在不够，必须同时核对 `startTime` + `bootId` + `Uid` + `/proc/<pid>/cgroup`；PID 被复用且 startTime 不同视为另一身份，不能作为原进程退出证据。
+
+**G3.6 五类验证场景**（每个场景独立 unit、独立 `<SCENARIO>` 目录、独立 binding、独立一次性动作配额）：
+
+| 场景 | 构造与步骤 | 判据 |
+|---|---|---|
+| 正常退出 | 角色写 `identity.json` 后等私有 `exit.flag`，收到后 `exit(0)`；`S_gc` 前完成两次 show 与原 PID/cgroup 预采集，`S_gc` 时仅一次 `--no-block stop`，之后 250ms 轮询至 `W_gc` | 原 PID `/proc` 缺席且 startTime/bootId/Uid 无复用（或 Z/X）、原 `ControlGroup` 递归 `cgroup.procs` 全空、两次 show 快照一致、无新 generation → 才可记 `verified:true` |
+| 失败退出 | 角色不退出；`S_gc` 时以 `systemctl --user kill --signal=SIGKILL --kill-who=main <UNIT>` 代替 stop（互斥，不重复动作），产生 `ActiveState=failed` | 检查 `inactiveCleared` 需 `!alive && empty && MainPID=0 && !InvocationID && !ControlGroup` 同时成立；任一字段残留即 `GENERATION_CHANGED` 冻结，**不以** `MainPID=0` 单独判成功 |
+| 残留子进程 | 角色在同一 cgroup 内 spawn 一个忽略 `SIGTERM` 的子进程后主进程退出；`KillMode=control-group` + `SendSIGKILL=yes` + `TimeoutStopSec=10` 应清组 | `cgroup.procs` 非空 → `unit:expected, residual:true`，**绝不**记 `unit:null`；记录残留 PID 列表；到 `W_gc` 仍非空即冻结 `cleanupVerified=false`、不按裸 PID 补杀 |
+| 快速 GC | `--collect` 在退出后立即卸载 unit，`LoadState=not-found` 且三个 systemd 代次字段被清空 | 退出证明必须来自预采集的原 PID `/proc` 缺席证据 + 原 cgroup 递归空 + 双 show 快照；**`not-found` 本身绝不作成功证据**；若三个代次字段未全空 → `GENERATION_CHANGED` 冻结 |
+| generation 身份变化 | 先按正常/快速 GC 场景让 `<UNIT>` 卸载，随后用**同一 unit 名**再次 `systemd-run --collect` 创建替换代次，采集新的 `InvocationID`/`MainPID`/`ControlGroup` | 用**旧** binding 发起任何取值/回滚必须被拒（`GENERATION_CHANGED`），替换代次 unit **不得**被旧 binding 停止；替换代次只有在自身身份重新核实后才允许拥有独立回退条目 |
+
+**G3.7 51 秒窗口与实验观察者起止**：M3 **不调用** `createNativeProduct`，故 M1 的运行时 `S`/`W` 不被执行；这里的 51 秒是实验自身、照 W6 设定的绝对观察上界。观察者起点 `O0` = 预检之前（同时记录 `Date.now()` 与 `process.hrtime.bigint()/1000n`）。每个场景的 `S_gc` = **身份预采集全部完成、即将发出该场景唯一一次有界 stop/kill 动作之前**的双时钟样本；`W_gc = {wall: S_gc.wall+51000, mono: S_gc.mono+51000000n}`；每次轮询取 `left_gc = min(W_gc.wall-now.wall, (W_gc.mono-now.mono)/1000)`。观察者终点 = 该场景 verdict 记录与回退清单持久化完成，必须 `≤ W_gc`。**启动与登记（unit 创建、等待 active、身份预采集）在 51 秒窗口之外**，另受 `RuntimeMaxSec=45` 与观察者自身 deadline 约束并单独计时；实验**不**声称整个生命周期 ≤51s。
+
+**G3.8 超时 / ACK 丢失 / 组残留的冻结行为**：
+
+| 触发 | 行为 |
+|---|---|
+| `left_gc ≤ 0` | 立即停止轮询，写 `phase:'freeze'`、`verified=false`、`released=false`、`cleanupVerified=false`；不再发任何 stop/kill，不重试、不补回执、不重建 binding，私有证据全部保留 |
+| ACK 丢失（`--no-block stop` 非零退出、命令抛错或 1s 内无 ack） | 记 `submitted=true, stopped=false, phase:'unknown'`；**永久消耗该 unit 的一次性动作配额，绝不第二次 stop**；冻结并保留证据 |
+| 组残留（`cgroup.procs` 非空至 `W_gc`） | 冻结并附残留 PID 列表；不按裸 PID 补杀、不删 cgroup 目录、不把 `unit:null` 或目录 ENOENT 当成成功 |
+| 身份无法确认（六元组任一不符、`bootId` 变化、PID 复用嫌疑） | **立即停止自动清理**，`cleanupVerified=false`，保留全部私有证据并报告；不盲重试、不强制 GC、不删目录 |
+
+**G3.9 回退清单（只针对本次创建且身份核实一致的资源）**：① 每场景维护 inventory：`{unit, uuid, invocationId, mainPid, controlGroup, startTimeTicks, uid, bootId, runDir, socketPath, 文件摘要列表}`；② **两段式**：先重新读取所有仍 active 的 unit 并逐项比对完整身份元组，**只有**全部仍 active 的所有者都与其记录一致时，才对每个 unit 发出**恰好一次** `systemctl --user --no-block stop <UNIT>`；③ 不重试、不按裸名 kill、不 `pkill node`、不 `reset-failed`；④ 只 unlink 本 run 的 `p.sock`，只删除摘要匹配且位于 `<RUN_DIR>` 内的文件；⑤ 绝不删除业务 unit、`~/.config/systemd/user`、身份文件、其他 job 或任何非本 run 资源；⑥ 上述任一步无法确认归属 → 停止自动清理并报告，`cleanupVerified=false`。`verified:true` 必须同时满足：预采集原 PID `/proc` 缺席且无复用、原 `ControlGroup` 递归空、两次 show 快照一致、无替换代次；**`unit not-found`、`MainPID=0`、cgroup 目录不存在三者均不得作为单独成功证据**。
+
+**G3.10 不等价声明**：本实验只产生「真实 systemd GC 与退出证据」这一项证据，不含三角色原生产品组合、`WPC-EV-02` 交接、真实 jobId/lease/ledger、M1 运行时 51 秒窗口、`WPC-HO-P1..P10` / `WPC-HO-F1..F9` 与 C1–C6 产品组合证据。即使 M3 全绿，也只能说明 `--collect` 可与原身份验证、独立退出证据兼容，**不能**据此宣布 `M-P2-NATIVE-01` 完成或把 `deploymentReady` 改为 true。
+
+### G4 后续决策门槛
+
+- **M3 执行门槛**：只有用户**单独批准 G3.2 的具体命令清单与维护窗口**之后才可执行；本批到此为止，等待授权。
+- **M3 证明 `--collect` 与原身份验证、独立退出证据兼容** → 才提交 `DEV-COLLECT` 最小生产修改方案（仅 `src/worker-submission.cjs` 的 `commandArgs()` 与 `src/worker-native-control.cjs` 的 `args` 各补一个 `--collect`，加派生回归；不改 51 秒限制、原 `T`、`60000/5000/70000`、`allowStop`、普通 Jobs 默认、`deploymentReady`）。该方案**现在只是待提交文本，未实施**。
+- **真实 GC 导致关键证据不可恢复，或无法排除残留进程与换代混淆** → **冻结 `DEV-COLLECT`**，不降低 C 层证据标准、不拆窗、不以 lab 等价替代。
+
+### G5 边界与结论
+
+本批未改 51 秒限制、原 `T`、`60000/5000/70000`、`allowStop`、普通 Jobs 默认、`deploymentReady=false`；未执行完整 C3-B、未接正式 Worker 后端、未执行 ROLLOUT/P3、未触碰公网及业务 unit、未执行 Git `add`/`commit`/`push`、未创建/停止/回收任何真实 unit、未新增通用评审工具。8 条硬约束不变，`M-P2-NATIVE-01` 未完成、`M-P2-ROLLOUT-01` 不实施、P3 不提前。**交付物**：G1 六项收尾核对结论（含两处纠偏与两处边界限制）、G2 最终 M1/M2 回归记录、G3 可单独授权的 M3 命令/隔离/取证/冻结/回退方案。**结论：方案就绪，等待用户对具体命令与维护窗口的单独授权；在此之前不执行 M3、不进入 DEV-COLLECT。**
+
+## M-P2-NATIVE-BOUND-IMPL-01：51 秒失败收尾边界 M1+M2 受限实施（2026-11-12）
+
+> **当前纠偏（2026-11-12，`M-P2-NATIVE-GC-PREP-01`）**：I1 的 `lease.json` 时间字段描述已按实际 schema 更正；I1 的「仅约束验收路径」表述已改为「对显式 Native 组合路径上每一次执行无条件生效」。测量起点 `S` 与 `session.stop()` 起算关系、启动/登记是否在窗口内、窗口到期后 fs I/O 的有界性，统一以 `M-P2-NATIVE-GC-PREP-01` 专章 G1 的收尾核对为准；I1–I5 其余正文作为上一批时点快照保留。
+>
+> 用户正式决策：认可 `M-P2-NATIVE-BOUND-01` 的 B 结论，批准 **M1+M2 受限实施**，**M3、DEV-COLLECT 暂缓**；目的是「最小、可回归的工程实现验证 51 秒失败边界」，不再新增纯评审批次或与实施无关的评审脚本。本批改动范围：`src/worker-terminal.cjs`、`src/worker-native-product-scope.cjs`、`src/worker-native-product.cjs`、`test/worker-native-bound-window.test.cjs`（新增）、`test/fixtures/worker-native-product-fixture.cjs`、`test/fixtures/worker-native-product-owner.cjs`、`PROJECT_PLAN.md`。证据等级全部为**本机**（真实子进程 + 注入 manager/cgroup），不升格为 lab 或产品组合证据；交接关联 `WPC-EV-02`、owner 失效关联 `WPC-EV-04`。未执行真实 unit、公网/业务 unit、完整 C3-B、ROLLOUT、P3、Git 写操作。
+
+### I1 M1：可信窗口起点与双时钟关系（结论）
+
+| 项 | 判定 |
+|---|---|
+| 可信起点 `S` | `execute()` 内 `used = true` 之后、原 owner 进程里第一次 `budget.now()` 的 `{wall, mono}` 双时钟样本。它等于「单一执行接受其事件」的时刻，早于 `notify` 与首个 stop，是比静态 51 秒预算「以通知为起点」更保守的收紧 |
+| 为什么可信 | ① 只能经 `execution.run(permit, event)` / `expire(permit)` 到达，`permit` 是原进程内 `Object.freeze({})` 能力对象，不序列化；② `eventSchema.strict()` 只接受 `eventId/executionId/reason`，外部请求**没有时间/窗口字段**可注入；③ `used` 在 `S` 之前置位且重放走 `query()`，`acceptanceWindow.open()` 只在 `!start` 时写一次，窗口**不能刷新**；④ `S` 由 `clock()` 采样，`timerBudget.now()` 以 `scope.owner.clockAnchor`（一次性 `launch-owner.json`、`O_EXCL`、被 `pin()` 与 `readNativeProduct()` 双重校验）为基线，wall/mono 任一回拨即 `CLOCK_CHANGED`；⑤ `left()` 取 wall 剩余与 mono 剩余的**较小者**，单钟前跳也不能延长授权 |
+| 与原 `T` 的关系 | `T = Date.parse(scope.binding.deadline)` 不变，`monoT = anchor.monotonicUs + (T - anchor.wallMs)*1000` 不变。窗口截止 `W = { wall: S.wall + 51000, mono: S.mono + 51000000n }` 是**只收紧的绝对上限**：`executionUntil = min(now+cleanupMs, T+cleanupMs, W.wall)`，`executionMono` 同理；`setupWall/setupMono`、`publishUntil/publishMono`、每角色 `endWall/endMono` 均因继承 `executionUntil/executionMono` 自动受约束；`observeClosed()` 的 `until/mono` 也加入 `W`；`timerBudget.left()` 对 `before()` / `observe()` 的所有调用一律钳制到 `W` |
+| 传播到角色进程 | **纠偏（`M-P2-NATIVE-GC-PREP-01`）**：时间字段只写在 `CLAIM`（`{version:1, executionId, eventId, requestHash, until, untilMonotonicUs}`）与 `publication`（`{event, leaseId, until, untilMonotonicUs, publishUntil, publishUntilMonotonicUs}`）中；`lease.json` 的 `terminalLeaseSchema` 是 `{version:2, kind:'terminal-execution', executionId, leaseId, owner}`，**不含 `until` 或任何时间字段**，原文「钳制后的 `until` 写入 `CLAIM`、`lease.json` 与 `publication`」不成立，已更正。角色侧 `budget.left(p.until, ...)`、`notifyWall/notifyMono` 由 `publication` 的钳制值在 `W` 到期；owner 侧冻结写入 `RESULT` 后，角色看门狗亦拒绝继续。无需新增跨进程协议 |
+| 隔离判据 | 仅 `prepareExecution(options, native = true)`，即 `prepareNativeTerminalExecution()` ← `createNativeProduct()`（显式原 owner 组合、私有 manifest、`isNativeProductDriver`）。**该路径上没有「验收模式」开关**：窗口对此组合下**每一次** `execute()` / `observeClosed()` 无条件生效，因此未来正常 Native 产品执行同样受 51 秒上限约束（属收紧而非授权放宽），超过 51 秒的清理会被提前冻结。`prepareTerminalExecution()` / `startTerminalRole()` 传 `window = null`，**普通 Jobs、正常 Worker、全部 E2 lab 行为与字节级预算不变**（由定向回归覆盖） |
+| 到期语义 | `left()` 到 `W` 抛既有 `WORKER_TERMINAL_EXPIRED`；`execute()` catch 返回 `summary('unknown')`（已提交动作）或 `summary('not-started')`（未提交），写 `RESULT`、保留 lease/claim、`closed = true`；`observeClosed()` catch 返回 `summary('unknown')`，不写 `FINISH`/`CLOSED`。**不产生** `verified:true` / `released:true` / `cleanupVerified:true`，不重试、不补回执、不重建 permit |
+
+**旧行为 → 新行为**：旧 `executionUntil = min(now+60000, T+60000)`、`observeClosed until = min(start+5000, T+70000)`、`observe() = T+70s`，运行时完全没有 51 秒门禁；新实现在上述每个截止上再取一次 `min(..., W)`，并在 `left()` 统一兜底。常量 `60000/5000/70000`、原 `T`、`eventSchema`、capability/permit 校验、`allowStop`、`deploymentReady` 全部未改。`createNativeProduct()` 新增可选 `clock` 参数仅为受控回归提供双时钟注入（不传时仍为 `sampleClock`），不是外部可调用接口。
+
+### I2 M2：五类失败与组合回归（`test/worker-native-bound-window.test.cjs`）
+
+| 用例 | 注入方式 | 结论与关键断言 |
+|---|---|---|
+| W1 常量 | 静态断言 | `NATIVE_ACCEPTANCE_WINDOW_MS === LIMIT_SECONDS*1000 === 51000`；`DEFAULT_NATIVE_POLICY` 仍 `60000/5000/70000`；`--assess` 仍 51 |
+| W2 成功路径 | 真实墙钟 + 双时钟读数 | `phase:'closed'`、`verified:true`、`released:true`、guard 退出已核实、`stopCalls=['controller','worker']`；`claim.until` / `untilMonotonicUs` 均 ≤ 首次 stop 提交时刻 + 51s，且 `< T+60000`（证明**窗口**而非原 T 上限在起作用）；重放不改 CLAIM inode、不重发 E2 |
+| W3 × 3 窗口越界 | 注入双时钟，在首个 stop 提交后分别只推 wall / 只推 mono / 两者都推 52s | 三种情况下原 `T+60s` 均未到期，仅 `W` 越界；`status:'unknown'`、`actionMayHaveCompleted:true`、无 `FINISH`/`CLOSED`、lease/claim 保留、无第二次 stop、重放不刷新 CLAIM。`left()` 取双钟较小值，故单钟前跳也无法延长 |
+| W4 ACK 丢失＋组残留 | 首个 stop 后第一次 controller 快照抛 `LOST_SNAPSHOT_ACK`，同时 `f.residual=true` | `unknown`、`controllerExitVerified:false`、`stopCalls=['controller']`，worker 永不被停止；lease/claim 冻结 |
+| W5 提前 GC | controller `LoadState='not-found'` 且三属性清空，但原 PID 仍存活、cgroup 未排空 | `not-started`/`unknown`，`f.stopCalls=[]`，`fs.stat('/proc/<原PID>/stat')` 仍存在；证明 unit 消失不能单独作退出证明 |
+| W6 迟到回执 | Promise 门闩卡住一次 controller 快照，期间推过窗口并让 driver 自身 1s 操作期限到期，再释放 | 冻结 `unknown`，无迟到成功回执、无第二次 stop、CLAIM inode 不变 |
+| W7 / W7b 真实墙钟 | `f.residual=true` 单角色残留；以及 controller 残留 10s 后清空 + worker 残留的串行组合 | 用例整体耗时约 25.5s / 35.9s；`session.stop()` 起算的真实墙钟断言为 `≥14000ms` / `≥23000ms` 且均 `≤51000ms`，monotonic 同步断言 `≤51000000us`。结论 `unknown`，`controllerExitVerified` 在组合用例为 true、`workerExitVerified` 为 false，无 `CLOSED`。**不是模拟时间** |
+| W8 真实 owner 死亡 | 独立子进程 owner 在「首个 stop 已提交、正处于 15s 退出轮询」时被 `SIGKILL`，父进程作外部只读观察 | `terminal-offer/claim/lease` 三份持久内容与死前逐字节相同（无 permit 重建）；`FINISH`/`CLOSED` 均 ENOENT；`RESULT` 若存在也 `verified/released !== true`；私有端口不可达；真实耗时 ≤51s。owner 死亡按冻结语义**不自动清理 worker 子进程**，故不把「子进程全部退出」误写成验收条件 |
+
+三种结论覆盖：真实清理完成（W2）、安全失败冻结（W5 的 `not-started`、W8 的持久冻结）、动作可能执行但结果未知（W3/W4/W6/W7/W7b 的 `unknown`）。全部用例同时断言：无第二次 stop、无 E2 重发、无 permit 重建、无超时后成功回执。三角色顺序由 W2 的 `['controller','worker']` + guard close/外部观察锁定。
+
+### I3 验证结果（均为本批实测）
+
+- 新增文件串行（最终 11 项）：`node --test --test-concurrency=1 test/worker-native-bound-window.test.cjs` → **11/11、fail=0、exit0，153.295 秒**；其中新增的组合用例 W7b 另单独复跑 **1/1、exit0，37.419 秒**。
+- 六文件串行定向回归：`test/worker-native-bound-window.test.cjs`、`test/worker-native-product.test.cjs`、`test/worker-terminal.test.cjs`、`test/worker-terminal-publication.test.cjs`、`test/worker-terminal-review-native.test.cjs`、`test/c3b-window-plan.test.cjs` → **106/106、fail=0、exit0，749.721 秒**（含全部 lab E2 与原生既有回归，证明非 Native 路径不退化）。该次运行时新增文件为 10 项；随后只追加了 W7b 一项测试，**生产源码与 fixture 在两次运行之间未再改动**。
+- `npm run check` **exit0**；`git diff --check` **exit0**；`node --check` 覆盖新增测试与两个改动 fixture；IDE 诊断 **0 条**。
+- `node scripts/p2-consistency-audit.cjs --audit` → **11/12、ready=false、exit1**；唯一失败 `no-production-source-changes`，`findings.sourceChanges = ['src/worker-native-product-scope.cjs','src/worker-native-product.cjs','src/worker-terminal.cjs']`；其余 11 项全绿，`executionAuthorized=false`、`deploymentReady=false`、`fileWrites=0`、`gitMutations=0`。
+- `test/p2-consistency-audit.test.cjs` → **11/12**，失败项为「`--audit` 应 exit0」这一 CLI 只读断言，根因同为上述 `src/` 改动。
+- **审计变红的归属**：实施前 `git status --porcelain` 基线仅 `PROJECT_PLAN.md` 一处未提交；三处 `src/` 改动 **100% 来自本批**，不存在「既有未提交源码修改」混淆。按 B3.1 用户裁定如实保留红色，**未删除检查项、未改判定规则、未改脚本、未执行任何 Git `add`/`commit`/`push` 刷绿**。
+- 未运行全仓 `npm test`：除已知该审计测试按原规则会红外，还因本批 106 项定向回归已覆盖所有受影响路径；不虚构全量通过，也不宣称历史 funnel/DIAG1/批量删除等既有偶发问题已解决。
+
+### I4 仍未闭环与本批限制（不推断为通过）
+
+1. **M3 未执行**：真实 systemd `--collect` 快速 GC 后原 PID `/proc` 缺席、PID 复用排除、原 `ControlGroup` 独立可读性、`InvocationID` 换代排除仍只有本机注入证据；需点名真实 unit 命令、隔离范围、窗口上限、失败冻结与回退单的**单独授权**。
+2. **C1–C6 真实产品组合证据全部缺失**；两个 submitter 仍不带 `--collect`；完整 C3-B 仍禁止；正式入口仍未接 Worker。本批不降低 C 层证据等级、不拆窗、不把 lab 等价当验收。
+3. **实现级限制（既有，本批未引入亦未消除）**：`execute()` 中少数本地文件操作（`once(RESULT)`、`registry.save(ledger)`、`check()` 内的 fs 读）没有 `bounded()` 定时器包裹。窗口保证覆盖**所有 budgeted await 与所有阶段边界**（`left()` 每次调用都钳制），但若本地文件系统本身无限挂起，源码无法给出「绝对实时」证明。M3 的真实环境测量仍需把这一项列入观察项。
+4. 本批的固定名称解释、`--collect` 研究口径沿用 B3.1；`clock` 注入只是测试装配，不构成新的外部授权面。
+
+### I5 结论与下一批
+
+**对「51 秒失败边界能否通过最小工程实现验证」的直接结论：可行（受限）。** 依据：M1 已把窗口下发到运行时且只收紧、可信起点与双时钟关系明确、外部请求无法构造或刷新；M2 用确定性交错、双时钟越界与**真实墙钟**（15s 与 15s+15s 串行组合）证明三种结论均能在窗口内到达，且没有伪造成功、重发、重建或迟到回执；全部既有相关回归 106/106 不退化。因此 **B3 的「若 M1 证明任一失败分支无法在 51 秒内安全冻结则自动转 C」未触发**，不转 C、不停投入。
+
+**但这不是「原生产品验收可行」**：`M-P2-NATIVE-01` 仍**未完成**，`deploymentReady=false` 不变，8 条硬约束、长期方向 C、A+C 裁定不变，`M-P2-ROLLOUT-01` 不实施、P3 不提前、普通 Jobs 仍是默认。C 层真实证据与 `--collect` 工程缺口依然「条件不足」。
+
+**是否值得进入 M3：值得提交授权申请，但本批不进入、也不视为已获授权。** M1+M2 已经把 M3 的验证目标收敛为三项可点名的真实 systemd 证据（E1/E2/E3）与一个明确的失败冻结/回退单，不再需要先做无终点评审；建议下一批仅准备授权材料，等用户单独批准后再执行。**DEV-COLLECT 继续暂缓**：在两个 submitter 加 `--collect` 之前，仍需先取得 M3 的真实 GC 证据，否则只会重复回到同一阻塞点。
+
+## M-P2-NATIVE-BOUND-01：51 秒失败收尾边界与 C 层证据矩阵（2026-11-12）
+
+> 用户正式选择 **DEV-BOUND**：认可 DEV-COLLECT 是真实工程缺口，但在 51 秒失败收尾边界被证明前，不批准两个原生 submitter 的生产源码改造。本批为**纯只读设计分析**，只允许阅读源码、测试、历史证据与文档，并更新 `PROJECT_PLAN.md` 的本批设计结论。**未改 `src`/`test`/`scripts`、未运行真实 unit、未改时间常量/`allowStop`/`deploymentReady`、未碰公网与业务 unit、未执行完整 C3-B/ROLLOUT/P3、未做 Git 写操作。** 所有源码/测试证据等级为**本机**；交接关联 `WPC-EV-02`，owner 失效边界关联 `WPC-EV-04`；不升格为产品组合证据。
+
+### B1 六项专题结论
+
+#### B1.1 五类失败场景与多角色退出顺序
+
+三角色顺序：启动提交 `worker → controller → guard`（`src/worker-native-startup.cjs:105`）；终止 `controller → worker → guard close → guard 外部观察退出`（`src/worker-terminal.cjs:429,458-459,484-500`）；产品侧先 `gone(guard)` 再 `observeClosed()`（`src/worker-product.cjs:79-82`）。测试锁定 `['notify','observe-ready','stop-controller','stop-worker']`（`test/worker-terminal.test.cjs:24`）与 `['controller','worker']`（`test/worker-native-product.test.cjs:53`）。
+
+| 场景 | 代码分支 | 结论 | 是否等满 15s / 60s / 70s | 51 秒边界状态 |
+|---|---|---|---|---|
+| Owner 死亡 | `src/worker-terminal.cjs:323` `OWNER_CHANGED`；角色侧 `:154,161` `live()`；watchdog `:299-305` 100ms | **安全失败冻结**：`summary('not-started'/'unknown')`，`phase:'unverified'`，不重建 permit、不接管 E2，lease 保留 | 否，`check()` 阶段即抛错 | 即时冻结，但**无 51 秒端到端计时断言** |
+| ACK 丢失 | `src/worker-systemd.cjs:320-322` 一次性 `terminalStops`（`Lost ACK ... consumes this generation forever`）；`:333-334` `submitted=true, stopped=false`；`worker-terminal.cjs:433` → `:463` `summary('unknown')` | **退出未核实**：只查原 `RESULT`，不重发、不重试、不回滚 | 否，ACK 失败直接进 catch | 即时冻结，无总耗时断言 |
+| MainPID 退出但 cgroup 残留 | `worker-systemd.cjs:185-195` 返回 `residual:true, groupEmpty:false`；`worker-terminal.cjs:450` 不报错继续 25ms 轮询；guard 侧 `:496` 同理 | **退出未核实**：`exits.*` 保持 false，`summary('unknown')` | **是**：controller/worker 各最多 `min(begin+15s, executionUntil)`，顺序最多 30s；guard 最多 5s | **唯一可能触及 51 秒的分支**，且无端到端耗时断言 |
+| unit 提前被收集 | `worker-systemd.cjs:176` `gone` → `:189` 三属性全空 → `:190-191` `!alive && empty` 才返回 `unit:null`；`worker-terminal.cjs:431` 跳过 stop、`:449` 直接 break | **成功收尾**或 `WORKER_SYSTEMD_GENERATION_CHANGED` | 否，提前结束 | 提前 break；但真实 GC 后 `/proc` 与 cgroup 可读性无真实证据 |
+| 多角色退出顺序 | `worker-terminal.cjs:429,457-459,484-500` | 任一环节失败即 `unverified`，不写 `CLOSED` | 依环节 | 现有测试只断言调用顺序，**未断言三角色完整时序与耗时** |
+
+组合场景缺口（本机测试亦未覆盖）：owner 死亡发生在 15s/5s 轮询循环内部、ACK 丢失与残留组叠加、丢 ACK 后 guard `close` RPC 也丢 ACK、产品组合路径注入 `LoadState='not-found'`。
+
+#### B1.2 51 秒窗口与 60/70 秒的真实时序关系
+
+**51 秒是静态评估窗口，不是运行时门禁。** `scripts/c3b-window-plan.cjs:20-24` 定义 `1+6+15+15+6+3+5=51`（通知、初始快照、等 controller 退出、worker 停止、最终快照、回执核实、余量），`:33` 记 `absoluteLimitSeconds:51`；W6 把它写为「不放宽 51 秒绝对验收窗口」（`docs/WORKER_PRODUCT_CONTRACT.md:364`）。但 **`src/` 全域检索 `51000` / `absoluteLimitSeconds` / `LIMIT_SECONDS` / 51 秒门禁均为 0 命中**——该窗口只存在于只读评估脚本与文档，未下发到运行时。
+
+运行时用的是另一套时钟：`src/worker-terminal.cjs:111-123` 的 `timerBudget` 以原 `T = Date.parse(scope.binding.deadline)` 为锚，`before()=left(T, monoT)`、`observe()=left(T+70000, monoT+70000000n)`；`:394-395` `executionUntil = min(now.wall+cleanupMs, T+cleanupMs)`；`:438` 每角色 `endWall = min(begin+15s, executionUntil)`；`:489` guard `until = min(start+5s, T+observationMs)`。`src/worker-product.cjs:79` 外层 `end = min(now+5s, deadline+observationMs)`。常量来自单一 manifest `src/worker-native-product-scope.cjs:14` 的 `60000/5000/70000`，`:26` 用 zod 字面量锁死。
+
+| 量 | 性质 | 实际值 |
+|---|---|---|
+| 51 秒 | 静态评估窗口 + W6 文字约束（起点＝通知） | 运行时无对应门禁 |
+| `cleanupMs=60000` | **执行截止上限** | `min(now+60s, T+60s)`，不是 `sleep(60s)` |
+| `observationMs=70000` | **外部观察截止上限** | `T+70s`；guard `RuntimeMaxUSec=60s` 且 `active+RuntimeMaxUSec ≤ T+65s` |
+| `guardStartupSlackMs=5000` | 启动余量 | guard `TimeoutStartUSec ≤ T+5s`；登记 ≤15s 含在启动 ≤45s 内（`worker-native-startup.cjs:48,129-131`） |
+| 15s / 5s / 1s / 25ms | 每角色轮询上限、guard 观察上限、单次 RPC、轮询间隔 | `:438,:489,:141,:451` |
+
+**成功路径**：`:431` 已退出则跳过 stop；`:449` / `:495` 在 `unit===null && groupEmpty===true && lastInvocationId===expected.invocationId` 时立即 `break`。因此 60/70 秒不是最低耗时，成功可远早于 51 秒结束。
+
+**失败路径**：`executionUntil` 允许到 `T+60s`，`budget.observe()` 允许到 `T+70s`；残留组分支会耗到 15s/角色 + guard 5s。`test/worker-terminal.test.cjs:78-82,134-139` 用 `f.advance()` 注入虚拟时钟越过 `T+60001` / `T+70001`，只证明「到期即拒绝」，**不是真实等待、也不是 51 秒内收尾证明**。现有 8 个相关测试文件中没有一例测量「从首个 stop 提交到三种结论之一」的墙钟耗时并断言 `≤51s`。`scripts/c3b-window-plan.cjs:102-105` 的 `budget-overrun/unverified-worst-case-bound` 因此是**未证明最坏边界**，不是「已证明超窗」。
+
+**额外缺口**：51 秒预算以「通知」为起点，运行时以 `T`（原 deadline）为锚，两者时钟基准未统一，且无接口把窗口边界传进 terminal 链。这是接口/契约缺口，不是单纯的耗时问题。
+
+#### B1.3 三种结论的代码对应
+
+| 结论 | 返回值 / 状态字段 | 冻结语义 |
+|---|---|---|
+| **成功收尾** | `worker-terminal.cjs:501-507` `summary('stopped')` + `verified:true, released:true`、`FINISH`/`CLOSED`、`phase:'closed'`；`controllerExitVerified`/`workerExitVerified`/`guardExitVerified` 全 true | 释放 lease、ledger `complete`、解锁 |
+| **安全失败冻结** | `:463` `summary('not-started')`（未提交动作）；`worker-product.cjs:78,83` `phase:'unverified'`；`:382-384` `verified:false` + `failureStage`；controller `:124-128` `op.status='unverified'` + `failureStep` | 保留 lease/claim/permit，不写 `FINISH`/`CLOSED`，不自动清理、不重试、不延长 `T`；`WPC-INV-01/02/07` |
+| **退出未核实** | `:463` `summary('unknown')`（`actionMayHaveCompleted=true`）；`:508` `observeClosed` catch 返回 `summary('unknown')`；`worker-systemd.cjs:334` `submitted=true, stopped=false`；`worker-terminal-review.cjs:185` `phase:'action-unknown'` | 代码无 `status:'frozen'` 字面量，冻结由 `closed=true`、`used=true`、保留 lease/claim 与「不写成功回执」实现 |
+
+`F4`（丢 ACK 以原 receipt + 实际退出核验）、`F5`（未知身份不 stop/报告未核实）、`F6`（预算耗尽保留 `unverified`）、`F8`（owner 死亡）、`F9`（不重跑/不延长 T）与上述三种结论一一对应；`scripts/c3b-window-plan.cjs:60-63` 的 `failureFreeze` 三条一致。
+
+#### B1.4 `inspect()` 的证明逻辑（`src/worker-systemd.cjs:170-196`）
+
+判定顺序：`scope()`（registry 登记身份、boot、root、组重叠）→ `query()` 前置快照 → `processAlive()` → `groupEmpty()` → `query()` 后置快照 → 双快照 `same()` 与第二次 `processAlive()` 一致 → 第二次 `scope()` → `gone = LoadState==='not-found'` 分流 → 非空时 `policy()` + `RuntimeMaxUSec` 比对 + `InvocationID`/`ControlGroup`/`MainPID` 代次比对 → **仅 `!alive && empty` 才返回 `unit:null, groupEmpty:true`**（`:190-191`）→ 否则 `gone || empty || retired` 直接 `WORKER_SYSTEMD_GROUP_UNVERIFIED`（`:192`）。
+
+**明确结论：unit 消失不能单独推出原进程与控制组已退出**（`test/worker-systemd.test.cjs:419` 注释逐字如此）。所需独立证据：① registry 登记的 `expected` 身份（不是从已消失 unit 现读）；② `/proc/<原PID>/stat` 缺席或 Z/X 且 startTime/Uid/cgroup 匹配（`:114-129`）；③ 唯一可识别 hierarchy 上原 `ControlGroup` 目录及子目录 `cgroup.procs` 全空（`:130-168`）；④ 两次 `show` 快照一致，not-found 时 `InvocationID`/`MainPID`/`ControlGroup` 全空（`:174,:189`）；⑤ `lastInvocationId` 取自登记值（`:191`）。
+
+生产 `src` 全域无 `--collect`（0 命中），`systemd-run` 仅 `worker-submission.cjs:163` 与 `worker-native-control.cjs:80` 两处，args 见 `:130` / `:76`，均不带该参数。unit 名由 `crypto.randomUUID()` 派生、`nameFor` 固定格式（`worker-instances.cjs:32,142`），不是共用固定名。
+
+#### B1.5 `systemd --collect` 对退出证据的影响
+
+| 情况 | 对证据的影响 | 现有证据等级 |
+|---|---|---|
+| 成功退出 | unit 被 GC，`LoadState='not-found'`；`inspect()` 走 `registered-identity-and-native-absence`，仍要求 `!alive && empty` | 本机注入（`test/worker-systemd.test.cjs:225-232,420-445`）；隔离 lab 三 unit 脚本记 `alreadyCollected`（`scripts/real-unit-triple-check.cjs:60,209-214`） |
+| 失败退出 | unit 可能仍存在但 `ActiveState='failed'`；需 `inactiveCleared`（`!alive && empty && MainPID==='0' && !InvocationID && !ControlGroup`）或代次比对通过 | 本机注入 v1/v2 × 5 场景矩阵 |
+| 快速 GC | **丢失 systemd 侧原代次字段**（`:189` 强制三属性空）；保留的是原 PID `/proc` 缺席 + 原 cgroup 目录递归空 + 双快照；若 GC 后 cgroup 路径被移除，`groupEmpty()` 的 ENOENT 分支需二次 `readdir` 才接受（`:156-159`），「目录不存在」是否等价「组空」只有本机注入口径 | **无真实 systemd 证据**；PID 复用、换代排除、hierarchy 可读性均未在真实环境验证 |
+
+隔离实验里的 `alreadyCollected` 不是生产 driver 的退出证明（`scripts/real-unit-matrix-check.cjs:216-223`、`real-unit-triple-check.cjs:60`）。
+
+#### B1.6 两个门禁独立性复核（历史冲突描述再核实）
+
+| | 普通 `stop()`（`:338-356`） | Native `stopTerminal()`（`:311-336`） |
+|---|---|---|
+| 门禁 | `!allowStop` → `WORKER_SYSTEMD_STOP_DISABLED`（`:340`）；`REASONS`（`:341`）；`stopLease` 的 kind=execution/owner/代次映射（`:344` → `:88-96`） | `nativeProduct`（`:311`）；`verifyNativeTerminalAction` → `nativeAction`（`worker-terminal.cjs:512-518`）：`used/busy/armed/lease/claim/notifyAttempted/readyObserved`、stage 限 controller/worker、`same(expected, binding[stage])`、`executionId`/`reason` 一致；一次性 `terminalStops`（`:320-322`）；`signal` |
+| 是否检查 `allowStop` | 是 | **否** |
+| 是否检查 execution/permit | 否 | 是（三次：`:317,:319,:332`） |
+| 返回 | `stopped:true`（提交后再 `inspect` 要求 `unit===null`，`:353-354`） | `submitted:true, stopped:false`（`:334`），退出证明交给外部只读轮询 |
+| 共享原语 | 同一个 1000ms `operation()`、同一个 `inspect()` / `scope()` / `query` / `processAlive` / `groupEmpty`、同一条 `systemctl --user --no-block stop` | 同左 |
+
+**判定：两个门禁在授权上完全独立，在退出证明原语上共享。** 二者互不读取对方门禁变量；默认 `allowStop=false` 时 `stopTerminal` 仍可用（`test/worker-native-product.test.cjs:11-12`）。因此历史冲突描述中的 `allow-stop` 项（「`stopTerminal` 需 `allowStop=true`」）**已被证伪**；`scripts/c3b-window-plan.cjs` v2 已把 `terminal-authority` 列入 `verifiedMechanisms`（`:111-113`），`unit-collection` 改标 `implementation-gap`。本批再次核实无误。
+
+### B2 C1–C6 真实证据与冻结矩阵
+
+每项均按「被观察对象 / 身份依据 / 独立观察主体 / 绝对截止 / 成功证明 / 未核实冻结出口」列明。**当前所有条目的证据等级为本机或 lab，均未取得真实产品组合证据。**
+
+| 编号 | 被观察的实际对象 | 身份依据 | 独立观察主体 | 绝对截止时间 | 成功证明 | 未核实时的冻结出口 |
+|---|---|---|---|---|---|---|
+| `WPC-ACC-C1` | worker / controller / guard 三个 transient unit 实例；同名换代、未知调用者、错误组 | registry 登记 `generationId`(UUID)→`nameFor` unit 名、`InvocationID`、`MainPID`、`ControlGroup`；`scope()` 校验 boot/root/组不重叠 | `driver.inspect()` / `scope()`（`show` 双快照 + `/proc` + cgroup 文件）；guard READY 由 manager 从自身 MainPID 独立接收 | 原 `T` 之前；启动 ≤45s（登记 ≤15s 含内）；guard `TimeoutStartUSec ≤ T+5s` | 三角色 `observed` 与 `expected` 全 `same()`；`policy()` 校验 `RuntimeMaxUSec`；换代/未知/错误组一律拒绝 | `WORKER_SYSTEMD_GENERATION_CHANGED` → `status:'unverified'`、`startupRegisteredVerified=false`，不重试不清理 |
+| `WPC-ACC-C2` | guard 的 `Type=notify` / `NotifyAccess=main` 真实 READY 与准入 | guard `InvocationID`/`MainPID`/`ControlGroup`；`verifyActivation` 的 `readyAccepted`、`activeState=active`、`subState=running` | systemd manager（从 guard 自身 MainPID 收 READY）+ `driver.verifyActivation()`；owner 侧 `readyObserved` | 原 `T` 之前；`notify`/`observe-ready` 受 `check('execute')` 与 `executionUntil` 约束 | `readyObserved=true` 且 `readyAccepted=true`；登记成功/notify 回调**不等于**准入 | ACK 丢失 → `summary('not-started')`、`notifyAttempted=true, readyObserved=false, failureStage:'notify'`，lease 保留、不重发 |
+| `WPC-ACC-C3` | controller、worker 原进程退出 + 各自 cgroup 递归排空 | `lastInvocationId === expected.invocationId`；原 PID `/proc/<pid>/stat` 缺席或 Z/X 且 startTime/Uid/cgroup 匹配；原 `ControlGroup` 在可识别 hierarchy 上 `cgroup.procs` 全空 | `driver.inspect()`（外部只读；非 manager ACK） | `executionUntil=min(now+60s, T+60s)`；每角色 `endWall=min(begin+15s, executionUntil)` | `unit===null && groupEmpty===true && lastInvocationId` 匹配 → `break`；`controllerExitVerified`/`workerExitVerified=true` | `IDENTITY_CHANGED`/`EXIT_UNVERIFIED`/`EXPIRED` → `summary('unknown')`，保留 lease/claim，不补回执、不重试 |
+| `WPC-ACC-C4` | `stopTerminal` 提交后 guard 的原进程退出与组空（外层观察） | guard `InvocationID`/`MainPID`/`ControlGroup`；`submitted=true, stopped=false` **不是**退出证明 | `observeClosed()` 的外部只读 `driver.inspect()`；产品侧 `gone(offer.roles.guard)` 等 guard PID 消失 | `until=min(start+5s, T+observationMs)`；外层 `budget.observe()=T+70s`；产品侧 `end=min(now+5s, deadline+observationMs)` | `guardExitVerified=true` + `FINISH`/`CLOSED`（`verified:true, released:true`）+ `phase:'closed'` | `observeClosed` 失败 → `summary('unknown')`、`closed=true`、`verified:false`，无 `CLOSED`、不释放 |
+| `WPC-ACC-C5` | 原 owner 进程存活与身份；原 `T` 与 `permit` | `processIdentity()` 的 pid/startTime/uid/key；`permit` 为原进程内原对象（`authorize(value!==permit)`） | 角色侧 `live(own)` / `live(original.owner.owner)`、100ms watchdog、`worker-terminal-review` 独立观察 | 原 `T` 不延长；`left()` 只 `fail('EXPIRED')`；`WPC-INV-07` | owner 存活且 `same()`；`clockAnchor` 单调；到期/撤权仍由原看门狗终止（`F3`） | owner 死亡 → 不重建 permit、不接管 E2、`summary('not-started'/'unknown')`、lease 保留、端口不可达 |
+| `WPC-ACC-C6` | 同 Worker / `jobId` / 归档锁 / 授权 / 原 `T` 的显式 `WPC-EV-02` 交接 | `WPC-HO-P1..P10`；归档锁 inode、`jobId`、`leaseId`、`generationId` | owner 侧 `verifiedOpen()`；controller 核验旧子进程退出后 `spawnChild()`；服务侧 `PrototypeBackend.handoff()` 只是其中一步 | `≤10s 且 ≤原 T`；不延长 `T` | 前后身份/权限/截止不变、`phase:'closed'`、`handoffSemantics` 分层一致 | `WORKER_PRODUCT_UNVERIFIED` + `productStage`/`failureStep`、`phase:'unverified'`，不新开子进程、不换端口、不重试 |
+
+**失败矩阵汇总**：见 B1.1 表。三类结论中，「成功收尾」只在 `unit===null && groupEmpty===true && lastInvocationId` 匹配且三角色全部核实时出现；「安全失败冻结」对应动作未提交或 owner/身份失效；「退出未核实」对应已提交但退出证据不全（含 ACK 丢失、组残留、快速 GC 后证据不可读）。任一层失败即冻结后续层，只处理仍可核实的当前 generation（契约 8.1）。
+
+### B3 三选一结论与 DEV-COLLECT 直接决定
+
+**结论：B — 有条件可行。**
+
+- **A 不可选**：运行时无 51 秒硬门禁、窗口与 `T` 时钟基准未统一、无任何 51 秒内失败收尾的耗时证明、C1–C6 真实产品组合证据全部缺失。宣布「可行」等于降低 C 层真实证据要求。
+- **C 不可选（当前证据不足以下此结论）**：尚未证明「在既定约束下无法同时满足」。硬约束禁止的是**放宽** 51 秒窗口、改常量、开 `allowStop`、执行完整 C3-B、lab 等价、延长期限；而「新增一个更严格的 51 秒运行时门禁并统一时钟锚」属于收紧、不属于放宽，且成功路径源码级已证明可提前结束、失败冻结是即时的。因此不能断言物理或契约上无解。
+- **B 成立**：可行路径存在明确前提，且这些前提尚缺证据、需接口改造；见下方条件。
+
+**直接决定是否进入 DEV-COLLECT：不进入。**
+
+理由：DEV-COLLECT 当前定义只修改两个原生 submitter 以兼容 `--collect`。它既不提供 B1.2 指出的「51 秒运行时门禁 + 统一时钟锚」，也不提供 B1.5 指出的「快速 GC 后原 PID / cgroup 独立可读」的真实证据，更不产生 C1–C6 的真实产品组合证据。单独实施只会消耗一轮生产源码改动、使 `no-production-source-changes` 按原规则变红，随后仍回到同一阻塞点。按用户「不再产生无明确终点评审批次」的要求，本批不把「补证据」包装成新评审，而是把前提压缩为三项有明确完成标准的可验证步骤：
+
+| 条件 | 最小方案（明确终点） | 完成标准 | 需要的授权 |
+|---|---|---|---|
+| **M1** 门禁与时钟锚 | 定义 51 秒窗口起点与 `T` 的关系；新增运行时门禁，把 `execute` / `observeClosed` 的实际截止压到 `min(现有截止, 窗口边界)`。**不改 `60000/5000/70000` 常量值**、不放宽窗口、不延长 `T`、不重试；超时即 `summary('unknown')` 冻结并保留 lease/claim | 源码可证明任何失败分支在窗口边界前必进入三种结论之一；所有现有回归不退化 | 生产源码改造授权（**本轮未批准**） |
+| **M2** 51 秒内失败收尾端到端断言 | 补 5 类失败 × 3 角色退出顺序的组合用例（含 owner 死亡发生在轮询内部、ACK 丢失 + 组残留叠加、产品组合路径注入 `not-found`），测量「首个 stop → 三种结论之一」的墙钟耗时 | 每例断言 `≤51s`，且失败出口状态与 B2 矩阵一致；证据等级标注为本机 | 测试改动授权（**本轮未批准**） |
+| **M3** 真实 GC 证据 | 在真实 systemd 上验证 `--collect` 快速 GC 后原 PID `/proc` 缺席（排除 PID 复用）、原 `ControlGroup` 在可识别 hierarchy 上的独立可读性、`InvocationID` 换代排除 | 产出 C1–C6 真实产品组合证据；失败即保留 `unverified` | **点名真实 unit 命令、隔离范围、窗口上限、失败冻结、回退单的单独授权**；公网与业务 unit 不触碰，完整 C3-B 不执行 |
+
+**终止条件**：完成 M1+M2 且 M3 取得授权并验证后，方可重新裁定是否进入 DEV-COLLECT；若 M1 证明任一失败分支无法在 51 秒内安全冻结，结论**自动转 C**，维持 `M-P2-NATIVE-01` 阻塞并停止重复投入。在此之前：`M-P2-NATIVE-01` 未完成、`M-P2-ROLLOUT-01` 不实施、P3 不提前、`deploymentReady=false` 不变；不得通过降低 C 层真实证据要求、拆分窗口冒充同窗完成、自动重试或延长生产期限得出「可行」。
+
+### B3.1 用户对两个附加确认的裁定（存档，未来 DEV-COLLECT 适用）
+
+1. **关于 `--audit`**：本轮**不接受**以新增生产修改导致 11/12 `ready=false` 为实施前提，因为本轮不授权生产源码改动。未来若批准 DEV-COLLECT，可如实报告测试开发阶段 `no-production-source-changes` 失败，但**必须区分「既有未提交源码修改」与「本批新增修改」**；不得为取得 12/12 而删除检查项、改变规则或擅自提交 Git。
+2. **关于固定名称约束**：同意纠偏后的解释——当前 unit 名由 `randomUUID()` 派生，具有固定格式，但**不属于所有运行共用的固定实例名称**；原禁止项针对「未经授权的固定格式 unit + 无自动回收」组合。研究与设计 `--collect` 兼容性**不违反**该约束；本轮**尚未授权**修改 submitter 或实际启动 unit。
+
+以上两条为方向性与授权口径，不改变 8 条硬约束，也不构成对 DEV-COLLECT 的批准。
+
+### B4 仍需的真实证据与独立授权（不推断为通过）
+
+| # | 仍需证据 | 当前状态 | 独立授权 |
+|---|---|---|---|
+| E1 | 真实 systemd `--collect` 快速 GC 后原 PID `/proc` 缺席的可核验性与 PID 复用排除 | 仅本机注入 | 点名真实 unit 命令 + 隔离范围 |
+| E2 | GC 后原 `ControlGroup` 路径在可识别 hierarchy 上的独立可读性；目录被移除时能否等价「组空」 | 仅本机注入（`:156-159` ENOENT 二次 readdir） | 同上 |
+| E3 | 三角色真实 `InvocationID` / `MainPID` / `ControlGroup` 快照、换代与未知调用者排除 | 仅 lab `M-P2-REAL-04` | 同上 + 三角色真实窗口 |
+| E4 | 51 秒内失败收尾的**真实墙钟**测量（含 5 类失败与组合场景） | 无（测试用虚拟时钟越界） | 真实环境测量窗口 |
+| E5 | C1–C6 完整产品组合真实证据（C 层最终等级） | 全部缺失，不得由本机/lab 替代 | 真实产品组合验收单独授权 |
+
+以上任一项都必须附「失败冻结与回退单」；公网窗口、业务 unit、完整 C3-B、ROLLOUT、P3 均不在授权范围内。本批未执行任何真实环境验证，不推断为通过。
+
+### B5 本批边界与验证
+
+**实际修改**：仅 `PROJECT_PLAN.md`（顶部当前状态、本专章）。**只读核对**：`src/worker-systemd.cjs`、`src/worker-terminal.cjs`、`src/worker-product.cjs`、`src/worker-product-controller.cjs`、`src/worker-native-product.cjs`、`src/worker-native-startup.cjs`、`src/worker-native-control.cjs`、`src/worker-submission.cjs`、`src/worker-instances.cjs`、`src/worker-native-product-scope.cjs`、`src/worker-systemd-policy.cjs`、`src/worker-activation.cjs`、`scripts/c3b-window-plan.cjs`、`scripts/real-unit-matrix-check.cjs`、`scripts/real-unit-triple-check.cjs`、`docs/WORKER_PRODUCT_CONTRACT.md`、`docs/DUAL_AGENT_REVIEW_2026-10-15.md`、`test/worker-systemd.test.cjs`、`test/worker-terminal*.test.cjs`、`test/worker-native-product.test.cjs`、`test/c3b-window-plan.test.cjs`、`test/real-unit-triple-check.test.cjs`。
+
+**未执行**：未改 `src`/`test`/`scripts`/配置；未改时间常量、`allowStop`、普通 Jobs 默认、后端选择、`deploymentReady`；未安装/启停/删除真实 unit；未操作公网窗口与业务 unit；未执行完整 C3-B、ROLLOUT 实施、P3；未做 Git `add`/`commit`/`push`；按用户说明未核对 git 状态。
+
+**验证**（均为本批实测）：`PROJECT_PLAN.md` 只读格式扫描 —— 代码块 fence 闭合、表格块列数一致（0 异常）、行尾空白 0；B1–B5 定向断言 **PASS**（章节、C1–C6 六行、B 结论、不进入 DEV-COLLECT、M1–M3、终止条件、两条用户裁定）；IDE 诊断 0 条。未运行全仓测试，未新增任何审计工具或评审批次；按用户说明未核对 git 状态。
 
 ## M-P2-DECISION-SYNC-01：后续开发决策调整与研发方向选项（2026-11-12）
 
@@ -732,6 +1071,8 @@ P3 / Release（继续依赖 P2 必要门槛，不提前）
 **本批边界**：只改 `PROJECT_PLAN.md`；未改生产 `src`、测试、脚本、运行入口、配置/凭据；未改时间常量、51 秒窗口、`allowStop`；未安装/启停/删除真实 unit；未操作现有 12 小时 Funnel 公网窗口；未改 Cloudflare/Tailscale 配置；未执行完整 C3-B；未接入正式 Worker 后端；未改其他文档；未 `git add`/`commit`/`push` 或切换分支；未运行全仓测试或新增测试脚本。工作区中此前批次遗留的未提交修改完整保留。
 
 **当前未完成（明确列出，不使用「基本完成」「只差接线」）**：
+
+> **当前口径（2026-11-12，`M-P2-NATIVE-BOUND-IMPL-01`）**：下方 `M-P2-NATIVE-01` 条目中「51 秒失败收尾保证未证明」「研发方向待用户裁定」是**时点快照**，原文保留。用户已正式选择 `DEV-BOUND` 并批准 M1+M2；`M-P2-NATIVE-BOUND-IMPL-01` 已把 51 秒窗口下发到仅 Native 运行时路径，并以本机注入回归验证三种结论可在窗口内到达，结论为「可行（仅限本机工程验证）」。`M3`（真实 systemd 快速 GC 证据）与 `DEV-COLLECT` 仍暂缓，C1–C6 真实产品组合证据仍缺，两个 submitter 的 `--collect` 缺口未消除。`M-P2-NATIVE-01` 父里程碑**仍未完成**、`deploymentReady=false`、8 条硬约束不变。详见文档前部同名专章。`M-P2-NATIVE-GC-PREP-01` 已完成 M1/M2 收尾核对（纠正 `lease.json` 无时间字段等两处表述）并备妥 M3 真实 GC 方案；**M3 命令尚未单独授权、未执行**，`DEV-COLLECT` 仍冻结。
 
 - `M-P2-WORKER-CONTRACT-01` **已完成**：契约文档、`C1` 编号化回归、`C2` 分层语义对齐均已交付并回归；`C3`/`C4` 重评后判定不必改造。**剩余工作**：C 层 `WPC-ACC-C1..C6` 真实产品组合证据、ROLLOUT 实施与 P3；`deploymentReady=false` 仍有效，两类交接的统一编排仍待核实（契约 11.1）。
 - `M-P2-NATIVE-01` 父里程碑**未完成**：新契约下的原生验收范围重评**已交付**（见文档前部 `## M-P2-NATIVE-01 验收范围重评（2026-11-11）` 专章：原六项逐项收窄、C 层证据等级规则、完成标准与 N4 选项定义）；真实 READY/准入、三角色身份、控制组排空与原生退出证明仍未取得完整产品组合证据。N4 方向性裁定**已记录**（A+C、拒绝 B，见 N8），`N4-D` 仅为当前临时冻结执行状态（维持未完成）；C 层取证结构与缺口已于 2026-11-12 梳理（见 `## M-P2-EVIDENCE-MAP-01` E2），**仍不构成验收方案批准**；该章 E2/E4/E5/E6 的四处事实判断已按 `M-P2-REVIEW-REPAIR-01` 与 `M-P2-DECISION-SYNC-01` 纠偏（见该章开头当前口径注记）。后续开发决策已由「物理不可能 / 规范锁死」调整为「真实产品组合证据缺失 + `--collect` 工程缺口 + 51 秒失败收尾保证未证明 + 正式入口未接」四类未闭环事项；研发方向 `DEV-COLLECT / DEV-BOUND / DEV-HOLD` **待用户裁定**，本批不代为选择、不启动实施。

@@ -12,6 +12,10 @@ const fail = () => { throw new Error('WORKER_NATIVE_PRODUCT_SCOPE_UNVERIFIED'); 
 // The private manifest declares the cleanup budgets once. The submitter, the
 // activation verifier, terminal execution and owner observation all consume them.
 const DEFAULT_NATIVE_POLICY = Object.freeze({ cleanupMs: 60000, guardStartupSlackMs: 5000, observationMs: 70000 });
+// W6 / scripts/c3b-window-plan.cjs LIMIT_SECONDS. This is an absolute CAP on the
+// explicit native-product failure-cleanup path, never an extension of T or of the
+// cleanup/observation budgets above. Only prepareNativeTerminalExecution uses it.
+const NATIVE_ACCEPTANCE_WINDOW_MS = 51000;
 function nativeProductPolicy(value) {
   const { cleanupMs, guardStartupSlackMs, observationMs } = value || {};
   if (!Number.isSafeInteger(cleanupMs) || cleanupMs <= 0 || cleanupMs > DEFAULT_NATIVE_POLICY.cleanupMs ||
@@ -78,4 +82,4 @@ function nativeActivationVerifier({ anchor, context, policy = DEFAULT_NATIVE_POL
     return { phaseVerified: true, readinessVerified: false, role, phase, deadline: context.deadline, deploymentReady: false, evidence: 'native-product-timing-snapshot' };
   };
 }
-module.exports = { FILE, DEFAULT_NATIVE_POLICY, nativeProductPolicy, readNativeProduct, issueNativeProduct, verifyNativeProductPermit, nativeActivationVerifier };
+module.exports = { FILE, DEFAULT_NATIVE_POLICY, NATIVE_ACCEPTANCE_WINDOW_MS, nativeProductPolicy, readNativeProduct, issueNativeProduct, verifyNativeProductPermit, nativeActivationVerifier };

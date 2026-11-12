@@ -72,7 +72,7 @@ async function nativeProductFixture(t, { duration = 45000, stopDelay = 120 } = {
     if (f.loseStopAck) throw new Error('LOST_ACK');
     return { stdout: '', stderr: '' };
   };
-  f.product = () => createNativeProduct({ registry: f.registry, driver: f.driver, command: f.command, transportDirectory: f.transportDirectory });
+  f.product = (extra = {}) => createNativeProduct({ registry: f.registry, driver: f.driver, command: f.command, transportDirectory: f.transportDirectory, ...extra });
   return f;
 }
 module.exports = { nativeProductFixture };

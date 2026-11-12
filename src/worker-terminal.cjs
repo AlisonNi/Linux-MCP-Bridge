@@ -108,7 +108,18 @@ async function project(registry, scope, armed) {
       current.workspace.commandMode !== (current.workspace.commands ? 'sandbox' : 'disabled') ||
       !armed && !same(current.workspace, scope.workspace)) fail('SCOPE_CHANGED');
 }
-function timerBudget(scope, clock) {
+// A single-use, in-process acceptance window. It is opened from the first clock
+// sample of the original owner's terminal execution, never from an event field or
+// an RPC, so no caller can construct, lengthen or refresh it. Both clocks carry the
+// same absolute cutoff; left() takes the earlier of the original cutoff and the cap.
+function acceptanceWindow(limitMs) {
+  const limitUs = BigInt(limitMs) * 1000n;
+  let start = null;
+  const cutoff = () => start && Object.freeze({ wall: start.wall + limitMs, mono: start.mono + limitUs });
+  return Object.freeze({ limitMs, cutoff,
+    open(sample) { if (!start) start = Object.freeze({ wall: sample.wall, mono: sample.mono }); return cutoff(); } });
+}
+function timerBudget(scope, clock, window = null) {
   const anchor = scope.owner.clockAnchor, T = Date.parse(scope.binding.deadline);
   const monoT = BigInt(anchor.monotonicUs) + BigInt(T - anchor.wallMs) * 1000n;
   let lastWall = anchor.wallMs, lastMono = BigInt(anchor.monotonicUs), poisoned = false;
@@ -119,7 +130,12 @@ function timerBudget(scope, clock) {
     if (s.wallMs < lastWall || m < lastMono) { poisoned = true; fail('CLOCK_CHANGED'); }
     lastWall = s.wallMs; lastMono = m; return { wall: s.wallMs, mono: m };
   }
-  function left(wall, mono) { const s = now(), ms = Math.min(wall - s.wall, Number(mono - s.mono) / 1000); if (ms <= 0) fail('EXPIRED'); return ms; }
+  function left(wall, mono) {
+    const s = now(), cap = window?.cutoff();
+    const w = cap && wall > cap.wall ? cap.wall : wall;
+    const m = cap && mono > cap.mono ? cap.mono : mono;
+    const ms = Math.min(w - s.wall, Number(m - s.mono) / 1000); if (ms <= 0) fail('EXPIRED'); return ms;
+  }
   return { T, monoT, now, left, before: () => left(T, monoT), observe: () => left(T + 70000, monoT + 70000000n) };
 }
 async function socketIdentity(file) {
@@ -319,7 +335,9 @@ async function prepareExecution({ registry, driver, prepareRoles, clock = sample
   const policy = nativeScope ? nativeScope.nativeProductPolicy(await nativeScope.readNativeProduct(registry)) : null;
   const cleanupMs = policy ? policy.cleanupMs : 60000, cleanupUs = BigInt(cleanupMs) * 1000n;
   const observationMs = policy ? policy.observationMs : 70000;
-  const scope = freeze(clone(await readRegisteredTerminalScope(registry))), budget = timerBudget(scope, clock), pinned = await pin(registry);
+  // Only the explicit native-product composition gets the 51s acceptance cap.
+  const window = nativeScope ? acceptanceWindow(nativeScope.NATIVE_ACCEPTANCE_WINDOW_MS) : null;
+  const scope = freeze(clone(await readRegisteredTerminalScope(registry))), budget = timerBudget(scope, clock, window), pinned = await pin(registry);
   if (!same(key(await processIdentity()), scope.owner.owner)) fail('OWNER_CHANGED');
   for (const n of [OFFER, CLAIM, RESULT, FINISH, CLOSED, 'event-channel-v1.json', 'event-received-v1.json']) if (await registry.read(n)) fail('OLD_STATE');
   budget.before(); const offer = freeze({ version: 1, executionId: crypto.randomUUID(), scopeHash: hash(scope), capability: crypto.randomBytes(32).toString('hex'), expiryEventId: crypto.randomUUID() });
@@ -391,8 +409,12 @@ async function prepareExecution({ registry, driver, prepareRoles, clock = sample
       const n = budget.now(); if (q.eventId !== offer.expiryEventId || q.reason !== 'expired' || n.wall < budget.T && n.mono < budget.monoT) fail('EXPIRY_NOT_REACHED');
     } else budget.before();
     used = true; busy = true; event = q;
-    const now = budget.now(); executionUntil = Math.min(now.wall + cleanupMs, budget.T + cleanupMs);
-    executionMono = now.mono + cleanupUs < budget.monoT + cleanupUs ? now.mono + cleanupUs : budget.monoT + cleanupUs;
+    // Trusted window start: the owner's own single-use event acceptance sample,
+    // anchored to clockAnchor; eventSchema.strict() admits no time/window field.
+    const now = budget.now(), cap = window?.open(now);
+    executionUntil = Math.min(now.wall + cleanupMs, budget.T + cleanupMs, cap ? cap.wall : Infinity);
+    const baseMono = now.mono + cleanupUs < budget.monoT + cleanupUs ? now.mono + cleanupUs : budget.monoT + cleanupUs;
+    executionMono = cap && cap.mono < baseMono ? cap.mono : baseMono;
     try {
       await check('execute');
       const publicationStart = budget.now();
@@ -486,8 +508,10 @@ async function prepareExecution({ registry, driver, prepareRoles, clock = sample
       try {
         stage = 'guard-exit'; await check('observe');
         if (native) {
-          const start = budget.now(), until = Math.min(start.wall + 5000, budget.T + observationMs), observeUs = BigInt(observationMs) * 1000n;
-          const mono = start.mono + 5000000n < budget.monoT + observeUs ? start.mono + 5000000n : budget.monoT + observeUs;
+          const start = budget.now(), cap = window?.cutoff(), observeUs = BigInt(observationMs) * 1000n;
+          const until = Math.min(start.wall + 5000, budget.T + observationMs, cap ? cap.wall : Infinity);
+          const baseMono = start.mono + 5000000n < budget.monoT + observeUs ? start.mono + 5000000n : budget.monoT + observeUs;
+          const mono = cap && cap.mono < baseMono ? cap.mono : baseMono;
           while (true) {
             budget.left(until, mono); let v;
             try { v = await bounded(signal => driver.inspect(scope.binding.guard, { signal }), 1000, 'observe'); }
