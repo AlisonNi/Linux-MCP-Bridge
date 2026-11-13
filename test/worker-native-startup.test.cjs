@@ -71,6 +71,46 @@ test('native startup: failed guard submission preserves the worker and controlle
   assert.equal((await f.info('controller')).bindingState, 'reserved'); assert.equal((await f.info('worker')).runtimeInstanceId, f.context.workerRuntimeInstanceId);
   assert.equal(result.cleanupVerified, false); assert.equal(await f.registry.read('bootstrap-complete.json'), null);
 });
+// DEV-COLLECT, 证据等级：本机受控注入（injected systemd-run / systemctl），非真实 systemd unit。
+// M3 真实证据只覆盖隔离合成角色退出后的 GC，不覆盖生产启动身份发现阶段。
+test('DEV-COLLECT: all three roles dispatch exactly one --collect as an option before the separator', async t => {
+  const f = await startupFixture(t), submitted = [];
+  f.beforeSubmit = (role, args) => { submitted.push({ role, args }); };
+  const result = await f.startup().start();
+  assert.equal(result.status, 'verified', JSON.stringify({ result,
+    refusals: Object.fromEntries(Object.entries(f.children).map(([role, child]) => [role, child.diagnostic()])) }));
+  assert.deepEqual(submitted.map(s => s.role), ['worker', 'controller', 'guard']);
+  const ledger = await f.registry.inspect();
+  for (const { role, args } of submitted) {
+    assert.equal(args[0], '--user', role + ': --user stays first');
+    assert.equal(args[1], '--collect', role + ': --collect is one systemd-run option');
+    assert.equal(args.filter(a => a === '--collect').length, 1, role + ': exactly one --collect');
+    const separator = args.indexOf('--');
+    assert.ok(separator > 1, role + ': separator still follows all options');
+    assert.ok(!args.slice(separator + 1).includes('--collect'), role + ': never a command argument');
+    assert.equal(args[separator + 1], process.execPath, role + ': execution target unchanged');
+    assert.ok(args.includes('--unit=' + ledger.entries.find(e => e.role === role).unit), role + ': UUID-derived unit unchanged');
+    assert.ok(args.includes('--property=KillMode=control-group') && args.includes('--property=NoNewPrivileges=yes') &&
+      args.includes('--property=UMask=0077') && args.some(a => a.startsWith('--property=RuntimeMaxSec=')), role + ': staged properties unchanged');
+  }
+});
+test('DEV-COLLECT: early-GC not-found during worker discovery stays unverified without replay or fabricated READY', async t => {
+  const f = await startupFixture(t);
+  f.beforeQuery = role => {
+    if (role === 'worker') Object.assign(f.props.worker, { LoadState: 'not-found', ActiveState: 'inactive',
+      InvocationID: '', MainPID: '0', ControlGroup: '' });
+  };
+  const startup = f.startup(), result = await startup.start();
+  assert.equal(result.status, 'unverified'); assert.equal(result.failureStage, 'worker-readiness');
+  assert.equal(result.startupRegisteredVerified, false); assert.equal(result.readyNotificationSent, false);
+  assert.equal(result.cleanupVerified, false); assert.equal(result.deploymentReady, false);
+  assert.equal(result.bound.worker, 'unknown');
+  assert.deepEqual(f.calls, ['worker'], 'no controller/guard dispatch, no reconstruction or retry');
+  assert.equal(await f.registry.read('bootstrap-complete.json'), null);
+  assert.equal(await f.registry.read('native-registration-request.json'), null);
+  await assert.rejects(startup.start(), /ALREADY_USED/);
+  assert.deepEqual(f.calls, ['worker']);
+});
 test('native startup: wrong worker PID refuses discovery before controls are submitted', async t => {
   const f = await startupFixture(t); f.beforeQuery = role => { if (role === 'worker') f.props.worker.MainPID = String(process.pid); };
   const result = await f.startup().start(); assert.equal(result.status, 'unverified'); assert.equal(result.failureStage, 'worker-readiness');

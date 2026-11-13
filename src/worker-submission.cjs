@@ -127,7 +127,7 @@ function commandArgs(spec, directory) {
     'TimeoutStartSec=1500ms', 'TimeoutStopSec=15s', 'RuntimeMaxSec=' + spec.runtimeMaxUs + 'us',
     'WorkingDirectory=' + directory, 'Environment=PATH=/usr/bin:/bin',
     'UnsetEnvironment=NODE_OPTIONS NODE_PATH LD_PRELOAD LD_LIBRARY_PATH BASH_ENV ENV'];
-  return ['--user', '--no-ask-password', '--no-block', '--unit=' + spec.unit,
+  return ['--user', '--collect', '--no-ask-password', '--no-block', '--unit=' + spec.unit,
     ...props.map(p => '--property=' + p), '--', process.execPath, ENTRY, directory];
 }
 function createNativeWorkerSubmitter({ registry, command, clock = sampleClock } = {}) {

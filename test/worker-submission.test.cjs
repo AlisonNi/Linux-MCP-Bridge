@@ -55,7 +55,18 @@ test('native submission: fixed v245 argv reserves activation time, preserves sho
   assert.deepEqual(args.slice(-4), ['--', process.execPath, ENTRY, f.directory]);
   assert.ok(args.includes('--user') && args.includes('--no-block') && args.includes('--unit=' + f.plan.unit));
   assert.ok(args.includes('--property=Type=exec')); assert.ok(args.includes('--property=RuntimeMaxSec=1000000us'));
-  assert.ok(!args.some(a => a.startsWith('--property=RuntimeMaxUSec='))); assert.ok(!args.includes('--collect'));
+  assert.ok(!args.some(a => a.startsWith('--property=RuntimeMaxUSec=')));
+  assert.equal(args.filter(a => a === '--collect').length, 1);
+  assert.deepEqual(args, [
+    '--user', '--collect', '--no-ask-password', '--no-block', '--unit=' + f.plan.unit,
+    '--property=Type=exec', '--property=KillMode=control-group', '--property=SendSIGKILL=yes',
+    '--property=Restart=no', '--property=UMask=0077', '--property=NoNewPrivileges=yes',
+    '--property=TimeoutStartSec=1500ms', '--property=TimeoutStopSec=15s',
+    '--property=RuntimeMaxSec=1000000us', '--property=WorkingDirectory=' + f.directory,
+    '--property=Environment=PATH=/usr/bin:/bin',
+    '--property=UnsetEnvironment=NODE_OPTIONS NODE_PATH LD_PRELOAD LD_LIBRARY_PATH BASH_ENV ENV',
+    '--', process.execPath, ENTRY, f.directory
+  ]);
   assert.ok(!JSON.stringify(calls).includes(f.workspace.token)); assert.equal(options.timeout, 1000);
   assert.equal(options.env.XDG_RUNTIME_DIR, '/run/user/' + process.getuid()); assert.equal(options.env.NODE_OPTIONS, undefined);
   for (const file of ['native-worker-request.json', 'native-worker-outcome.json'])
@@ -91,10 +102,13 @@ test('native submission: too little time, revoked config and changed workspace r
 });
 test('native submission: thrown, nonzero or malformed command outcomes remain uncertain and redact raw diagnostics', async t => {
   for (const value of [null, { stdout: '', stderr: '', exitCode: 1 }, { stdout: 'x'.repeat(4097), stderr: '' }, 'throw']) {
-    const f = await fixture(t); const secret = f.workspace.token;
-    const result = await createNativeWorkerSubmitter({ registry: f.registry, command: async () => {
+    const f = await fixture(t); const secret = f.workspace.token; const dispatched = [];
+    const result = await createNativeWorkerSubmitter({ registry: f.registry, command: async (exe, args) => {
+      dispatched.push({ exe, args });
       if (value === 'throw') throw new Error(secret); return value;
     } }).submit(f.plan);
+    assert.equal(dispatched.length, 1, 'DEV-COLLECT: failed or malformed submission is never retried');
+    assert.equal(dispatched[0].args.filter(a => a === '--collect').length, 1);
     assert.equal(result.status, 'unverified'); assert.equal(result.actionMayHaveCompleted, true);
     assert.ok(!JSON.stringify(result).includes(secret));
     assert.equal((await f.registry.read('native-worker-outcome.json')).status, 'unverified');
@@ -102,10 +116,13 @@ test('native submission: thrown, nonzero or malformed command outcomes remain un
   }
 });
 test('native submission: timeout, late ACK and external abort never re-dispatch or rewrite uncertain outcome', async t => {
-  const f = await fixture(t); let release, calls = 0;
-  const submitter = createNativeWorkerSubmitter({ registry: f.registry, command: () => { calls++; return new Promise(r => { release = r; }); } });
+  const f = await fixture(t); let release, calls = 0; const dispatched = [];
+  const submitter = createNativeWorkerSubmitter({ registry: f.registry, command: (exe, args) => {
+    calls++; dispatched.push(args); return new Promise(r => { release = r; });
+  } });
   assert.equal((await submitter.submit(f.plan)).status, 'unverified'); release(ack()); await new Promise(r => setImmediate(r));
   assert.equal((await f.registry.read('native-worker-outcome.json')).status, 'unverified'); assert.equal(calls, 1);
+  assert.equal(dispatched[0].filter(a => a === '--collect').length, 1);
   await assert.rejects(submitter.submit(f.plan), /ALREADY_USED/);
   const g = await fixture(t), abort = new AbortController();
   assert.equal((await createNativeWorkerSubmitter({ registry: g.registry, command: async () => { abort.abort(); return ack(); } })

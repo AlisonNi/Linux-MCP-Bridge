@@ -443,3 +443,30 @@ test('collection evidence: v1/v2 require original process absence and independen
     }
   }
 });
+
+// DEV-COLLECT terminal-branch compatibility. Evidence tier: 本机受控注入
+// (injected systemctl/cgroup observations), NOT a real systemd terminal state.
+// M3 real evidence (M-P2-NATIVE-GC-REAL-01) triggered only unit-collected (not-found);
+// the unit-retained terminal state and ActiveState=failed were NOT observed there (R7).
+test('DEV-COLLECT: collected and retained terminal branches both demand original PID/cgroup identity absence', async t => {
+  for (const hierarchy of ['systemd-v1', 'unified-v2']) {
+    for (const branch of ['unit-collected', 'unit-retained']) {
+      await t.test(hierarchy + '/' + branch, async t => {
+        const f = await fixture(t, hierarchy), e = f.entries.worker.observed, s = f.state.get(e.unit);
+        s.alive = false; s.residual = false;
+        if (branch === 'unit-collected') {
+          s.exists = false;
+          Object.assign(s.props, { LoadState: 'not-found', ActiveState: 'inactive', InvocationID: '', MainPID: '0', ControlGroup: '' });
+        } else {
+          Object.assign(s.props, { LoadState: 'loaded', ActiveState: 'failed', InvocationID: '', MainPID: '0', ControlGroup: '' });
+        }
+        const result = await f.driver().inspect(e);
+        assert.equal(result.unit, null);
+        assert.equal(result.groupEmpty, true);
+        assert.equal(result.lastInvocationId, e.invocationId);
+        assert.equal(result.evidence, branch === 'unit-collected' ? 'registered-identity-and-native-absence' : 'native-unit-and-empty-group');
+        assert.ok(f.calls.every(c => c.args[1] === 'show'), 'terminal inspection never submits a stop');
+      });
+    }
+  }
+});

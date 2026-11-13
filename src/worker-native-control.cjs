@@ -73,7 +73,7 @@ function createNativeControlSubmitter({ registry, role, command, clock = sampleC
           'TimeoutStartSec=' + spec.startupUs + 'us', 'TimeoutStopSec=' + (role === 'guard' ? '5s' : '15s'),
           'RuntimeMaxSec=' + runtimeUs + 'us', 'WorkingDirectory=' + registry.directory, 'Environment=PATH=/usr/bin:/bin',
           'UnsetEnvironment=NODE_OPTIONS NODE_PATH LD_PRELOAD LD_LIBRARY_PATH BASH_ENV ENV'];
-        const args = ['--user', '--no-ask-password', '--no-block', '--unit=' + spec.unit, ...props.map(p => '--property=' + p),
+        const args = ['--user', '--collect', '--no-ask-password', '--no-block', '--unit=' + spec.unit, ...props.map(p => '--property=' + p),
           '--', process.execPath, product ? path.join(__dirname, 'worker-native-role.cjs') : ENTRY, role, registry.directory];
         const result = await Promise.race([Promise.resolve().then(() => {
           if (abort.signal.aborted) fail('ABORTED');

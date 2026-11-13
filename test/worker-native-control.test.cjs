@@ -51,8 +51,22 @@ for (const role of ['controller', 'guard']) {
     assert.deepEqual(args.slice(-5), ['--', process.execPath, ENTRY, role, f.directory]);
     assert.ok(args.includes('--property=Type=' + (role === 'guard' ? 'notify' : 'exec')));
     assert.ok(args.includes('--property=NotifyAccess=' + (role === 'guard' ? 'main' : 'none')));
-    assert.ok(!JSON.stringify(calls).includes(f.workspace.token)); assert.equal(options.timeout, 1000);
     const spec = await f.registry.read('native-' + role + '-request.json');
+    assert.equal(args.filter(a => a === '--collect').length, 1);
+    assert.deepEqual(args, [
+      '--user', '--collect', '--no-ask-password', '--no-block', '--unit=' + spec.unit,
+      '--property=Type=' + (role === 'guard' ? 'notify' : 'exec'),
+      '--property=NotifyAccess=' + (role === 'guard' ? 'main' : 'none'),
+      '--property=KillMode=control-group', '--property=SendSIGKILL=yes', '--property=Restart=no',
+      '--property=UMask=0077', '--property=NoNewPrivileges=yes',
+      '--property=TimeoutStartSec=' + spec.startupUs + 'us',
+      '--property=TimeoutStopSec=' + (role === 'guard' ? '5s' : '15s'),
+      '--property=RuntimeMaxSec=' + spec.runtimeUs + 'us',
+      '--property=WorkingDirectory=' + f.directory, '--property=Environment=PATH=/usr/bin:/bin',
+      '--property=UnsetEnvironment=NODE_OPTIONS NODE_PATH LD_PRELOAD LD_LIBRARY_PATH BASH_ENV ENV',
+      '--', process.execPath, ENTRY, role, f.directory
+    ]);
+    assert.ok(!JSON.stringify(calls).includes(f.workspace.token)); assert.equal(options.timeout, 1000);
     assert.ok(spec.startupUs <= (Date.parse(f.context.deadline) - spec.dispatch.wallMs - 1505) * 1000);
     if (role === 'guard') assert.equal(spec.runtimeUs, 60000000);
     for (const kind of ['request', 'outcome']) assert.equal((await fs.stat(path.join(f.directory, 'native-' + role + '-' + kind + '.json'))).mode & 0o777, 0o600);
@@ -85,10 +99,14 @@ test('native control: no default command; arbitrary roles, plans and executable 
   await assert.rejects(startNativeControl('controller', f.directory), /ENTRY_INVALID/);
 });
 test('native control: concurrent submission is once-only and unknown acknowledgement never retries', async t => {
-  const f = await prepare(t, 'guard'); let calls = 0;
-  const make = () => createNativeControlSubmitter({ registry: f.registry, role: 'guard', command: async () => { calls++; throw new Error(f.workspace.token); } });
+  const f = await prepare(t, 'guard'); let calls = 0; const dispatched = [];
+  const make = () => createNativeControlSubmitter({ registry: f.registry, role: 'guard', command: async (exe, args) => {
+    calls++; dispatched.push(args); throw new Error(f.workspace.token);
+  } });
   const results = await Promise.allSettled([make().submit(f.plan), make().submit(f.plan)]);
-  assert.equal(calls, 1); assert.equal(results.filter(r => r.status === 'fulfilled').length, 1);
+  assert.equal(calls, 1); assert.equal(dispatched.length, 1);
+  assert.equal(dispatched[0].filter(a => a === '--collect').length, 1);
+  assert.equal(results.filter(r => r.status === 'fulfilled').length, 1);
   const result = results.find(r => r.status === 'fulfilled').value;
   assert.equal(result.status, 'unverified'); assert.equal(result.actionMayHaveCompleted, true); assert.ok(!JSON.stringify(result).includes(f.workspace.token));
   await assert.rejects(make().submit(f.plan)); assert.equal(calls, 1);
@@ -103,11 +121,14 @@ test('native control: revocation refuses submission and closes an already staged
   await assert.rejects(createNativeControlSubmitter({ registry: f.registry, role: 'controller', command() { throw new Error('MUST_NOT_RUN'); } }).submit(f.plan), /AUTHORIZATION_CHANGED/);
 });
 test('native control: late ACK stays unverified and cannot enter or recreate an endpoint', async t => {
-  const f = await prepare(t, 'guard');
-  const submitter = createNativeControlSubmitter({ registry: f.registry, role: 'guard', command: () =>
-    new Promise(resolve => setTimeout(() => resolve({ stdout: '', stderr: '' }), 1100)) });
+  const f = await prepare(t, 'guard'); const dispatched = [];
+  const submitter = createNativeControlSubmitter({ registry: f.registry, role: 'guard', command: (exe, args) => {
+    dispatched.push(args);
+    return new Promise(resolve => setTimeout(() => resolve({ stdout: '', stderr: '' }), 1100));
+  } });
   const result = await submitter.submit(f.plan);
   assert.equal(result.status, 'unverified'); assert.equal(result.readinessVerified, false);
+  assert.equal(dispatched.length, 1); assert.equal(dispatched[0].filter(a => a === '--collect').length, 1);
   const child = spawn(process.execPath, [ENTRY, 'guard', f.directory], { stdio: 'ignore' });
   assert.equal(await new Promise(resolve => child.once('exit', resolve)), 1);
   await assert.rejects(fs.lstat(path.join(f.directory, 'guard-control.sock')), { code: 'ENOENT' });
