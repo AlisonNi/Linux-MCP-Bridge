@@ -29,7 +29,7 @@ const GATES = Object.freeze([
     source: 'PROJECT_PLAN.md § M-P2-NATIVE-01 验收范围重评（N1–N8）；docs/WORKER_PRODUCT_CONTRACT.md § 8 C 层',
     blocking: true,
     evidenceTier: 'WPC-ACC-C1..C6（C 层原生证据；lab 证据不得升格，A/B 层不得替代）',
-    reason: 'C 层真实产品组合证据未取得；当前 submitter 未使用 --collect，51 秒内最坏失败收尾尚未证明；60/70 秒为上限而非必耗时，原生 stopTerminal 不依赖 allowStop；N4 方向性裁定已记录（A+C、拒绝 B，见 N8），N4-D 仅为当前临时冻结执行状态。完整 C3-B 未执行、未授权。' },
+    reason: 'C 层真实产品组合证据未取得；两个原生 submitter 已于 DEV-COLLECT 各加入恰好一次 --collect（代码层缺口已消除，真实产品组合证据仍缺），51 秒内最坏失败收尾尚未证明；60/70 秒为上限而非必耗时，原生 stopTerminal 不依赖 allowStop；N4 方向性裁定已记录（A+C、拒绝 B，见 N8），N4-D 仅为当前临时冻结执行状态。完整 C3-B 未执行、未授权。' },
   { id: 'M-P2-ROLLOUT-01', name: '日常入口与客户端验收', status: '仅设计评审，实施未授权；GATES 元数据已按 WPC 证据等级同步',
     source: 'PROJECT_PLAN.md § W9 里程碑依赖与路线图；docs/WORKER_PRODUCT_CONTRACT.md § 8 D 层',
     blocking: true,
@@ -79,7 +79,7 @@ function buildRolloutDesignReview() {
     gates: GATES,
     nonGoals: [
       '不执行完整 C3-B 三角色真实窗口，不放宽 51 秒绝对上限。',
-      '不修改生产时间常量、不开启 allowStop=true、不使用固定名 unit 且无 --collect 的窗口。',
+      '不修改生产时间常量、不开启 allowStop=true、不使用固定名 unit、不移除两个 submitter 已有的 --collect；历史 C3-B「无 --collect 窗口」禁令保持，代码层改造不构成真实窗口授权。',
       '不切换正式后端、不改变普通 Jobs 默认、不把 worker 变成默认后端。',
       '不安装持久 unit、不写 ~/.config/systemd/user/localbridge.service、不启用 linger、不开公网。',
       '不做真实 ChatGPT/Arena 实网联调，不做硬件/设备操作，不提交 Git。'

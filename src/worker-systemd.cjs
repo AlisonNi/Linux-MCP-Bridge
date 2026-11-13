@@ -54,9 +54,12 @@ function policy(unit, staged, nativeProduct = false) {
 }
 
 function createSystemdInstanceDriver({ registry, allowStop = false, guardSelfObservation = false, stagedGuardPolicy = false, nativeProduct = false, command = execute,
-  activationClock = sampleClock, readText = file => fs.readFile(file, 'utf8'), readdir = dir => fs.readdir(dir, { withFileTypes: true }) } = {}) {
+  startupAbortAdapter = false, startupAbortCommand = command, startupAbortQuery = command, activationClock = sampleClock,
+  readText = file => fs.readFile(file, 'utf8'), readdir = dir => fs.readdir(dir, { withFileTypes: true }) } = {}) {
   if (!isInstanceRegistry(registry) || typeof allowStop !== 'boolean' || typeof guardSelfObservation !== 'boolean' || typeof stagedGuardPolicy !== 'boolean' || typeof command !== 'function' ||
-      typeof nativeProduct !== 'boolean' || nativeProduct && !stagedGuardPolicy || typeof activationClock !== 'function' || typeof readText !== 'function' || typeof readdir !== 'function') fail('WORKER_SYSTEMD_OPTIONS_INVALID');
+      typeof nativeProduct !== 'boolean' || nativeProduct && !stagedGuardPolicy || typeof startupAbortAdapter !== 'boolean' ||
+      typeof startupAbortCommand !== 'function' || typeof startupAbortQuery !== 'function' ||
+      typeof activationClock !== 'function' || typeof readText !== 'function' || typeof readdir !== 'function') fail('WORKER_SYSTEMD_OPTIONS_INVALID');
   const controlVerifiers = new Map(), terminalStops = new WeakMap();
   const uid = process.getuid(); let busy = false, activationOwner, activationVerifier;
   async function operation(fn) {
@@ -96,12 +99,12 @@ function createSystemdInstanceDriver({ registry, allowStop = false, guardSelfObs
     }
     check(); return entry;
   }
-  async function query(expected, check, until, activation = false) {
+  async function query(expected, check, until, activation = false, via = command) {
     check(); const extra = stagedGuardPolicy && expected.unit.startsWith('localbridge-guard-v2-') ? [...EXTRA, ...STAGED] : [...EXTRA];
     if (activation) for (const key of [...STAGED, ...ACTIVATION]) if (!extra.includes(key)) extra.push(key);
     const args = ['--user', 'show', expected.unit, ...[...PROPERTIES, ...extra].flatMap(key => ['-p', key])];
     let output;
-    try { output = (await command('/usr/bin/systemctl', args,
+    try { output = (await via('/usr/bin/systemctl', args,
       { timeout: Math.max(1, Math.ceil(until - performance.now())), maxBuffer: 65536, encoding: 'utf8' })).stdout; }
     catch (e) {
       if (e.code !== 1 || typeof e.stdout !== 'string') fail('WORKER_SYSTEMD_QUERY_FAILED');

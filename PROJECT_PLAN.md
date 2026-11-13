@@ -1,6 +1,8 @@
 # LocalBridge Linux / RK3588 项目总计划与交接手册
 
-**2026-11-13 当前：M-P2-NATIVE-DEV-COLLECT-01 已交付两个原生 submitter 的 `--collect` 最小兼容改造与必要回归，结论「DEV-COLLECT 代码兼容完成」（仅限生产 argv 代码层与本机注入回归，不是真实 systemd 产品组合验收）。** 用户认可 M3 的 PASS（附 R7 限制）并单独批准 DEV-COLLECT；本批只改 `src/worker-submission.cjs:130` 与 `src/worker-native-control.cjs:76`，各在 `--user` 之后、`--no-ask-password` 之前加入恰好一次 `--collect`，其余参数、UUID 派生 unit、generationId/launchId、原身份、权限、RuntimeMaxSec、TimeoutStopSec、KillMode、NoNewPrivileges、UMask、环境隔离与一次性提交规则逐项不变；`src/worker-systemd.cjs` 及其他生产接口未改。新增/更新 4 个测试文件：`test/worker-submission.test.cjs`（完整 argv `deepEqual`、失败/超时一次性）、`test/worker-native-control.test.cjs`（controller/guard 完整 argv、并发/迟到 ACK 一次性）、`test/worker-systemd.test.cjs`（`unit-collected` / `unit-retained` 双终态分支，后者含 M3 未实测的 `ActiveState=failed`，标注证据等级为**本机受控注入**）、`test/worker-native-startup.test.cjs`（三角色组合各一次 `--collect`、早期 GC 身份发现失败保持 `unverified`）。**验证**：批次级统一定向回归按串行拆分两段执行，`test/*` 18 文件 **296/296** + 三个重负载文件 **41/41**，合计 **337/337、fail=0**；默认并发下 336/337、并发 4 下 334/337 的差额全是既有真实墙钟/真实子进程装配超时，串行复跑全绿，未放宽任何生产断言。`npm run check` exit0、`git diff --check` exit0、IDE 诊断 0。`p2-consistency-audit --audit` **11/12、ready=false、exit1**，唯一失败 `no-production-source-changes` 恰为本批两个未提交的 `src/` 改动；`test/p2-consistency-audit.test.cjs` **11/12**，唯一失败为其 CLI 用例要求 `--audit` exit0，两者都按用户裁定如实保留红色，未删检查项、未改判定逻辑、未通过提交 Git 刷绿。**`--collect` 工程缺口**：生产 submitter 代码层已消除，但生产 submitter 在真实 systemd 下的三角色组合行为仍无真实证据（本批不授权真实 unit），证据层未闭合。**M3 已取得的真实证据**：六个 generation `verified-exit`、`unit-collected` 分支、残留 PID 清空、换代旧 binding 拒绝、88 条命令全 exit0、业务 unit 前后 `unchanged=true`、最终资源清零；**仍未覆盖**：`unit-retained` 终态、`ActiveState=failed`、`cgroup.events/populated`、51 秒窗口上界、生产 submitter 真实组合、C1–C6 产品组合证据。**C1–C6 仍缺**：C1 产品组合下身份/归属拒绝性证据、C2「登记/notify ≠ 准入」的产品组合独立观察、C3 终止链 ACK/receipt/组观察齐全、C4 原生退出证明（尚无任何真实产品组合证据）、C5 原生撤权/到期/共同截止、C6 真实显式交接 `WPC-EV-02` 的守恒证据。**下一步最小验收任务**：`M-P2-NATIVE-PRODUCT-PAIR-01`（待单独点名授权），用本批已改造的两个生产 submitter 做一次隔离的三角色真实 systemd 组合提交，采集 C3/C4 所需的原 PID/cgroup/InvocationID 与退出回收证据，沿用 M3 的 UUID 隔离、身份预采集、51 秒观察窗与回退闸门；不触及公网/业务 unit/ROLLOUT。**边界**：8 条硬约束不变，未改 51 秒限制、原 `T`、`60000/5000/70000`、`allowStop=false`、Native permit/E2/owner/lease 权限模型、普通 Jobs 默认、`deploymentReady=false`；未创建/停止/kill/回收任何真实 unit，未操作公网、Tailscale Funnel、Cloudflare、linger 或 systemd 全局配置，未执行完整 C3-B/ROLLOUT/P3，未执行 Git `add`/`commit`/`push`。`M-P2-NATIVE-01` 仍未完成、`M-P2-ROLLOUT-01` 不进入实施、P3 不提前、普通 Jobs 仍是默认。详见专章。
+**2026-11-13 当前：M-P2-NATIVE-PRODUCT-PAIR-PREP-01 已收敛并正式裁定 BLOCKED，不批准真实三角色 Native 产品组合实验。** 直接原因：在 Worker/Controller/Guard 已部分启动、但原生 E2 execution/permit 尚未形成的失败路径中，生产代码不存在经过证明、符合既定授权且在 51 秒内有界的主动收尾方案——`createNativeStartup()` 已按 `worker→controller→guard` 经两个生产 submitter 提交真实 transient unit（`src/worker-native-startup.cjs:105-148`），E2 permit 只在此后的 `prepareNativeTerminalExecution()` 形成（`src/worker-native-product.cjs:21`），CLAIM / `lease.json` / publication 全在 `execute()` 内写入；`stopTerminal()` 需要合法 E2 execution/permit（`src/worker-systemd.cjs:311-336`），普通 `stop()` 默认被 `allowStop=false` 拒绝（`:340`）；生产角色自身失效检查与 systemd `RuntimeMaxSec`（上限 1800s / guard 60s）是被动生命周期，M3 合成 GC 的 PASS 不能替代生产三角色失败收尾，51 秒 Native Terminal 窗口起点 `S` 在 `execute()` 内、`createNativeStartup()` 前置启动全程在窗口之外。本批补齐五项交付：标记**未授权执行**的预期命令清单、`WPC-ACC-C1..C4` 独立证据矩阵、五类失败冻结与回退分析、完整隔离范围/资源上限/原 `T` 与 `S→W` 起点的区别、BLOCKED 最终裁定；不通过重命名实验、拆分窗口或降低证据等级改变结论，不为形成命令清单自行补充任何停止、kill 或清理路径。**本批仅改** `PROJECT_PLAN.md`、`scripts/c3b-window-plan.cjs`（`finding` / `unit-collection.effect` / `unit-collection.decisionRequired` 三处过时事实文字）、`scripts/rollout-design-review.cjs`（`GATES[M-P2-NATIVE-01].reason` / `nonGoals` 第 2 条两处过时事实文字），区分历史事实与当前状态；未改生产 `src/`、测试业务语义、检查逻辑、返回结构、授权字段、历史 C3-B 配置与禁止性约束。**验证**：定向回归 `node --test --test-concurrency=1 test/c3b-window-plan.test.cjs test/rollout-design-review.test.cjs` **21/21、fail=0、exit0**；`npm run check` **exit0**；`git diff --check` **exit0**；只读结构核对确认 `assessC3BWindow()` 的 `assessmentVersion=2` / `status=blocked-by-hard-constraints` / `feasibility=unverified` / `executionAuthorized=false` / `deploymentReady=false`、六条冲突 id/kind、`GATES` 的 id/blocking 与 `decision` 六项 false 全部不变。**边界**：未创建、启动、停止或回收任何真实 unit，未实施任何收尾机制，未操作公网 / linger / 业务 unit / ROLLOUT / P3，未执行 Git 写操作，未专门检查或修复 Git 状态（用户说明 GitHub 已在另一会话同步）；`deploymentReady=false`、`M-P2-NATIVE-01` 未完成、`M-P2-ROLLOUT-01` 不实施、P3 不提前、普通 Jobs 仍是默认。**当前主线**：`M-P2-NATIVE-PRODUCT-PAIR-01` 保持冻结；下一阶段只提出一个最小技术决策点「是否单独设计并授权 Native 启动期、E2 尚未形成时的受限失败收尾机制？」——本批不实施，该机制须保留原 Owner / 身份 / 代次 / 一次性操作 / 失败关闭 / 原 `T` 的安全要求，且不得默认获得与 E2 等价的终止权限。详见专章。
+
+**2026-11-13 前一批：M-P2-NATIVE-DEV-COLLECT-01 已交付两个原生 submitter 的 `--collect` 最小兼容改造与必要回归，结论「DEV-COLLECT 代码兼容完成」（仅限生产 argv 代码层与本机注入回归，不是真实 systemd 产品组合验收）。** 用户认可 M3 的 PASS（附 R7 限制）并单独批准 DEV-COLLECT；本批只改 `src/worker-submission.cjs:130` 与 `src/worker-native-control.cjs:76`，各在 `--user` 之后、`--no-ask-password` 之前加入恰好一次 `--collect`，其余参数、UUID 派生 unit、generationId/launchId、原身份、权限、RuntimeMaxSec、TimeoutStopSec、KillMode、NoNewPrivileges、UMask、环境隔离与一次性提交规则逐项不变；`src/worker-systemd.cjs` 及其他生产接口未改。新增/更新 4 个测试文件：`test/worker-submission.test.cjs`（完整 argv `deepEqual`、失败/超时一次性）、`test/worker-native-control.test.cjs`（controller/guard 完整 argv、并发/迟到 ACK 一次性）、`test/worker-systemd.test.cjs`（`unit-collected` / `unit-retained` 双终态分支，后者含 M3 未实测的 `ActiveState=failed`，标注证据等级为**本机受控注入**）、`test/worker-native-startup.test.cjs`（三角色组合各一次 `--collect`、早期 GC 身份发现失败保持 `unverified`）。**验证**：批次级统一定向回归按串行拆分两段执行，`test/*` 18 文件 **296/296** + 三个重负载文件 **41/41**，合计 **337/337、fail=0**；默认并发下 336/337、并发 4 下 334/337 的差额全是既有真实墙钟/真实子进程装配超时，串行复跑全绿，未放宽任何生产断言。`npm run check` exit0、`git diff --check` exit0、IDE 诊断 0。`p2-consistency-audit --audit` **11/12、ready=false、exit1**，唯一失败 `no-production-source-changes` 恰为本批两个未提交的 `src/` 改动；`test/p2-consistency-audit.test.cjs` **11/12**，唯一失败为其 CLI 用例要求 `--audit` exit0，两者都按用户裁定如实保留红色，未删检查项、未改判定逻辑、未通过提交 Git 刷绿。**`--collect` 工程缺口**：生产 submitter 代码层已消除，但生产 submitter 在真实 systemd 下的三角色组合行为仍无真实证据（本批不授权真实 unit），证据层未闭合。**M3 已取得的真实证据**：六个 generation `verified-exit`、`unit-collected` 分支、残留 PID 清空、换代旧 binding 拒绝、88 条命令全 exit0、业务 unit 前后 `unchanged=true`、最终资源清零；**仍未覆盖**：`unit-retained` 终态、`ActiveState=failed`、`cgroup.events/populated`、51 秒窗口上界、生产 submitter 真实组合、C1–C6 产品组合证据。**C1–C6 仍缺**：C1 产品组合下身份/归属拒绝性证据、C2「登记/notify ≠ 准入」的产品组合独立观察、C3 终止链 ACK/receipt/组观察齐全、C4 原生退出证明（尚无任何真实产品组合证据）、C5 原生撤权/到期/共同截止、C6 真实显式交接 `WPC-EV-02` 的守恒证据。**下一步最小验收任务**：`M-P2-NATIVE-PRODUCT-PAIR-01`（待单独点名授权），用本批已改造的两个生产 submitter 做一次隔离的三角色真实 systemd 组合提交，采集 C3/C4 所需的原 PID/cgroup/InvocationID 与退出回收证据，沿用 M3 的 UUID 隔离、身份预采集、51 秒观察窗与回退闸门；不触及公网/业务 unit/ROLLOUT。**边界**：8 条硬约束不变，未改 51 秒限制、原 `T`、`60000/5000/70000`、`allowStop=false`、Native permit/E2/owner/lease 权限模型、普通 Jobs 默认、`deploymentReady=false`；未创建/停止/kill/回收任何真实 unit，未操作公网、Tailscale Funnel、Cloudflare、linger 或 systemd 全局配置，未执行完整 C3-B/ROLLOUT/P3，未执行 Git `add`/`commit`/`push`。`M-P2-NATIVE-01` 仍未完成、`M-P2-ROLLOUT-01` 不进入实施、P3 不提前、普通 Jobs 仍是默认。详见专章。
 
 **2026-11-12 前一批：M-P2-NATIVE-GC-REAL-01 已完成一次有界隔离真实 systemd GC 实机验收，结论 PASS（附限制）；当时尚未实施 DEV-COLLECT 生产改造。** 用户正式有条件批准 M3，授权 G3.2 命令类型与五个 UUID transient 场景，禁止完整 C3-B、真实 Native 三角色产品组合、生产 submitter 改造、公网与业务 unit 操作。只读预检 7 项全通过（用户管理器 245.4-4ubuntu3.24、`lb-realpair-gc-*` 无遗留、`--collect` 支持、私有目录不存在、资源充足、cgroup hybrid 层级可读、业务 unit 在范围外）后才创建 unit。实验 UUID `be6427c835994f1aa80bbb18038716cc`，证据根 `/home/cat/.local/state/localbridge-linux/real-unit-gc-be6427c835994f1aa80bbb18038716cc`。**四个前置修正**已只落在本实验程序与本文档：一次性动作配额（`wx` 原子占位在执行命令前，ACK 丢失也视为消耗，回退不重停）、身份采集屏障（角色保持存活直到 `binding.json` 写妥才放行）、回收后证据分支（不假设 `ActiveState=failed`，分别实现 retained/collected，目录缺失不作单独成功证据）、每场景独立 `S_gc/W_gc` 与 `RuntimeMaxSec` 剩余预算（预算耗尽即中止，不把自动超时误判为停止结果）。**实测**：7 次 `systemd-run` 调用（含 1 次 `--help` 预检）与 4 次动作命令全部 exit0；每个 unit/generation 恰好 1 次动作、前缀外动作 0、禁止命令 0、回退 stop 0；六个 generation 全部 `verified-exit`，耗时 363/365/372/10674/647/379ms（最长为 `residual` 的 10.674s，真实观察到 `deactivating/final-sigterm` 下 2 个残留 PID 后被 SIGKILL 清空）；`generation` 两个 InvocationID 不同、旧 binding 被拒且旧 binding 下 0 次命令。**最终残留**：实验 unit 0、socket 0（6 个已 unlink）、cgroup 目录 0、角色进程 0；业务 unit 前后 `unchanged=true`。**独立只读核对**：GC 后 `systemctl --user show` 返回 exit0 且 `Id=<unit>`、`LoadState=not-found`、三属性全空，生产 `parseUnit()` 与 `inspect()` 的 `gone` 分支（`!alive && empty`，`cgroupEmpty()` 在层级仍挂载时把 ENOENT 视为空）与之兼容。**限制**：六场景终态全部为 `unit-collected`，`unit-retained` 终态未被真实触发；`ActiveState=failed` 未被观察；`cgroup.events/populated` 因目录被 GC 删除未能补采且未作成功依据；51 秒窗口上界未被实测（所有场景 ≤10.7s，`effectiveDeadline` 被 `RuntimeMaxSec=45` 截断）；合成单角色 `Type=exec`，**不等同于 C1–C6 完整产品组合验收**。**边界**：未改 51 秒限制、原 `T`、`60000/5000/70000`、`allowStop`、普通 Jobs 默认、`deploymentReady=false`；未改生产 `src/`、未执行完整 C3-B/正式 Worker 后端/ROLLOUT/P3/公网及业务 unit 操作/Git 写操作；未新增无关评审工具。`M-P2-NATIVE-01` 仍未完成。详见专章。
 
@@ -141,6 +143,104 @@
 - `npm run check`：exit0。没有运行全仓 `npm test`，不宣称历史 funnel/DIAG1/批量删除问题已解决。
 - 本批未改 `src/`、配置、8 条硬约束、普通 Jobs 默认或 deploymentReady；未执行真实 unit、公网、完整 C3-B、ROLLOUT、P3、Git 写操作。此前三处未提交成果以增量方式保留；新增修改见 RR-01..06。
 
+## M-P2-NATIVE-PRODUCT-PAIR-PREP-01：真实三角色产品组合验收准入准备（2026-11-13）
+
+> **正式裁定：BLOCKED。不批准真实三角色 Native 产品组合实验。** 直接原因：在 Worker/Controller/Guard 已部分启动、但原生 E2 execution/permit 尚未形成的失败路径中，当前尚无经过证明的、符合既定授权且在 51 秒内有界的主动收尾方案。本批为只读收敛与文档/静态文字同步，**未创建、启动、停止、回收任何真实 unit，未实施任何收尾机制，未改生产 `src/`**；不通过重命名实验、拆分窗口或降低证据等级改变结论。用户补充说明 GitHub 已在另一会话同步，本批不专门检查或修复 Git 状态、不执行 Git 写操作。
+
+### P1 授权缺口（六条源码核对，BLOCKED 依据）
+
+| # | 核对结论 | 源码依据 |
+|---|---|---|
+| 1 | `createNativeStartup()` 按 `['worker','controller','guard']` 顺序经两个生产 submitter 提交真实 transient unit（现各带一次 `--collect`），成功后 `native-startup-result.json` 固定 `snapshotOnly:true`、`readyNotificationSent:false`、`controllerAdmitted:false`、`cleanupVerified:false`；E2 execution/permit 只在此之后的 `prepareNativeTerminalExecution()` 形成，CLAIM / `lease.json` / ledger active / publication 全部在 `execute()` 内写入。**因此存在「三个真实 unit 已 active、E2 尚未形成」的真实窗口** | `src/worker-native-startup.cjs:105-148`；`src/worker-native-product.cjs:18-36`；`src/worker-terminal.cjs:332-345,385-423` |
+| 2 | `stopTerminal()` 是 `nativeProduct` 专属方法，动作前后都调 `verifyNativeTerminalAction(registry, execution, permit, expected, 'stop', {executionId, reason})`，要求原 `execution` 对象、原进程内 `permit` 与合法 E2 事件；无 permit 即不可用 | `src/worker-systemd.cjs:311-336` |
+| 3 | 普通 `stop()` 第 340 行 `if (!allowStop) return Promise.reject(new Error('WORKER_SYSTEMD_STOP_DISABLED'))`；默认 `allowStop=false` 恒拒，用户禁止开启 | `src/worker-systemd.cjs:338-356` |
+| 4 | 生产角色 `worker-native-role.cjs` / `worker-native-worker.cjs` 无 `gate.json` 自退出机制（全 `src/` 检索 0 命中），只有 owner 存活 / claim 剩余 / SIGTERM 等被动失效检查；`stagedUnitProperties` 的 `RuntimeMaxUSec` 由 `remainingMs` 派生，`LIMITS.windowMs=1800000`（30 min）、guard `RuntimeMaxUSec=60000000`（60 s）、普通角色 `TimeoutStopUSec=15000000`（15 s），product controller 的 `runtimeUs = startupUs + cleanupMs*1000` 可长于 51 s。`--collect` 只负责退出后卸载 unit，不触发停止。**属被动生命周期，不能替代 51 秒有界主动收尾证明** | `src/worker-systemd-policy.cjs:3-16`；`src/worker-native-control.cjs:56-61` |
+| 5 | M3 的 PASS 是**合成单角色 `Type=exec`** 的隔离 systemd GC 验收（`RuntimeMaxSec=45`、合成角色读 `gate.json` 自退出），既不含生产 submitter、三角色 `Type=notify` guard / `NotifyAccess=main`、真实登记/READY/准入/终止链，也不覆盖启动期失败路径。**不能替代生产三角色失败收尾** | M3 专章 R1–R9、D6；`scripts/real-unit-triple-check.cjs:39-65`（声明 `NOT the createNativeProduct combination`） |
+| 6 | 51 秒窗口 `acceptanceWindow(NATIVE_ACCEPTANCE_WINDOW_MS)` 只在 `prepareExecution(options, native=true)` 构造；起点 `S` 是 `execute()` 内 `used=true` 之后 `budget.now()` 的首个双时钟样本（`window?.open(now)`），`W=S+51s`。`createNativeStartup()` 的提交/进入/worker readiness/pair binding/registration 全程发生在 `S` 之前，**窗口不覆盖前置启动全程** | `src/worker-terminal.cjs:115-118,332-339,411-417`；`src/worker-native-product-scope.cjs` |
+
+**结论**：六条全部成立；`S` 之前的部分启动失败无法由 `stopTerminal()`（无 permit）或 `stop()`（默认禁用）合法收尾，也没有 ≤51 s 的已授权主动收尾机制，故维持 **BLOCKED**。
+
+### P2 交付 1：预期执行命令清单（**全部未授权执行**）
+
+> 以下仅为**预演清单**，说明未来单独授权时应点名的命令类型与取证顺序；本批不执行其中任何一条。生产 submitter 的 argv 取自当前源码 `src/worker-submission.cjs:124-131` 与 `src/worker-native-control.cjs:71-77`。占位符：`<UUID>` = `crypto.randomUUID()` 去连字符的 32 位小写十六进制；`<RUN_DIR>` = `$HOME/.local/state/localbridge-linux/real-unit-pair-<UUID>`；`<UNIT_ROLE>` = `lb-realpair-<UUID>-<role>.service`；`<NODE>` = `process.execPath`；`<MAIN_PID>` / `<CONTROL_GROUP>` / `<CGROUP_MOUNT>` 取自身份预采集。
+
+| 阶段 | 命令类型 | 状态 |
+|---|---|---|
+| 0 只读预检 | `systemctl --user show -p Version`；`systemctl --user list-units --all --no-legend --no-pager 'lb-realpair-*'`；`systemctl --user show <业务 unit> -p ActiveState -p MainPID`（只快照，不写入）；`id -u`；`cat /proc/sys/kernel/random/boot_id`；`cat /proc/self/mountinfo` | 未授权 |
+| 1 原 Owner 与测试 registry 生成 | 私有 700 `<RUN_DIR>`、600 证据文件、UUID 派生三 unit 名、原 Owner 身份六元组与原始绝对 `T`；由显式 owner-only `createNativeProduct()` 组合在进程内完成，无额外 CLI | 未授权 |
+| 2 三角色提交 | 每角色恰好一条 `systemd-run --user --collect --no-ask-password --no-block --unit=<UNIT_ROLE> --property=Type=... --property=NotifyAccess=... --property=KillMode=control-group --property=SendSIGKILL=yes --property=Restart=no --property=UMask=0077 --property=NoNewPrivileges=yes --property=TimeoutStartSec=... --property=TimeoutStopSec=... --property=RuntimeMaxSec=... --property=WorkingDirectory=<RUN_DIR> --property=Environment=PATH=/usr/bin:/bin --property=UnsetEnvironment=... -- <NODE> <ENTRY> <ROLE> <RUN_DIR>`；worker → `src/worker-native-worker.cjs`，controller/guard → `src/worker-native-role.cjs`；严格 `worker→controller→guard` 顺序 | 未授权 |
+| 3 身份预采集 | 每角色连续两次 `systemctl --user show <UNIT_ROLE> -p LoadState -p ActiveState -p SubState -p MainPID -p InvocationID -p ControlGroup -p Type -p NotifyAccess -p ExecMainStartTimestamp -p ActiveEnterTimestampMonotonic -p RuntimeMaxUSec -p TimeoutStopUSec`；`cat /proc/<MAIN_PID>/stat`、`/status`、`/cmdline`、`/cgroup`；`cat <CGROUP_MOUNT><CONTROL_GROUP>/cgroup.procs`；`cat /proc/sys/kernel/random/boot_id` | 未授权 |
+| 4 组合内阶段 | `createNativeStartup().start()` → `readNativeProduct()` → `prepareNativeTerminalExecution()` → `createLocalProductSession()`；E2 `execute()` 内由 guard 自身 MainPID 发 `READY=1`，manager 侧独立观察 `active/running` 且 `ActiveEnterTimestampMonotonic!==0`；准入只在 `src/worker-launch.cjs` 的 `driver.admit()` / `phase='admitted'` 判定。**均为进程内行为，无 shell 命令** | 未授权 |
+| 5 终止与回收 | **无已授权命令。** `stopTerminal()` 需合法 E2 execution/permit；`stop()` 默认被 `allowStop=false` 禁用；启动期 E2 未形成时两条路径都不可用。本批**不**补充裸 `systemctl stop`、裸 PID kill、`pkill`、`reset-failed`、实验 gate 自退出或任何变相清理路径 | **缺口 / BLOCKED** |
+
+禁止项（沿用 M3 与 `scripts/real-unit-triple-check.cjs`）：`daemon-reload`、`enable/disable`、`linger`、`set-property`、`reset-failed`、`scripts/lb start|stop|restart|panic`、固定名 unit、按裸名 kill、`pkill node`、公网 / Tailscale Funnel / Cloudflare、业务 unit 写操作、Git 操作、完整 C3-B、ROLLOUT / P3。
+
+### P3 交付 2：`WPC-ACC-C1..C4` 独立证据矩阵
+
+| 编号 | 通过条件（契约 § 8 C 层） | 当前已具备的本机 / lab 证据 | 缺少的真实产品组合证据 | 本批裁定 |
+|---|---|---|---|---|
+| C1 三角色身份与归属 | 真实 unit / `InvocationID` / `MainPID` / cgroup；同名换代、未知调用者、错误组一律不提交/不接管 | 本机注入：`test/worker-native-startup.test.cjs` 三角色 argv 与早期 GC `unverified`、`test/worker-systemd.test.cjs` 换代/替代代次拒绝；lab：`scripts/real-unit-triple-check.cjs` 三个 UUID unit 独立身份；M3 `generation` 场景旧 binding 拒绝（**合成单角色**） | `createNativeProduct` 组合下三个真实 unit 的六元组绑定，及同名换代 / 未知调用者 / 错误组拒绝在**同一代次**上的观察 | 未取得，不得升格 |
+| C2 READY 与准入 | 原 guard 发送 + manager 独立观察；登记成功或 notify 回调 ≠ READY 已接受 | 本机：`startupRegisteredVerified:true` 固定 `readyNotificationSent:false` / `controllerAdmitted:false` / `snapshotOnly:true`；M2-W5、DEV-COLLECT early-GC `unverified`；lab：合成 guard 由自身 MainPID 发 `READY=1` | 产品组合下 manager 侧 `active/running` + `ActiveEnterTimestampMonotonic!==0` 独立观察，并证明登记/notify 回调不等于准入 | 未取得，不得升格 |
+| C3 终止链与控制组排空 | 原进程退出 + cgroup 组空 + 外部核验；ACK / receipt / 组观察任一缺失即未核实 | 本机：`test/worker-systemd.test.cjs` `unit-collected` / `unit-retained` 双分支、M2-W7b/W8 残留组拒绝；M3 真实 `unit-collected`、残留 2 PID 清空、双 `show` 快照（**合成单角色**） | 产品组合下 ACK + receipt + 原 PID `/proc` 缺席 + 原 cgroup 递归空 + 外部核验 + 两次 `show` 快照齐全的终止链 | 未取得，不得升格 |
+| C4 原生退出证明 | `stopTerminal` 提交后的外部观察；`submitted=true` 不得单独宣布成功 | 本机：`{submitted:true, stopped:false}` 注入、`observeClosed()` 的 `verified:true, released:true` 断言、`unit-retained` / `unit-collected` 受控注入 | **真实产品组合证据完全缺失**：`stopTerminal` 提交后原 PID / 原 cgroup / 原 `InvocationID` 匹配的外部退出证明 | 未验收 |
+
+`WPC-ACC-C5`（owner 失效与共同截止）、`C6`（显式维护交接 `WPC-EV-02` 守恒）与 D 层入口/客户端证据**独立保留**，不由 C1–C4 推导；M3 合成 GC、启动登记成功、简单 `systemctl stop` 均不能等同 C3/C4 产品链路通过。C1–C4 的每一项都必须标为「真实产品组合」等级，lab 与本机注入证据不得升格。
+
+### P4 交付 3：失败冻结与回退分析
+
+| 场景 | 冻结规则 | 可保留的只读证据 | 收尾结论（BLOCKED 下） |
+|---|---|---|---|
+| 启动失败（任一角色 `submit` / `entered` / readiness 未核实） | 立即 `abort.abort()`，写 `native-startup-result.json` 为 `status=unverified`、`failureStage`、`startupRegisteredVerified=false`；不再提交后续角色、不重试、不重建 Owner | 已提交角色的 `queueAcknowledged` ACK、`attempted` 列表、失败阶段码 | 已 active 的真实 unit **无合法 E2 permit**，`stopTerminal()` 不可用、`stop()` 默认禁用 → **冻结并报告 `cleanupVerified=false`**，不补裸 stop/kill |
+| Owner 死亡 | 组合链失去原进程内 permit；不重建 permit、不接管、不放行准入 | 原 Owner 六元组、`clockAnchor`、原 `T`、私有 600 证据 | 同上；被动 `RuntimeMaxSec` / 原 `T` 自然归零**不**作为有界主动收尾证据 |
+| E2 未形成（本批核心阻塞） | 三个 unit 可能已 active，但 CLAIM / `lease.json` / publication 尚未在 `execute()` 内写入；冻结全部新入口与新 run，只处理仍可核实的当前 generation | 三角色 `show` 快照、`InvocationID` / `MainPID` / `ControlGroup`、`/proc` 与 cgroup 读取、unit 与进程归属清单 | **无已授权、合法、有界收尾路径**：不得用 `allowStop=true`、裸 `systemctl stop`、裸 PID kill、`pkill`、`reset-failed`、实验 `gate.json` 或按裸 unit 名批量清理绕过；保持 `cleanupVerified=false`，等待单独授权的收尾机制 |
+| ACK 丢失 / 结果不明 | 一次性 `wx` 配额在执行命令前原子占用，ACK 丢失即视为已消耗；不二次 stop、不重放、不续期 | 配额文件、命令记录、`action-unknown` 冻结记录、补采的 `show` / PID / cgroup 快照 | 同上；归属不明即停止自动清理 |
+| 残留组 / 换代混淆 | 原 PID 仍在或原 cgroup 非空即拒绝判为清理完成；新旧 `InvocationID` 不匹配即冻结全部停止，绝不按裸 unit 名清理替换代次 | 原 PID `/proc`、cgroup `cgroup.procs`、两次 `show` 快照、原 `InvocationID` | 同上；`unit not-found`、`MainPID=0`、cgroup 目录不存在三者均不得作为单独成功证据 |
+
+通用回退边界：只清理本次 UUID 前缀、身份六元组核实一致、且位于 `<RUN_DIR>` 内、摘要匹配的资源；不触碰业务 unit、Tailscale 身份、其他 job、全局配置、linger、公网规则；不可核实的清理保持 `unverified` 并保存在私有 600 证据中，不自动公开、重启、续期或重放。**上述任何场景都没有可执行的停止类命令，正是 BLOCKED 的实质。**
+
+### P5 交付 4：隔离范围、资源上限、原 `T` 与 51 秒窗口起点的区别
+
+| 维度 | 范围 / 上限 |
+|---|---|
+| unit | 最多 3 个 UUID transient unit（`lb-realpair-<UUID>-{worker,controller,guard}.service`），每角色恰好一次提交、`--collect` 各一次、`Restart=no`、`KillMode=control-group`、`SendSIGKILL=yes`、`UMask=0077`、`NoNewPrivileges=yes`；无固定名、无持久 unit、无 `[Install]`、无 `daemon-reload`、无 `enable/disable` |
+| 身份 | 每角色 `unit / InvocationID / MainPID / ControlGroup / startTimeTicks / bootId / uid` 七元组预采集，两次 `show` 快照；换代即冻结 |
+| 文件 / socket / 端口 | 单个私有 700 `<RUN_DIR>`（`~/.local/state/localbridge-linux/` 下），全部证据 600；私有 Unix socket（`worker.sock`、`native-product-*.sock`）与私有 loopback MCP 子端口**仅在本 run 内**且退出后独立核验；workspace 固定为 `<RUN_DIR>`；不写 `~/.config/systemd/user` |
+| 网络 / 系统 | `Environment=PATH=/usr/bin:/bin` + `UnsetEnvironment=NODE_OPTIONS NODE_PATH LD_PRELOAD LD_LIBRARY_PATH BASH_ENV ENV`；无公网、无 Tailscale Funnel / Cloudflare、无 linger、无业务 unit 写操作、无 systemd 全局配置变更 |
+| 动作配额 | 每 unit 全程最多一次停止类动作（`wx` 原子占位、ACK 丢失也消耗）；**本批为 0 次**，因为无合法 E2 permit |
+| 观察窗 | 51 秒绝对上限（沿用 M3 / C3-B 窗口）；`guard RuntimeMaxUSec=60000000`、普通角色 `TimeoutStopUSec=15000000` 属生产属性，不受该观察窗缩短 |
+| 业务隔离 | 业务 unit `localbridge.service` / `localbridge-tailscaled.service` 只做前后只读快照，要求 `unchanged=true` |
+
+**三种时间基准不得混同**：
+- **原 `T`** = `Date.parse(scope.binding.deadline)`（源自 `registry.context.deadline`）：本次授权的**绝对墙钟截止**，全程不变；`RuntimeMaxUSec` 由 `T - now` 派生，上限 `LIMITS.windowMs=1800000`（30 min）。
+- **`S` / `W`** = E2 `execute()` 内 `used=true` 后 `budget.now()` 首个双时钟样本 / `S + 51000ms`：M1/M2 的 **Native Terminal 51 秒绝对帽**，只收紧不延长，且**只在 `prepareExecution(native=true)` 构造**，起点在启动/登记之后。
+- **`S_gc` / `W_gc`** = M3 隔离实验每场景独立观察窗（`LIMIT_MS=51000`，被 `RuntimeMaxSec=45` 截断），属合成角色实验，与前两者无继承关系。
+
+因此「51 秒窗口」既不是原 `T`，也不覆盖 `createNativeStartup()` 的前置启动全程；部分启动失败发生在 `S` 之前，窗口对其无任何约束力。
+
+### P6 交付 5：BLOCKED 最终裁定与直接阻塞原因
+
+**裁定：BLOCKED。** 不批准真实三角色 Native 产品组合实验；本批不申请、不获得任何真实 unit 操作权限，**不产生 READY 结论**（READY 仅表示「可申请一次真实验收授权」，本批连该前提也未满足）。
+
+**直接阻塞原因**：`createNativeStartup()` 可能已提交并运行三个真实 unit，而 E2 execution/permit 尚未形成；此时生产代码没有任何经过证明的、符合既定授权且在 51 秒内有界的主动收尾方案：`stopTerminal()` 需要合法 E2 permit、`stop()` 默认被 `allowStop=false` 禁用、生产角色自身失效检查与 systemd `RuntimeMaxSec` 是被动生命周期、M3 合成 GC 结果不可替代生产三角色失败收尾、51 秒 Native Terminal 窗口不覆盖前置启动全程。
+
+**不得通过以下方式改变结论**：重命名实验（把三角色组合改称隔离 lab）、拆分窗口（把启动期与终止期拆成两个 51 秒）、降低证据等级（用本机注入 / M3 合成证据顶替 C1–C4）、`allowStop=true`、裸 PID kill、按裸 unit 名批量停止、扩大停止权限或临时借用实验 gate 自退出。`deploymentReady=false`、`M-P2-NATIVE-01` 未完成、`M-P2-ROLLOUT-01` 不实施、P3 不提前、普通 Jobs 仍是默认。
+
+### P7 本批实际改动与验证
+
+| 文件 | 改动 |
+|---|---|
+| `PROJECT_PLAN.md` | 新增本章、更新顶部当前状态 / 当前主线 / BLOCKED 原因 / 下一阶段候选；同步 D8「历史文案过时」登记、G3.3 与 W9 表格的时点注记 |
+| `scripts/c3b-window-plan.cjs` | 仅修 `assessC3BWindow()` 的 `finding`、`unit-collection.effect`、`unit-collection.decisionRequired` 三处过时事实文字；`assessmentVersion:2`、`status`、`feasibility`、`executionAuthorized`、`deploymentReady`、六条冲突 id/kind、返回结构、检查逻辑、历史 `--plan`（`collect:false` / 命令清单）与全部禁止性约束**不变** |
+| `scripts/rollout-design-review.cjs` | 仅修 `GATES[M-P2-NATIVE-01].reason` 与 `nonGoals` 第 2 条过时事实文字；`decision` 六项 false、`GATES` id/status/blocking/evidenceTier、`runRolloutReadinessCheck()`、返回结构与全部禁止性约束**不变** |
+
+**验证（实际结果）**：定向回归 `node --test --test-concurrency=1 test/c3b-window-plan.test.cjs test/rollout-design-review.test.cjs` **21/21、fail=0、exit0**；`npm run check` **exit0**（覆盖两个被修订脚本）；`git diff --check` **exit0**；只读结构核对输出确认 `assessmentVersion=2`、`status=blocked-by-hard-constraints`、`feasibility=unverified`、`executionAuthorized=false`、`deploymentReady=false`、六条 `unit-collection/…` 冲突分类、`GATES` 的 `M-P2-NATIVE-01:true` / `M-P2-ROLLOUT-01:true`、`decision` 六项全 false、`nonGoals=5`、`reviewOnly=true`、`implementationAuthorized=false` 全部不变。`p2-consistency-audit --audit` 只读复核 **12/12、`ready=true`、`sourceChanges=[]`**（顶部当前状态段落格式、过度宣称、批次编号、文档链接等检查项均通过）；IDE 诊断 0 条。未运行真实 unit、未运行全仓 `npm test`（本批改动仅文档与静态文字，定向回归已覆盖）；未专门检查或修复 Git 状态、未执行 Git 写操作。
+
+### P8 下一阶段唯一最小技术决策点
+
+> **「是否单独设计并授权 Native 启动期、E2 尚未形成时的受限失败收尾机制？」**
+
+该决策点只问「是否启动该机制的设计与授权评审」，不含实施。若获批准，机制必须保留：① 原 Owner 身份与 `clockAnchor` 绑定；② `InvocationID` / `MainPID` / `ControlGroup` / `bootId` / `startTimeTicks` 身份六元组与代次校验；③ `wx` 一次性动作配额与 ACK 丢失即消耗；④ 失败关闭、未知状态保持 `unverified`、不重放 / 不续期 / 不重试；⑤ 原 `T` 不变且不得延长；⑥ 51 秒内有界且可外部核验。**不得默认获得与 E2 等价的终止权限**：不得复用 `permit`、不得打开 `allowStop`、不得把启动期收尾变成任意 unit 的通用停止入口。本批**不实施该机制、不运行真实 unit**；在该决策点明确之前，`M-P2-NATIVE-PRODUCT-PAIR-01` 保持冻结；`M-P2-NATIVE-01` 仍未完成，C1–C6 与 D 层证据缺口全部保留。
+
 ## M-P2-NATIVE-DEV-COLLECT-01：原生 submitter 的 `--collect` 最小兼容改造（2026-11-13）
 
 > 用户正式决策：认可 `M-P2-NATIVE-GC-REAL-01` 的 **PASS（附 R7 限制）** 作为隔离合成 systemd GC 验收的阶段性结论，批准进入 DEV-COLLECT 的最小生产代码改造。**本批只批准两个原生 submitter 的 `--collect` 兼容及必要回归**，不批准真实 unit 再次实验、完整 Native 产品组合验收、正式后端接入或其他生产功能改造。结论仅限「DEV-COLLECT 代码兼容完成／部分完成／阻塞」三选一。
@@ -226,7 +326,7 @@
 
 ### D8 遗留项与下一步最小验收任务
 
-- **历史文案过时（本批按授权范围未改）**：`scripts/c3b-window-plan.cjs:87/91/92` 与 `scripts/rollout-design-review.cjs:32/82` 仍写「Current submitters omit --collect」「当前 submitter 未使用 --collect」「无 --collect 的窗口」。这些是实施前的时点描述，现已与生产代码不一致；本批授权明确不含 scripts/评估脚本改动，相关回归 21/21 通过，故只在此如实登记，留待后续单独批准同步，不擅自改写决策元数据。
+- **历史文案过时（已在 `M-P2-NATIVE-PRODUCT-PAIR-PREP-01` 按单独授权同步）**：`scripts/c3b-window-plan.cjs:87/91/92` 与 `scripts/rollout-design-review.cjs:32/82` 曾写「Current submitters omit --collect」「当前 submitter 未使用 --collect」「无 --collect 的窗口」，均为 DEV-COLLECT 实施前的时点描述。当时本批授权明确不含 scripts/评估脚本改动，故只如实登记；后续按 `M-P2-NATIVE-PRODUCT-PAIR-PREP-01` 的单独授权仅修正这 5 处事实性文字并区分历史事实与当前状态，`assessC3BWindow()` 的返回结构/冲突分类/授权字段、`GATES` 的 id/status/blocking/evidenceTier、历史 `--plan` 的 `collect:false` 与完整 C3-B 禁止性约束均保持不变，相关定向回归 21/21 通过。详见 P7。
 - **审计红色**：`no-production-source-changes` 因本批两个未提交 `src/` 改动失败，与其审计测试 CLI 用例的 1 项失败同源；按裁定保留，待用户在合适批次决定提交或另行处置。
 - **下一步最小 Native 产品验收任务**：`M-P2-NATIVE-PRODUCT-PAIR-01`（**待用户单独点名授权，本批不执行**）——用本批已改造的两个生产 submitter 做**一次**隔离的三角色（worker + controller + guard）真实 systemd 组合提交，沿用 M3 的 UUID transient unit 命名、身份六元组预采集、`wx` 一次性动作配额、51 秒观察窗、`unit-retained`/`unit-collected` 双分支、目录缺失不作单独证据、归属不明即停止自动清理的闸门；目标是补齐 C3/C4 所需的原 PID / cgroup / InvocationID 与退出回收证据，并明确 C1/C2 的拒绝性观察点。范围不含公网、业务 unit、Tailscale Funnel/Cloudflare、linger、systemd 全局配置、完整 C3-B、ROLLOUT、P3 或正式后端切换。
 - **保持的安全边界**：未改 51 秒限制及原 `T`、`60000/5000/70000`、`allowStop=false`、Native permit/E2/owner/lease 权限模型、普通 Jobs 默认、`deploymentReady=false`、原有失败关闭/未知状态保留/不重放行为；`M-P2-NATIVE-01` 未完成、`M-P2-ROLLOUT-01` 不实施、P3 不提前。
@@ -423,7 +523,7 @@ systemctl --user kill --signal=SIGKILL --kill-who=main <UNIT>     # 仅 failed �
 
 所有 `systemctl` 均为 `--user`；**禁止** `daemon-reload`、`enable/disable`、`linger`、`reset-failed`、`set-property`、`scripts/lb start|stop|restart|panic`、`pkill`、按裸名 kill、Git 操作、公网/隧道操作。命令须整批写入授权申请，用户批准具体命令与维护窗口后方可执行。
 
-**G3.3 `--collect` 的具体方式**：只在创建时给 `systemd-run --user` 加 `--collect`（与 `scripts/real-unit-pair-check.cjs:25` 的 `pairProperties` 一致），让管理器在 unit 退出后卸载该 transient unit；不额外设置 `CollectMode`，不手工触发 GC，不 `daemon-reload`。这会使 `LoadState=not-found`、`InvocationID`/`MainPID`/`ControlGroup` 可能被清空，正是要测的证据丢失条件。对照事实：生产 `src/worker-submission.cjs` 的 `commandArgs()` 与 `src/worker-native-control.cjs` 的 `args` **当前都不含 `--collect`**；M3 只研究其后果，**不改这两处生产代码**。
+**G3.3 `--collect` 的具体方式**：只在创建时给 `systemd-run --user` 加 `--collect`（与 `scripts/real-unit-pair-check.cjs:25` 的 `pairProperties` 一致），让管理器在 unit 退出后卸载该 transient unit；不额外设置 `CollectMode`，不手工触发 GC，不 `daemon-reload`。这会使 `LoadState=not-found`、`InvocationID`/`MainPID`/`ControlGroup` 可能被清空，正是要测的证据丢失条件。对照事实：生产 `src/worker-submission.cjs` 的 `commandArgs()` 与 `src/worker-native-control.cjs` 的 `args` **在 2026-11-12 本方案时点都不含 `--collect`**；M3 只研究其后果，**不改这两处生产代码**。（当前口径注记：两个 submitter 已于 2026-11-13 `M-P2-NATIVE-DEV-COLLECT-01` 各加入恰好一次 `--collect`，见 D2；本 G3 历史方案及其「不改生产代码」结论按原文保留，历史 C3-B 配置与禁止性约束未被改写。）
 
 **G3.4 隔离范围**：
 
@@ -1213,11 +1313,11 @@ P3 / Release（继续依赖 P2 必要门槛，不提前）
 |---|---|---|---|
 | `M-P2-PRODUCT-03` | 本机实验已完成（历史） | 保留实现与回归记录，作为本机证据，不改结论 | 已完成 |
 | **`M-P2-WORKER-CONTRACT-01`** | **已完成**：契约文档已交付；`C1`/`C2` 已实施并回归，`C3`/`C4` 重评后判定不必改造 | 正式确定产品定位；完成生命周期状态及恢复契约；明确维护交接前置条件与失败处理；明确普通 Jobs 与 Worker 职责边界；对现有模块做复用/保留/重构/非目标分类；建立符合新承诺的验收矩阵。交付物以独立契约文档、模块映射与 A–D 四层验收矩阵为主，已落地 | 本次决策已落地即可启动；不依赖真实 unit 或公网窗口 |
-| `M-P2-NATIVE-01` | **父里程碑未完成**；**验收范围重评已交付**（见专章）；历史实现与验收记录全部保留 | 原六项已逐项重评：身份/READY/终止链保留并收窄对象，owner 失效拆分为拒绝性证据保留与恢复目标移出，维护交接限定为显式 `WPC-EV-02`，两类公网入口移至 ROLLOUT D 层；新 C 层 `WPC-ACC-C1..C6` 范围与强制证据等级规则已定。当前 submitter 未使用 --collect、51 秒内最坏失败收尾尚未证明，完整 C3-B 禁止；纠偏及下一批候选见 R1–R4。N4 方向性裁定**已记录**（A+C、拒绝 B，见 N8），`N4-D` 为当前临时冻结执行状态 | 仅当重评章节 N5 的四条完成标准全部满足、且任何真实 unit 操作均取得单独授权后才可考虑标记完成；本批不得提前宣布通过 |
+| `M-P2-NATIVE-01` | **父里程碑未完成**；**验收范围重评已交付**（见专章）；历史实现与验收记录全部保留 | 原六项已逐项重评：身份/READY/终止链保留并收窄对象，owner 失效拆分为拒绝性证据保留与恢复目标移出，维护交接限定为显式 `WPC-EV-02`，两类公网入口移至 ROLLOUT D 层；新 C 层 `WPC-ACC-C1..C6` 范围与强制证据等级规则已定。2026-11-11 时点 submitter 未使用 --collect（该代码层缺口已于 2026-11-13 DEV-COLLECT 消除，C 层真实产品组合证据仍缺）、51 秒内最坏失败收尾尚未证明，完整 C3-B 禁止；纠偏及下一批候选见 R1–R4。N4 方向性裁定**已记录**（A+C、拒绝 B，见 N8），`N4-D` 为当前临时冻结执行状态 | 仅当重评章节 N5 的四条完成标准全部满足、且任何真实 unit 操作均取得单独授权后才可考虑标记完成；本批不得提前宣布通过 |
 | `M-P2-ROLLOUT-01` | 仅设计评审已完成（第十批），实施未授权 | 继续保持普通 Jobs 默认、Worker 显式选择、不静默迁移正在执行的普通 Jobs、不自动回退与重放；Cloudflare 与 Funnel 两类入口分别核验；外网关闭及撤销必须有独立证据 | 新契约明确 + 必要的真实原生能力验收完成 + 单独授权 |
 | `P3` / Release | 排在 P2 之后 | 继续依赖 P2 必要门槛，不因本次产品语义调整提前 | P2 门槛完成 |
 
-**当前主线与下一步（2026-11-12）**：CONTRACT 与验收范围重评已交付；`M-P2-REVIEW-REPAIR-01` 已完成事实纠偏和本机研究。后续按 R3/R4 在 collection 适配或失败边界研究之间分配研发投入，之后才可能形成符合全部约束的真实产品组合验收候选。N5 与 NATIVE→ROLLOUT→P3 依赖不变，不重复已完成的契约/范围批次；`runRolloutReadinessCheck()` 未改。此前“物理不可能/无共同编排者/C4 因 allowStop 不可达”的错误事实不再作为当前路线图依据。
+**当前主线与下一步（2026-11-12）**：CONTRACT 与验收范围重评已交付；`M-P2-REVIEW-REPAIR-01` 已完成事实纠偏和本机研究。后续按 R3/R4 在 collection 适配或失败边界研究之间分配研发投入，之后才可能形成符合全部约束的真实产品组合验收候选。N5 与 NATIVE→ROLLOUT→P3 依赖不变，不重复已完成的契约/范围批次；`runRolloutReadinessCheck()` 未改。此前“物理不可能/无共同编排者/C4 因 allowStop 不可达”的错误事实不再作为当前路线图依据。**当前主线（2026-11-13）以顶部当前段与 `M-P2-NATIVE-PRODUCT-PAIR-PREP-01` 专章为准**：真实三角色产品组合验收准入已裁定 BLOCKED，`M-P2-NATIVE-PRODUCT-PAIR-01` 冻结；下一阶段唯一决策点为「是否单独设计并授权 Native 启动期、E2 尚未形成时的受限失败收尾机制？」，本段 R3/R4 的历史分配方案不再作为当前执行依据。
 
 ### W10 现有模块映射（按实际代码核对）
 
