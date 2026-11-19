@@ -23,9 +23,10 @@ const { commandPolicy } = require('./command-policy.cjs');
 const { outputSchema, describeInputs } = require('./tool-schemas.cjs');
 const { installToolCalls } = require('./tool-calls.cjs');
 const { buildInfo } = require('./build-info.cjs');
+const { appOptions, effectiveConfigPath } = require('./worker-backend-optin.cjs');
 const { accessWindow, ACCESS_WINDOW_TOOLS } = require('./access-window.cjs');
 const { describeCommandRecovery } = require('./command-recovery.cjs');
-const VERSION = '0.5.2-dev';
+const VERSION = '0.5.2';
 
 function makeServer(workspace, active, audit, jobs, owner, desktop, runtimeInstanceId, getAccessWindow) {
   const backend = jobs.description ? jobs.description() : null;
@@ -384,13 +385,20 @@ function createApp({ configPath, audit, maxSessions = 24, publicGuard = null, co
     ...(commandBackend ? { handoffForMaintenance: () => close('handoff'), panicPrototype: () => close('panic') } : {}) };
 }
 async function start({ configPath = process.env.LOCALBRIDGE_CONFIG_PATH, auditPath = process.env.LOCALBRIDGE_AUDIT_PATH || defaultAuditPath(),
-  port = Number(process.env.LOCALBRIDGE_PORT ?? 6793), getServiceDeadline } = {}) {
-  const workspaces = await loadConfig(configPath);
+  port = Number(process.env.LOCALBRIDGE_PORT ?? 6793), getServiceDeadline, commandBackend = null } = {}) {
+  // Explicit opt-in only: with no backend, effectiveConfigPath() is the original
+  // configPath and every following line behaves exactly as before.
+  const effectiveConfig = effectiveConfigPath(configPath, commandBackend);
+  const workspaces = await loadConfig(effectiveConfig);
+  // A Worker backend is pinned to one private prototype workspace and cannot be
+  // combined with the short-lived public read-only guard.
+  if (commandBackend && workspaces.some(w => w.publicReadOnly))
+    throw new Error('WORKER_BACKEND_PUBLIC_GUARD_REFUSED');
   // loadConfig isolates entries whose root is unreachable. With none left there
   // is no usable credential: refuse loudly instead of dereferencing an empty
   // list or listening with a service that answers 404 to every MCP request.
   if (!workspaces.some(w => w.enabled)) {
-    const missing = await missingWorkspaceRoots(configPath).catch(() => []);
+    const missing = await missingWorkspaceRoots(effectiveConfig).catch(() => []);
     const cause = missing.length
       ? missing.length + ' configured root(s) unreachable (UNREACHABLE-ROOT: ' + missing.filter(m => m.enabled).map(m => m.id).join(', ') + ')'
       : 'all configured workspaces are disabled';
@@ -409,8 +417,8 @@ async function start({ configPath = process.env.LOCALBRIDGE_CONFIG_PATH, auditPa
   await audit.checkLocation(workspaces.map(w => w.root));
   await audit.record({ event: 'bridge.starting' });
   const publicWorkspace = workspaces.find(w => w.publicReadOnly) || null;
-  const bridge = createApp({ configPath, audit, getServiceDeadline, archiveDirectory: path.join(path.dirname(auditPath), 'jobs'), publicGuard: publicWorkspace ?
-    { id: publicWorkspace.id, root: publicWorkspace.root, deadline: Date.parse(publicWorkspace.expiresAt) } : null });
+  const bridge = createApp(appOptions({ configPath: effectiveConfig, audit, auditPath,
+    getServiceDeadline, publicWorkspace, commandBackend }));
   const http = await new Promise((resolve, reject) => {
     const server = bridge.app.listen(port, '127.0.0.1', () => resolve(server));
     server.once('error', reject);

@@ -13,7 +13,7 @@ const { createSystemdInstanceDriver } = require('../../src/worker-systemd.cjs');
 const { createNativeStartup } = require('../../src/worker-native-startup.cjs');
 const { readControlInfo } = require('../../src/worker-control-observation.cjs');
 const { stopFixtureProcess } = require('./worker-fixture-process.cjs');
-async function startupFixture(t, hierarchy = 'unified-v2', duration = 45000, { eventGuard = false, terminalRoles = false, productRoles = false, nativeProduct = false } = {}) {
+async function startupFixture(t, hierarchy = 'unified-v2', duration = 45000, { eventGuard = false, terminalRoles = false, productRoles = false, nativeProduct = false, startupAbortAdapter = false } = {}) {
   const base = await fs.mkdtemp(path.join(os.tmpdir(), '.lb-native-startup-'));
   const root = path.join(base, 'p'), directory = path.join(base, 's'), children = {}, props = {}, calls = [], queries = [];
   const trace = [], origin = process.hrtime.bigint(); let droppedTrace = 0;
@@ -42,7 +42,8 @@ async function startupFixture(t, hierarchy = 'unified-v2', duration = 45000, { e
   const prefix = `/user.slice/user-${uid}.slice/user@${uid}.service/app.slice/`;
   const mount = hierarchy === 'unified-v2' ? '/sys/fs/cgroup' : '/sys/fs/cgroup/systemd';
   const groups = value => hierarchy === 'unified-v2' ? '0::' + value + '\n' : '1:name=systemd:' + value + '\n';
-  const f = { root, directory, registry, context, workspace, children, props, calls, queries, trace, record, observers, traceDropped: () => droppedTrace, beforeSubmit: null, afterSubmit: null, beforeQuery: null };
+  const f = { root, directory, registry, context, workspace, children, props, calls, queries, trace, record, observers, traceDropped: () => droppedTrace, beforeSubmit: null, afterSubmit: null, beforeQuery: null,
+    startupAbortAdapter, startupStops: [], startupStopped: new Set(), startupResidual: new Set(), startupStopRefusal: null, onStartupStop: null };
   const command = async (exe, args) => {
     if (nativeProduct && exe === '/usr/bin/systemctl') return f.nativeCommand(exe, args);
     if (exe !== '/usr/bin/systemd-run' || args[0] !== '--user') throw new Error('FIXTURE_EXEC_REFUSED');
@@ -84,7 +85,10 @@ async function startupFixture(t, hierarchy = 'unified-v2', duration = 45000, { e
     if (exe !== '/usr/bin/systemctl' || args[0] !== '--user' || args[1] !== 'show') throw new Error('FIXTURE_NATIVE_ACTION_REFUSED');
     const entry = (await registry.inspect()).entries.find(e => e.unit === args[2]); if (!entry || !children[entry.role]) throw new Error('FIXTURE_QUERY_REFUSED');
     await children[entry.role].ready; if (nativeProduct) await f.refreshNative?.(entry.role).catch(error => { f.queryFailure = error.code || error.message; throw error; }); queries.push(entry.role); await f.beforeQuery?.(entry.role);
-    return { stdout: Object.entries(props[entry.role]).map(([k, v]) => k + '=' + v).join('\n') + '\n', stderr: '' };
+    // After a startup-only stop the injected manager reports the unit collected.
+    const snapshot = f.startupStopped.has(entry.role) ? { ...props[entry.role], LoadState: 'not-found',
+      ActiveState: 'inactive', MainPID: '0', InvocationID: '', ControlGroup: '' } : props[entry.role];
+    return { stdout: Object.entries(snapshot).map(([k, v]) => k + '=' + v).join('\n') + '\n', stderr: '' };
   };
   const readText = async file => {
     if (nativeProduct && f.nativeRead) { const value = await f.nativeRead(file); if (value !== undefined) return value; }
@@ -92,14 +96,33 @@ async function startupFixture(t, hierarchy = 'unified-v2', duration = 45000, { e
     if (file === '/proc/self/mountinfo') return hierarchy === 'unified-v2' ? '32 20 0:24 / /sys/fs/cgroup rw - cgroup2 cgroup rw\n' : '32 20 0:24 / /sys/fs/cgroup/systemd rw - cgroup cgroup rw,name=systemd\n';
     if (file === mount + '/cgroup.procs') return process.pid + '\n';
     for (const [role, c] of Object.entries(children)) {
+      const stopped = f.startupStopped.has(role);
+      if (stopped && file === '/proc/' + c.child.pid + '/stat')
+        throw Object.assign(new Error('FIXTURE_STARTUP_PROCESS_GONE'), { code: 'ENOENT' });
       if (file === '/proc/' + c.child.pid + '/cgroup') return groups(prefix + props[role].Id);
-      if (file === mount + prefix + props[role]?.Id + '/cgroup.procs') return c.child.pid + '\n';
+      if (file === mount + prefix + props[role]?.Id + '/cgroup.procs')
+        return stopped && !f.startupResidual.has(role) ? '' : c.child.pid + '\n';
     }
     return fs.readFile(file, 'utf8');
   };
   const readdir = async file => { if (Object.values(props).some(p => file === mount + p.ControlGroup)) return []; throw new Error('FIXTURE_PATH_REFUSED'); };
   f.readText = readText; f.readdir = readdir; f.query = query;
-  f.driver = createSystemdInstanceDriver({ registry, command: nativeProduct ? async (...args) => { try { return await query(...args); } catch (error) { f.queryFailure = { code: error.code, name: error.name, detail: /^FIXTURE_[A-Z_]+$/.test(error.message) ? error.message : undefined }; throw error; } } : query, readText, readdir, stagedGuardPolicy: true, nativeProduct });
+  // Startup-only stop commands are fully separate from the E2 stop path: they
+  // never touch f.nativeCommand / f.stopCalls and never signal a real child.
+  f.startupStop = async (exe, args) => {
+    if (exe !== '/usr/bin/systemctl' || args.slice(0, 3).join(' ') !== '--user --no-block stop' || args.length !== 4)
+      throw new Error('FIXTURE_STARTUP_STOP_REFUSED');
+    const entry = (await registry.inspect()).entries.find(e => e.unit === args[3]);
+    if (!entry || !children[entry.role]) throw new Error('FIXTURE_STARTUP_STOP_REFUSED');
+    f.startupStops.push(entry.role);
+    if (f.startupStopped.has(entry.role)) throw new Error('FIXTURE_STARTUP_STOP_REPLAY');
+    if (f.startupStopRefusal) throw new Error(f.startupStopRefusal);
+    f.startupStopped.add(entry.role);
+    if (f.onStartupStop) await f.onStartupStop(entry.role, f.startupStops.length);
+    return { stdout: '', stderr: '' };
+  };
+  f.driver = createSystemdInstanceDriver({ registry, command: nativeProduct ? async (...args) => { try { return await query(...args); } catch (error) { f.queryFailure = { code: error.code, name: error.name, detail: /^FIXTURE_[A-Z_]+$/.test(error.message) ? error.message : undefined }; throw error; } } : query, readText, readdir, stagedGuardPolicy: true, nativeProduct,
+    ...(startupAbortAdapter ? { startupAbortAdapter: true, startupAbortQuery: query, startupAbortCommand: f.startupStop } : {}) });
   f.command = command; f.startup = (options = {}) => createNativeStartup({ registry, command, driver: f.driver, ...options });
   f.info = role => role === 'worker' ? new WorkerClient(path.join(directory, 'worker.sock'), workspace.token).call('info') : readControlInfo(path.join(directory, role + '-control.sock'), workspace.token);
   return f;

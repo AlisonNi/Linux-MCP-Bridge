@@ -15,6 +15,7 @@ const EXTERNAL_ACK = 'I_UNDERSTAND_BOUNDED_EXTERNAL_READ_ONLY_FUNNEL_TRIAL';
 const HELLO = 'LocalBridge synthetic Funnel acceptance\n中文与 emoji 🛠️\n';
 const { compareHealth } = require('./funnel-health-check.cjs');
 const { snapshotTrialSources, readProcess } = require('./funnel-trial-check.cjs');
+const { mkTempDir } = require('./lb-temp-root.cjs');
 let active = false;
 
 const ERROR_NAMES = new Set(['Error', 'TypeError', 'TimeoutError', 'AbortError', 'McpError', 'StreamableHTTPError', 'ZodError']);
@@ -335,8 +336,8 @@ async function runTrial({ ack, mode = 'automatic', port = 18794, windowMs = 4800
   try {
     if (signal?.aborted) throw new Error('TRIAL_STOPPED');
     report.provenance = await snapshotTrialSources();
-    // A private sibling of the source tree passes the real public-path preflight. Never accept a user/business root.
-    base = await fs.mkdtemp(path.join(path.dirname(path.resolve(__dirname, '..')), '.lb-funnel-trial-'));
+    // Fixed private scratch root inside $HOME (AGENTS.md §9); never pollute the project parent or $HOME root.
+    base = await mkTempDir('.lb-funnel-trial-');
     root = path.join(base, 'synthetic'); const privateDir = path.join(base, 'private');
     await fs.mkdir(root, { mode: 0o700 }); await fs.mkdir(privateDir, { mode: 0o700 });
     const skills = path.join(privateDir, 'empty-skills'); await fs.mkdir(skills, { mode: 0o700 });

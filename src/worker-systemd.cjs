@@ -40,12 +40,16 @@ function parse(textValue, unit, extra = EXTRA) {
   if (extra.some(key => !seen.has(key))) fail('WORKER_SYSTEMD_UNIT_UNVERIFIED');
   return result;
 }
+// systemd v245 adds the cgroup root slice as an implicit Requires=-.slice to
+// every transient user service. It is a hierarchy anchor, not a startable unit
+// that a stop could pull in; every other dependency stays refused.
+const ALLOWED_REQUIRES = Object.freeze(['basic.target', 'sysinit.target', '-.slice']);
 function policy(unit, staged, nativeProduct = false) {
   const guard = unit.Id.startsWith('localbridge-guard-v2-');
   if (unit.LoadState !== 'loaded' || unit.Transient !== 'yes' || unit.UnitFileState !== 'transient' ||
       unit.KillMode !== 'control-group' || unit.SendSIGKILL !== 'yes' || unit.Restart !== 'no' ||
       unit.NoNewPrivileges !== 'yes' || unit.UMask !== '0077' || unit.BindsTo || unit.PartOf ||
-      unit.Requires.split(/\s+/).filter(Boolean).some(name => !['basic.target', 'sysinit.target'].includes(name)) ||
+      unit.Requires.split(/\s+/).filter(Boolean).some(name => !ALLOWED_REQUIRES.includes(name)) ||
       duration(unit.TimeoutStopUSec) > (guard ? 5000 : 15000) || duration(unit.RuntimeMaxUSec) > (guard ? 60000 : nativeProduct && unit.Id.startsWith('localbridge-controller-v2-') ? 1845000 : 1800000))
     fail('WORKER_SYSTEMD_POLICY_UNVERIFIED');
   if (staged && guard && (unit.Type !== 'notify' || unit.NotifyAccess !== 'main' ||
@@ -68,7 +72,7 @@ function createSystemdInstanceDriver({ registry, allowStop = false, guardSelfObs
     const until = performance.now() + 1000;
     const check = () => { if (performance.now() >= until) fail('WORKER_SYSTEMD_TIMEOUT'); };
     try { return await fn(check, until); }
-    catch (e) { if (/^WORKER_SYSTEMD_[A-Z_]+$/.test(e.code || '')) throw e; fail('WORKER_SYSTEMD_UNVERIFIED'); }
+    catch (e) { if (/^WORKER_(SYSTEMD|STARTUP_ABORT)_[A-Z0-9_]+$/.test(e.code || '')) throw e; fail('WORKER_SYSTEMD_UNVERIFIED'); }
     finally { busy = false; }
   }
   async function scope(expected, check, stopLease = null) {
@@ -335,6 +339,77 @@ function createSystemdInstanceDriver({ registry, allowStop = false, guardSelfObs
           check(); await verify();
           // Submission acknowledged, NOT proof of process/group exit.
           return { matched: true, submitted: true, stopped: false };
+        });
+      }
+    } : {}),
+    ...(startupAbortAdapter ? {
+      // Startup-only, permit-gated adapter. It never calls stop(), never reads
+      // allowStop, and never becomes reachable from an MCP/Jobs path.
+      startupIdentity(unit, { permit } = {}) {
+        return operation(async (check, until) => {
+          if (typeof unit !== 'string' || !permit) fail('WORKER_SYSTEMD_STARTUP_IDENTITY_UNVERIFIED');
+          const probe = { unit };
+          const before = await query(probe, check, until, true, startupAbortQuery);
+          if (before.LoadState === 'not-found' && !before.InvocationID && before.MainPID === '0' && !before.ControlGroup)
+            return Object.freeze({ unit, absent: true, snapshotsMatch: true, evidence: 'startup-unit-absent' });
+          policy(before, stagedGuardPolicy, nativeProduct);
+          const pid = Number(before.MainPID);
+          if (!Number.isSafeInteger(pid) || pid <= 0 || pid === process.pid ||
+              !/^[a-f0-9]{32}$/.test(before.InvocationID || '') || typeof before.ControlGroup !== 'string' ||
+              !before.ControlGroup.startsWith(`/user.slice/user-${uid}.slice/user@${uid}.service/`) ||
+              !before.ControlGroup.endsWith('/' + unit)) fail('WORKER_SYSTEMD_STARTUP_IDENTITY_UNVERIFIED');
+          const self = await processIdentity(), own = parseGroups(text(await readText('/proc/self/cgroup')));
+          const identity = { unit, invocationId: before.InvocationID,
+            processIdentity: { pid, bootId: self.bootId, startTime: (await processIdentity(pid)).startTime },
+            controlGroup: before.ControlGroup, managerHierarchy: own.managerHierarchy, killMode: 'control-group' };
+          if (!own.managerPath || own.managerHierarchy !== identity.managerHierarchy ||
+              inside(own.managerPath, before.ControlGroup) || inside(before.ControlGroup, own.managerPath))
+            fail('WORKER_SYSTEMD_STARTUP_GROUP_UNVERIFIED');
+          const after = await query(probe, check, until, true, startupAbortQuery);
+          if (!same(before, after)) fail('WORKER_SYSTEMD_SNAPSHOT_CHANGED');
+          check();
+          return Object.freeze({ unit, absent: false, expected: Object.freeze(identity), snapshotsMatch: true,
+            evidence: 'startup-independent-show-and-process-identity' });
+        });
+      },
+      abortStartupUnit(expected, { permit } = {}) {
+        return operation(async (check, until) => {
+          const { verifyStartupAbort } = require('./worker-native-startup-abort.cjs');
+          await verifyStartupAbort(registry, permit, expected, 'stop');
+          const before = await query(expected, check, until, true, startupAbortQuery);
+          if (before.InvocationID !== expected.invocationId || before.ControlGroup !== expected.controlGroup ||
+              Number(before.MainPID) !== expected.processIdentity.pid) fail('WORKER_SYSTEMD_GENERATION_CHANGED');
+          const after = await query(expected, check, until, true, startupAbortQuery);
+          if (!same(before, after)) fail('WORKER_SYSTEMD_SNAPSHOT_CHANGED');
+          await verifyStartupAbort(registry, permit, expected, 'stop');
+          check();
+          // systemd v245 has no atomic expected-InvocationID stop. The quota is
+          // claimed by the caller BEFORE this command; a lost ACK never retries.
+          try {
+            const answer = await startupAbortCommand('/usr/bin/systemctl', ['--user', '--no-block', 'stop', expected.unit],
+              { timeout: Math.max(1, Math.ceil(until - performance.now())), maxBuffer: 4096, encoding: 'utf8' });
+            if (!answer || typeof answer.stdout !== 'string' || typeof answer.stderr !== 'string' || answer.signal ||
+                answer.exitCode !== undefined && answer.exitCode !== 0 || answer.code !== undefined && answer.code !== 0 ||
+                Buffer.byteLength(answer.stdout) + Buffer.byteLength(answer.stderr) > 4096) fail('WORKER_SYSTEMD_STOP_UNCERTAIN');
+          }
+          catch { fail('WORKER_SYSTEMD_STOP_UNCERTAIN'); }
+          check();
+          return Object.freeze({ matched: true, submitted: true, acknowledged: true, stopped: false,
+            evidence: 'startup-abort-submission-only' });
+        });
+      },
+      observeStartupAbort(expected, { permit } = {}) {
+        return operation(async (check, until) => {
+          if (!permit) fail('WORKER_SYSTEMD_STARTUP_IDENTITY_UNVERIFIED');
+          const before = await query(expected, check, until, true, startupAbortQuery);
+          const alive = await processAlive(expected, check), empty = await groupEmpty(expected, check);
+          const after = await query(expected, check, until, true, startupAbortQuery);
+          const absent = before.LoadState === 'not-found' && !before.InvocationID && before.MainPID === '0' && !before.ControlGroup;
+          const identityMatched = !before.InvocationID || before.InvocationID === expected.invocationId;
+          const snapshotsMatch = same(before, after) && (absent || !before.InvocationID);
+          return Object.freeze({ processGone: !alive, groupEmpty: empty, identityMatched,
+            snapshotsMatch, unitAbsent: absent,
+            evidence: 'startup-abort-independent-exit-observation' });
         });
       }
     } : {}),

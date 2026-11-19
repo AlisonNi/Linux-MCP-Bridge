@@ -3,7 +3,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs/promises');
 const path = require('node:path');
-const os = require('node:os');
+
 const crypto = require('node:crypto');
 const { WorkerClient, startPrototype } = require('../src/worker-prototype.cjs');
 const { createFixture, checkWorker } = require('../scripts/worker-check.cjs');
@@ -23,7 +23,7 @@ test('worker prototype: a real controller process exits; another retrieves the s
   assert.equal(result.liveMcpChanged, false);
 });
 test('worker prototype: private socket, authentication, strict inputs and real sandbox state masking', async t => {
-  const env = await createFixture({ parent: os.homedir() }); t.after(env.close);
+  const env = await createFixture(); t.after(env.close);
   assert.equal((await fs.stat(env.socketPath)).mode & 0o777, 0o600);
   assert.equal((await fs.stat(env.state)).mode & 0o777, 0o700);
   const stranger = new WorkerClient(env.socketPath, crypto.randomBytes(32).toString('hex'));

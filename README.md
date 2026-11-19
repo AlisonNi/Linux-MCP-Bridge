@@ -331,6 +331,7 @@ npm run check     # 全部源码语法检查 + scripts/lb 的 bash -n
 npm test          # node --test test/*.test.cjs
 # 开发板建议串行、降低优先级运行：
 nice -n 10 node --test --test-concurrency=1 test/*.test.cjs
+npm run temp:clean  # 只读盘点测试临时目录残留（默认 --plan）
 ```
 
 测试覆盖文件/搜索/Git/Skills、会话/权限、命令/沙箱/归档、桌面、隧道/Funnel/Coding 等模块。最近一次全量回归结果、私有证据与开发进度记录在 `PROJECT_PLAN.md`，本文件只保留使用者需要执行的命令。

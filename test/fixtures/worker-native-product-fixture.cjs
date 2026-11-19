@@ -5,8 +5,8 @@ const { spawn } = require('node:child_process');
 const { startupFixture } = require('./worker-native-startup-fixture.cjs');
 const { buildReadyTransport } = require('../../src/ready-transport.cjs');
 const { createNativeProduct } = require('../../src/worker-native-product.cjs');
-async function nativeProductFixture(t, { duration = 45000, stopDelay = 120 } = {}) {
-  const f = await startupFixture(t, 'unified-v2', duration, { nativeProduct: true });
+async function nativeProductFixture(t, { duration = 45000, stopDelay = 120, startupAbortAdapter = false } = {}) {
+  const f = await startupFixture(t, 'unified-v2', duration, { nativeProduct: true, startupAbortAdapter });
   f.transportDirectory = path.join(f.directory, 'notify'); await fs.mkdir(f.transportDirectory, { mode: 0o700 });
   await buildReadyTransport({ directory: f.transportDirectory });
   f.notifySocket = path.join(f.directory, 'ready.sock');
@@ -53,6 +53,8 @@ async function nativeProductFixture(t, { duration = 45000, stopDelay = 120 } = {
   f.nativeRead = async file => {
     for (const [role, c] of Object.entries(f.children)) {
       if (f.props[role] && file === '/sys/fs/cgroup' + f.props[role].ControlGroup + '/cgroup.procs') {
+        if (f.startupStopped.has(role))
+          return f.startupResidual.has(role) ? String(c.child.pid) + '\n' : '';
         const list = [];
         if (await exists(c.child.pid)) list.push(c.child.pid);
         if (role === 'controller') { await collect(c.child.pid); for (const pid of descendants) if (await exists(pid)) list.push(pid); }

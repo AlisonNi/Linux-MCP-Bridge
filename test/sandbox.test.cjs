@@ -9,10 +9,11 @@ const { execFile } = require('node:child_process');
 const { promisify } = require('node:util');
 const { Jobs, findBwrap, sandboxArgs, childEnv, SHELL } = require('../src/jobs.cjs');
 const { JobArchive } = require('../src/job-archive.cjs');
+const { mkTempDir, tempRoot, ensureTempRoot } = require('../scripts/lb-temp-root.cjs');
 const execFileAsync = promisify(execFile);
 
 test('sandbox: custom private archive outside default XDG paths is hidden from commands', async t => {
-  const base = await fs.mkdtemp(path.join(os.homedir(), '.lb-archive-mask-'));
+  const base = await mkTempDir('.lb-archive-mask-');
   const root = path.join(base, 'workspace'), directory = path.join(base, 'custom-state/jobs');
   await fs.mkdir(root, { mode: 0o700 });
   const archive = new JobArchive(directory); archive.initialize([root]);
@@ -54,7 +55,8 @@ test('sandbox: bubblewrap is present and the argument list keeps the system read
 test('sandbox: writes outside the workspace are refused (system and home)', async () => {
   const { ws } = await tempWorkspace();
   const jobs = new Jobs();
-  const probe = path.join(os.homedir(), '.lb-sandbox-probe-' + crypto.randomBytes(6).toString('hex'));
+  await ensureTempRoot();
+  const probe = path.join(tempRoot(), '.lb-sandbox-probe-' + crypto.randomBytes(6).toString('hex'));
   const r = await jobs.run(ws, `if echo x > "${probe}" 2>/dev/null; then echo WROTE; else echo BLOCKED; fi; if echo x > /usr/lb-probe 2>/dev/null; then echo SYSWROTE; else echo SYSBLOCKED; fi`);
   const s = await waitDone(jobs, 'sbx1', r.jobId);
   assert.match(s.output, /BLOCKED/);
@@ -103,7 +105,7 @@ test('sandbox: timeout still kills the whole sandboxed process group', async () 
 test('sandbox: existing common credential files and directories are actually hidden by bwrap', async t => {
   // This private fixture lives outside /tmp because the sandbox deliberately replaces /tmp.
   // Never create, read, or alter credentials in the real home directory.
-  const base = await fs.mkdtemp(path.join(os.homedir(), '.lb-credential-mask-test-'));
+  const base = await mkTempDir('.lb-credential-mask-test-');
   t.after(() => fs.rm(base, { recursive: true, force: true }));
   const home = path.join(base, 'fixture-home'), root = path.join(base, 'workspace');
   await fs.mkdir(home); await fs.mkdir(root);

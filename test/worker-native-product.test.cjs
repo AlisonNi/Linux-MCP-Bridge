@@ -6,6 +6,7 @@ const { mcpClient } = require('../scripts/worker-mcp-check.cjs');
 const { createNativeProduct } = require('../src/worker-native-product.cjs');
 const { createTerminalLabDriver, verifyNativeTerminalAction } = require('../src/worker-terminal.cjs');
 const { createSystemdInstanceDriver } = require('../src/worker-systemd.cjs');
+const { startupAbortState, assertStartupHandoff } = require('../src/worker-native-startup-abort.cjs');
 test('native product: actual fixed roles, same PID READY, asynchronous controller/worker exit', { timeout: 35000 }, async t => {
   const f = await nativeProductFixture(t);
   // EV-02 本机: default allowStop stays false. Native terminal capability is separate.
@@ -18,7 +19,18 @@ test('native product: actual fixed roles, same PID READY, asynchronous controlle
     const req = originalRequest.call(this, options, res => { callback(res); if (kind === 'prepare' && !dropped.has(options.socketPath)) { dropped.add(options.socketPath); res.destroy(new Error('LOST_PREPARE_ACK')); } });
     const end = req.end; req.end = function (body, ...args) { kind = JSON.parse(body).kind; if (kind === 'prepare') attempts.push(options.socketPath); return end.call(this, body, ...args); }; return req;
   });
-  const session = await f.product().start(); mock.mock.restore(); assert.equal(attempts.length, 2); assert.equal(dropped.size, 2);
+  let abortPermit = null;
+  const session = await f.product({ onAbortPermit: permit => { abortPermit = permit; } }).start();
+  mock.mock.restore(); assert.equal(attempts.length, 2); assert.equal(dropped.size, 2);
+  // The startup-only authority is closed after a verified startup and BEFORE the
+  // E2 offer is published; afterwards the same permit must not hand off again.
+  assert.ok(abortPermit);
+  assert.equal(startupAbortState(abortPermit).released, true);
+  assert.equal(startupAbortState(abortPermit).releaseReason, 'startup-verified');
+  assert.equal(startupAbortState(abortPermit).evidencePersisted, false);
+  assert.equal(await f.registry.read('native-startup-abort-result.json'), null);
+  assert.ok(await f.registry.read('terminal-offer-v1.json'));
+  await assert.rejects(assertStartupHandoff(abortPermit), /E2_FORMED/);
   const controller = (await f.registry.inspect()).entries.find(e => e.role === 'controller').observed;
   await assert.rejects(f.driver.stopTerminal(controller, { execution: {}, permit: {}, executionId: 'forged', reason: 'stop' }), /WORKER_SYSTEMD_UNVERIFIED/);
   assert.deepEqual(f.stopCalls, [], 'forged capability cannot submit a native stop');
@@ -59,7 +71,42 @@ test('native product refuses forged authority, foreign observer and lab wrapping
   const ordinary = createSystemdInstanceDriver({ registry: f.registry, command: f.query });
   assert.throws(() => createNativeProduct({ registry: f.registry, driver: ordinary, command: f.command, transportDirectory: f.transportDirectory }), /UNVERIFIED/);
   await assert.rejects(() => verifyNativeTerminalAction(f.registry, {}, {}, {}, 'stop', {}), /PERMIT_INVALID/);
+  for (const extra of [{ startupAbort: 'yes' }, { onAbortPermit: 'no' }, { abortClock: null }])
+    assert.throws(() => createNativeProduct({ registry: f.registry, driver: f.driver, command: f.command,
+      transportDirectory: f.transportDirectory, ...extra }), /UNVERIFIED/);
   assert.deepEqual(f.stopCalls, []);
+});
+test('native product: a failed startup freezes the startup-only authority without forming E2', { timeout: 35000 }, async t => {
+  const f = await nativeProductFixture(t);
+  f.beforeSubmit = role => { if (role === 'guard') throw new Error('refused'); };
+  let permit = null, failure;
+  try { await f.product({ onAbortPermit: p => { permit = p; } }).start(); }
+  catch (error) { failure = error; }
+  assert.equal(failure?.message, 'WORKER_NATIVE_PRODUCT_STARTUP_UNVERIFIED');
+  const startup = failure.startup;
+  assert.equal(startup.status, 'unverified');
+  assert.equal(startup.failureStage, 'submit-guard');
+  assert.equal(startup.startupRegisteredVerified, false);
+  assert.equal(startup.cleanupVerified, false);
+  assert.equal(startup.startupAbort.frozen, true);
+  assert.equal(startup.startupAbort.cleanupVerified, false);
+  assert.equal(startup.startupAbort.evidencePersisted, true);
+  assert.equal(startup.startupAbort.unverifiedTargets, 3);
+  assert.deepEqual(f.calls, ['worker', 'controller', 'guard']);
+  assert.deepEqual(f.stopCalls, []);
+  assert.equal(await f.registry.read('terminal-offer-v1.json'), null);
+  const evidence = await f.registry.read('native-startup-abort-result.json');
+  assert.equal(evidence.kind, 'native-startup-abort');
+  assert.equal(evidence.stopSubmitted, false);
+  assert.equal(evidence.cleanupVerified, false);
+  assert.equal(evidence.deploymentReady, false);
+  assert.equal(evidence.unverifiedTargets, 3);
+  assert.deepEqual(evidence.roles.map(r => r.outcome), ['frozen-no-adapter', 'frozen-no-adapter']);
+  assert.equal(evidence.unacknowledged.length, 1);
+  assert.equal(evidence.unacknowledged[0].role, 'guard');
+  assert.equal(startupAbortState(permit).released, true);
+  assert.equal(startupAbortState(permit).releaseReason, 'startup-failed');
+  await assert.rejects(assertStartupHandoff(permit), /HANDOFF_REFUSED/);
 });
 test('native READY packet without manager acceptance never permits a stop', { timeout: 30000 }, async t => {
   const f = await nativeProductFixture(t); f.suppressReady = true;

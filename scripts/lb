@@ -94,7 +94,19 @@ confirm_public() {
 
 write_unit() {  # $1 = local|public|named|funnel  $2 = hours
   mkdir -p "$UNIT_DIR"
-  local extra="" args=""
+  local extra="" args="" worker_env=""
+  # Explicit Worker backend opt-in. Default off: with no LOCALBRIDGE_WORKER_BACKEND
+  # the generated unit is byte-for-byte the original ordinary-Jobs one. Values are
+  # passed through an allow-list and escaped; validation stays in src/worker-backend-optin.cjs.
+  if [ "${LOCALBRIDGE_WORKER_BACKEND:-}" = "1" ]; then
+    [ "$1" = local ] || die "worker backend opt-in is local-only; public modes refused"
+    local k v
+    for k in LOCALBRIDGE_WORKER_BACKEND LOCALBRIDGE_WORKER_BACKEND_ACK LOCALBRIDGE_WORKER_CONFIG_PATH LOCALBRIDGE_WORKER_SOCKET_PATH LOCALBRIDGE_WORKER_RUNTIME_ID LOCALBRIDGE_WORKER_UNTIL LOCALBRIDGE_WORKER_CLEANUP_RESERVE_MS; do
+      v="${!k-}"; [ -n "$v" ] || continue
+      worker_env+="Environment=\"$k=$(unit_value "$v")\""$'\n'
+    done
+    extra="$worker_env$extra"
+  fi
   if [ "$1" != local ]; then
     extra="Environment=LOCALBRIDGE_PUBLIC_ACK=$ACK"$'\n'"Environment=LOCALBRIDGE_PUBLIC_HOURS=$2"; args=" --tunnel"
     if [ "$2" -gt 0 ]; then

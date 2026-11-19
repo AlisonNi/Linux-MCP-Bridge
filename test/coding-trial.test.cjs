@@ -13,9 +13,10 @@ const { init } = require('../src/setup.cjs');
 const { AuditLog } = require('../src/audit.cjs');
 const { Client } = require('@modelcontextprotocol/sdk/client/index.js');
 const { StreamableHTTPClientTransport } = require('@modelcontextprotocol/sdk/client/streamableHttp.js');
+const { mkTempDir } = require('../scripts/lb-temp-root.cjs');
 
 async function fixture(t) {
-  const root = await fs.mkdtemp(path.join(os.homedir(), '.lb-coding-check-'));
+  const root = await mkTempDir('.lb-coding-check-');
   const stateParent = await fs.mkdtemp(path.join(os.homedir(), '.local/state/localbridge-linux/coding-test-'));
   await fs.writeFile(path.join(root, 'original.txt'), 'keep original\n', { mode: 0o600 });
   t.after(async () => { await fs.rm(root, { recursive: true }); await fs.rm(stateParent, { recursive: true }); });

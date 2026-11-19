@@ -8,15 +8,29 @@ const { createLocalProductSession } = require('./worker-product.cjs');
 const { readNativeProduct } = require('./worker-native-product-scope.cjs');
 const { hash, operationBudget } = require('./worker-product-scope.cjs');
 const { socketIdentity, productRpc } = require('./worker-product-wire.cjs');
+const { sampleClock } = require('./worker-activation.cjs');
+const { releaseStartupAbort, assertStartupHandoff } = require('./worker-native-startup-abort.cjs');
 const fail = () => { throw new Error('WORKER_NATIVE_PRODUCT_UNVERIFIED'); };
-function createNativeProduct({ registry, driver, command, transportDirectory, clock } = {}) {
-  if (!isNativeProductDriver(driver, registry) || typeof command !== 'function' || !path.isAbsolute(transportDirectory || '')) fail();
+// startupAbort is the explicitly bounded startup-only authority. It is armed
+// before the first real submit and released immediately after a verified
+// startup, i.e. BEFORE prepareNativeTerminalExecution() can publish an E2 offer.
+// The systemd driver still needs startupAbortAdapter=true to expose any stop
+// action; with the default adapter the failure path only freezes and records.
+function createNativeProduct({ registry, driver, command, transportDirectory, clock,
+  startupAbort = true, onAbortPermit = null, abortClock = sampleClock } = {}) {
+  if (!isNativeProductDriver(driver, registry) || typeof command !== 'function' || !path.isAbsolute(transportDirectory || '') ||
+      typeof startupAbort !== 'boolean' || (onAbortPermit !== null && typeof onAbortPermit !== 'function') || typeof abortClock !== 'function') fail();
   const secret = crypto.randomBytes(32).toString('hex'); let used = false;
   return Object.freeze({ deploymentReady: false, experimental: true,
     async start() {
       if (used) fail(); used = true;
-      const startup = await createNativeStartup({ registry, driver, command, nativeProduct: { secret, transportDirectory } }).start();
+      let abortPermit = null;
+      const startup = await createNativeStartup({ registry, driver, command, nativeProduct: { secret, transportDirectory },
+        startupAbort, onAbortPermit: permit => { abortPermit = permit; if (onAbortPermit) onAbortPermit(permit); }, abortClock }).start();
       if (!startup.startupRegisteredVerified) throw Object.assign(new Error('WORKER_NATIVE_PRODUCT_STARTUP_UNVERIFIED'), { startup });
+      // Strict handoff: close the startup-only authority and prove a verified
+      // startup result exists while no E2 offer/claim/lease has been published.
+      if (abortPermit) { releaseStartupAbort(abortPermit, 'startup-verified'); await assertStartupHandoff(abortPermit); }
       const manifest = await readNativeProduct(registry), remaining = operationBudget(10000, Date.parse(registry.context.deadline));
       const execution = await prepareNativeTerminalExecution({ registry, driver, clock, prepareRoles: async ({ executionId, signal }) => {
         for (const role of ['controller', 'guard']) {

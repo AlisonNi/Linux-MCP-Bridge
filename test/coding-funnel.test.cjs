@@ -12,9 +12,10 @@ const { codingReview, buildCodingPlan, checkCodingFunnel, runCodingFunnel, runti
 const { digest } = require('../scripts/managed-dependency-check.cjs');
 const { Client } = require('@modelcontextprotocol/sdk/client/index.js');
 const { StreamableHTTPClientTransport } = require('@modelcontextprotocol/sdk/client/streamableHttp.js');
+const { mkTempDir } = require('../scripts/lb-temp-root.cjs');
 const execute = promisify(execFile);
 async function fixture(t) {
-  const root = await fs.mkdtemp(path.join(os.homedir(), '.lb-cf-'));
+  const root = await mkTempDir('.lb-cf-');
   const stateParent = await fs.mkdtemp(path.join(os.homedir(), '.local/state/localbridge-linux/cf-'));
   await fs.writeFile(path.join(root, 'original.txt'), 'original\n', { mode: 0o600 });
   t.after(async () => { await fs.rm(root, { recursive: true, force: true }); await fs.rm(stateParent, { recursive: true, force: true }); });

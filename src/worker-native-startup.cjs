@@ -35,19 +35,21 @@ async function once(registry, name, value) {
 }
 // Select coordination only for this composition's v5 default. Explicit old
 // policies and the independent submitter/coordinator factories keep their defaults.
-function createNativeStartup({ registry, driver, command, registrationPolicy = LIR1_REGISTRATION_POLICY, registrationReleaseCoordination = registrationPolicy === LIR1_REGISTRATION_POLICY, nativeProduct } = {}) {
-  if (!isInstanceRegistry(registry) || !isSystemdInstanceDriver(driver) || typeof command !== 'function' || !policyMode(registrationPolicy) || typeof registrationReleaseCoordination !== 'boolean' || registrationReleaseCoordination && registrationPolicy !== LIR1_REGISTRATION_POLICY)
+function createNativeStartup({ registry, driver, command, registrationPolicy = LIR1_REGISTRATION_POLICY, registrationReleaseCoordination = registrationPolicy === LIR1_REGISTRATION_POLICY, nativeProduct,
+  startupAbort = false, onAbortPermit = null, abortClock = sampleClock } = {}) {
+  if (!isInstanceRegistry(registry) || !isSystemdInstanceDriver(driver) || typeof command !== 'function' || !policyMode(registrationPolicy) || typeof registrationReleaseCoordination !== 'boolean' || registrationReleaseCoordination && registrationPolicy !== LIR1_REGISTRATION_POLICY ||
+      typeof startupAbort !== 'boolean' || startupAbort && (typeof onAbortPermit !== 'function' || typeof abortClock !== 'function'))
     throw new Error('WORKER_NATIVE_STARTUP_OPTIONS_INVALID');
   if (nativeProduct && (registrationPolicy !== LIR1_REGISTRATION_POLICY || typeof nativeProduct.transportDirectory !== 'string' || typeof nativeProduct.secret !== 'string')) fail();
   let used = false;
   return Object.freeze({ deploymentReady: false,
     async start() {
       if (used) throw new Error('WORKER_NATIVE_STARTUP_ALREADY_USED'); used = true;
-      let stage = 'preflight', owner, status, registrationFailure, claimed = false;
+      let stage = 'preflight', owner, status, registrationFailure, claimed = false, abortPermit = null;
       const origin = sampleClock(), context = registry.context, abort = new AbortController(); let last = origin;
       const untilWall = Math.min(origin.wallMs + 45000, Date.parse(context.deadline));
       const untilMono = BigInt(origin.monotonicUs) + BigInt(Math.max(0, untilWall - origin.wallMs)) * 1000n;
-      const attempted = [], queued = {}, bound = Object.fromEntries(ROLES.map(role => [role, false]));
+      const attempted = [], queued = {}, bound = Object.fromEntries(ROLES.map(role => [role, false])), entries = {};
       async function check() {
         const now = sampleClock();
         if (abort.signal.aborted || now.wallMs < last.wallMs || BigInt(now.monotonicUs) < BigInt(last.monotonicUs) ||
@@ -96,11 +98,16 @@ function createNativeStartup({ registry, driver, command, registrationPolicy = L
         owner = { version: 2, mode: 'staged-guard', launchId: crypto.randomUUID(), context,
           owner: { pid: self.pid, bootId: self.bootId, startTime: self.startTime }, clockAnchor: createActivationAnchor(context, origin) };
         stage = 'owner'; await once(registry, 'launch-owner.json', owner); claimed = true;
-        stage = 'allocation'; const entries = {};
+        stage = 'allocation';
         for (const role of ROLES) entries[role] = await registry.allocate(role);
         const generations = Object.fromEntries(ROLES.map(role => [role, entries[role].generationId]));
         status = { version: 2, mode: 'staged-guard', launchId: owner.launchId, phase: 'starting', generations };
         await once(registry, 'launch-status.json', status);
+        if (startupAbort) {
+          const authority = require('./worker-native-startup-abort.cjs');
+          abortPermit = authority.issueStartupAbort({ registry, owner, status, untilWall, untilMono, clock: abortClock });
+          onAbortPermit(abortPermit);
+        }
         const nativeProductPermit = nativeProduct ? await require('./worker-native-product-scope.cjs').issueNativeProduct(registry, nativeProduct.transportDirectory, nativeProduct.secret) : undefined;
         for (const role of ['worker', 'controller', 'guard']) {
           stage = 'submit-' + role; await check();
@@ -114,7 +121,9 @@ function createNativeStartup({ registry, driver, command, registrationPolicy = L
             createNativeControlSubmitter({ registry, role, command, bindingPolicy: BINDING_POLICY, registrationPolicy, registrationReleaseCoordination, nativeProductPermit });
           const result = await bounded(() => submitter.submit(plan, { signal: abort.signal }), 2500);
           if (result.status !== 'queued' || result.identityVerified !== false || result.readinessVerified !== false || result.deploymentReady !== false) fail();
-          queued[role] = true; stage = 'entry-' + role; await bounded(() => entered(role), 1800);
+          queued[role] = true;
+          if (abortPermit) require('./worker-native-startup-abort.cjs').registerStartupAbortTarget(abortPermit, role, entries[role]);
+          stage = 'entry-' + role; await bounded(() => entered(role), 1800);
           if (role === 'worker') {
             stage = 'worker-readiness'; bound.worker = 'unknown';
             const ready = await bounded(() => createNativeWorkerReadiness({ registry, driver }).probe(), 6000);
@@ -148,9 +157,16 @@ function createNativeStartup({ registry, driver, command, registrationPolicy = L
         await once(registry, 'native-startup-result.json', outcome); return Object.freeze(outcome);
       } catch (error) {
         abort.abort();
+        let abortResult = null;
+        if (abortPermit) {
+          const authority = require('./worker-native-startup-abort.cjs');
+          for (const role of attempted) if (queued[role] !== true)
+            authority.noteStartupAbortUnacknowledged(abortPermit, role, entries[role]?.unit || '');
+          abortResult = await authority.executeStartupAbort({ registry, driver, permit: abortPermit, reason: 'startup-failed' }).catch(() => null);
+        }
         const outcome = { version: 1, status: 'unverified', ...(owner ? { launchId: owner.launchId } : {}), attempted, queueAcknowledged: queued, bound,
           failureStage: stage, failureCode: /^WORKER_[A-Z_]+$/.test(error.code || error.message) ? error.code || error.message : 'UNVERIFIED', ...(registrationFailure ? { registrationFailure } : {}), startupRegisteredVerified: false, readyNotificationSent: false, controllerAdmitted: false,
-          cleanupVerified: false, deploymentReady: false };
+          cleanupVerified: false, deploymentReady: false, ...(abortResult ? { startupAbort: { cleanupVerified: abortResult.cleanupVerified, evidencePersisted: abortResult.evidencePersisted, unverifiedTargets: abortResult.unverifiedTargets, frozen: abortResult.frozen } } : {}) };
         if (claimed) await once(registry, 'native-startup-result.json', outcome).catch(() => {});
         return Object.freeze(outcome);
       }

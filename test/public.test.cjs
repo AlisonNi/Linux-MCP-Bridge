@@ -7,6 +7,7 @@ const os = require('node:os');
 const { initPublic, modifyWorkspace, showUrl } = require('../src/setup.cjs');
 const { loadConfig, matchWorkspace } = require('../src/config.cjs');
 const { assertPublicReady } = require('../src/public.cjs');
+const { mkTempDir } = require('../scripts/lb-temp-root.cjs');
 const { start } = require('../src/server.cjs');
 const { AuditLog } = require('../src/audit.cjs');
 const { Client } = require('@modelcontextprotocol/sdk/client/index.js');
@@ -86,7 +87,7 @@ test('preflight rejects writable code, dependencies, test workspace and external
 async function externalFixture(t) {
   // A secure real ancestor chain, with a simulated home beside the mounted
   // workspace. /tmp is deliberately unsuitable: its parent is world writable.
-  const base = await fs.mkdtemp(path.join(os.homedir(), '.lb-external-workspace-'));
+  const base = await mkTempDir('.lb-external-workspace-');
   t.after(() => fs.rm(base, { recursive: true, force: true }));
   const home = path.join(base, 'home'), app = path.join(home, 'app');
   const mount = path.join(base, 'media'), workspace = path.join(mount, 'reference');

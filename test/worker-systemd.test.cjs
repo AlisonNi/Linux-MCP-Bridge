@@ -159,6 +159,16 @@ test('native driver: insecure service policy, infinite runtime and dependency co
   }
 });
 
+test('native driver: the real v245 implicit root-slice Requires is allowed but extra dependencies are refused', async t => {
+  const f = await fixture(t), e = f.entries.worker.observed;
+  f.state.get(e.unit).props.Requires = '-.slice basic.target';
+  assert.equal((await f.driver().inspect(e)).processAlive, true);
+  const g = await fixture(t), other = g.entries.worker.observed;
+  g.state.get(other.unit).props.Requires = '-.slice basic.target localbridge.service';
+  await assert.rejects(g.driver().inspect(other), /POLICY_UNVERIFIED/);
+  assert.ok(g.calls.every(c => c.args[1] === 'show'));
+});
+
 test('native driver: boot changes, PID reuse, foreign UID, hierarchy and overlapping own group fail closed', async t => {
   for (const mode of ['boot', 'ticks', 'uid', 'hierarchy', 'overlap']) {
     const f = await fixture(t), e = f.entries.worker.observed;

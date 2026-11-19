@@ -12,6 +12,7 @@ const { Funnel } = require('./funnel.cjs');
 const { AuditLog, defaultAuditPath } = require('./audit.cjs');
 const { assertPublicReady } = require('./public.cjs');
 const { commandPolicy } = require('./command-policy.cjs');
+const { resolveWorkerBackend, effectiveConfigPath, description } = require('./worker-backend-optin.cjs');
 
 const PUBLIC_ACK = 'I_UNDERSTAND_ALL_ENABLED_WORKSPACES_BECOME_PUBLIC';
 function defaultStatusPath() { return path.join(path.dirname(defaultAuditPath()), 'bridge-status.json'); }
@@ -46,8 +47,14 @@ async function writeStatus(file, status) {
 async function runBridge({ configPath = process.env.LOCALBRIDGE_CONFIG_PATH, auditPath = process.env.LOCALBRIDGE_AUDIT_PATH || defaultAuditPath(),
   port = Number(process.env.LOCALBRIDGE_PORT ?? 6793), tunnel: wantTunnel = false, statusPath = process.env.LOCALBRIDGE_STATUS_PATH || defaultStatusPath(),
   tunnelOptions = {}, ack = process.env.LOCALBRIDGE_PUBLIC_ACK, publicHours = Number(process.env.LOCALBRIDGE_PUBLIC_HOURS ?? 12),
-  publicMs = null, publicUntil = process.env.LOCALBRIDGE_PUBLIC_UNTIL, onExpire = () => {} } = {}) {
-  const workspaces = await loadConfig(configPath);
+  publicMs = null, publicUntil = process.env.LOCALBRIDGE_PUBLIC_UNTIL, onExpire = () => {},
+  commandBackend = null } = {}) {
+  // An attached Worker is pinned to one private prototype workspace and a bounded
+  // deadline. Public exposure is a different, separately authorized window; never
+  // combine the two. With no backend the effective config is the original one.
+  if (commandBackend && wantTunnel) throw new Error('WORKER_BACKEND_PUBLIC_REFUSED');
+  const effectiveConfig = effectiveConfigPath(configPath, commandBackend);
+  const workspaces = await loadConfig(effectiveConfig);
   const mode = tunnelOptions.mode || process.env.LOCALBRIDGE_TUNNEL_MODE || 'quick';
   if (!['quick', 'named', 'funnel'].includes(mode)) throw new Error('INVALID_TUNNEL_MODE');
   const named = mode === 'named';
@@ -59,7 +66,7 @@ async function runBridge({ configPath = process.env.LOCALBRIDGE_CONFIG_PATH, aud
   } : {}), ...tunnelOptions, mode };
   if (workspaces.some(w => w.publicReadOnly)) throw new Error('BRIDGE_CONFIG_INVALID: short-lived public test configs belong to scripts/public-session.sh');
   const enabled = workspaces.filter(w => w.enabled);
-  const unreachable = (await missingWorkspaceRoots(configPath).catch(() => [])).filter(m => m.enabled);
+  const unreachable = (await missingWorkspaceRoots(effectiveConfig).catch(() => [])).filter(m => m.enabled);
   if (!enabled.length) throw new Error('BRIDGE_CONFIG_INVALID: no enabled, reachable workspace' +
     (unreachable.length ? '; UNREACHABLE-ROOT: ' + unreachable.map(m => m.name + ' (' + m.id + ')').join(', ') +
       '; restore the path or scripts/lb remove ID' : '; enable a workspace locally'));
@@ -88,12 +95,14 @@ async function runBridge({ configPath = process.env.LOCALBRIDGE_CONFIG_PATH, aud
     if (publicUntil && Date.parse(publicUntil) <= Date.now()) throw new Error('PUBLIC_DEADLINE_EXPIRED');
   }
   let deadline = null;
-  const instance = await start({ configPath, auditPath, port, getServiceDeadline: () => deadline ? Date.parse(deadline) : null });
+  const instance = await start({ configPath: effectiveConfig, auditPath, port,
+    getServiceDeadline: () => deadline ? Date.parse(deadline) : null, ...(commandBackend ? { commandBackend } : {}) });
   const status = { state: 'running', version: require('../package.json').version, pid: process.pid, startedAt: new Date().toISOString(), port: instance.port, public: wantTunnel,
     workspaces: { enabled: enabled.length, write: enabled.filter(w => w.write).length,
       commands: enabled.filter(w => commandPolicy(w).enabled).length, shell: enabled.filter(w => commandPolicy(w).host).length,
       desktop: enabled.filter(w => w.desktop).length },
-    tunnel: { state: wantTunnel ? 'starting' : 'off', mode: wantTunnel ? mode : null } };
+    tunnel: { state: wantTunnel ? 'starting' : 'off', mode: wantTunnel ? mode : null },
+    ...(commandBackend ? { commandBackend: description(commandBackend) } : {}) };
   status.publicPolicy = !wantTunnel ? 'local' : lifetime === 0 ? 'until-stopped' : 'deadline';
   deadline = wantTunnel && lifetime > 0 ? publicUntil || new Date(Date.now() + lifetime).toISOString() : null;
   if (deadline) status.publicUntil = deadline;
@@ -138,8 +147,15 @@ if (require.main === module) {
   const conflict = wantFunnel && (wantNamed || process.argv.includes('--tunnel'));
   const wantTunnel = process.argv.includes('--tunnel') || wantNamed || wantFunnel;
   let exitCode = () => 0;
-  runBridge({ tunnel: wantTunnel, ...(wantNamed || wantFunnel ? { tunnelOptions: { mode: conflict ? 'invalid' : wantFunnel ? 'funnel' : 'named' } } : {}),
-    onExpire: () => { console.log('Public time limit reached; backend stopped; inspect status for cleanup.'); process.exit(exitCode()); } }).then(bridge => {
+  // Explicit opt-in only. With no LOCALBRIDGE_WORKER_BACKEND this resolves to null
+  // without loading the experimental wrapper, and the original ordinary-Jobs
+  // start path is used unchanged. A refusal is reported as EX_CONFIG (78).
+  resolveWorkerBackend().then(commandBackend => {
+    if (commandBackend && wantTunnel) throw new Error('WORKER_BACKEND_PUBLIC_REFUSED');
+    return runBridge({ tunnel: wantTunnel, ...(wantNamed || wantFunnel ? { tunnelOptions: { mode: conflict ? 'invalid' : wantFunnel ? 'funnel' : 'named' } } : {}),
+      ...(commandBackend ? { commandBackend } : {}),
+      onExpire: () => { console.log('Public time limit reached; backend stopped; inspect status for cleanup.'); process.exit(exitCode()); } });
+  }).then(bridge => {
     exitCode = () => bridge.status.state === 'stop-failed' || bridge.status.tunnel.cleanup?.state === 'warning' ? 78 : 0;
     console.log('LocalBridge Linux bridge listening on 127.0.0.1:' + bridge.instance.port +
       (wantTunnel ? ' with ' + bridge.status.tunnel.mode + ' Tunnel until ' + (bridge.status.publicUntil || 'manually stopped') : ' (local only)') + '; tokens not printed');

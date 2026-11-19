@@ -17,9 +17,10 @@ const { sampleClock } = require('./worker-activation.cjs');
 const STARTUP_BUDGET_MS = 45000;
 const ABSOLUTE_SAFETY_MS = 51000;
 const RESULT = 'native-startup-abort-result.json';
-// Formation of an executable E2 (not the earlier offer-only preparation).
-const E2_FILES = ['terminal-claim-v1.json', 'lease.json', 'terminal-result-v1.json',
-  'terminal-finish-v1.json', 'terminal-closed-v1.json'];
+// Once an E2 offer is published the startup authority is gone. This is the
+// strict handoff boundary: no overlap with the E2 terminal stop authority.
+const E2_FILES = ['terminal-offer-v1.json', 'terminal-claim-v1.json', 'lease.json',
+  'terminal-result-v1.json', 'terminal-finish-v1.json', 'terminal-closed-v1.json'];
 const fail = suffix => { throw Object.assign(new Error('WORKER_STARTUP_ABORT_' + suffix), { code: 'WORKER_STARTUP_ABORT_' + suffix }); };
 const authorities = new WeakMap();
 const statusProjection = s => s && { version: s.version, mode: s.mode, launchId: s.launchId, generations: s.generations };
@@ -93,8 +94,6 @@ async function verifyStartupAbort(registry, permit, expected, action) {
   if (hash(ownerProjection(await registry.read('launch-owner.json'))) !== b.pinnedOwner ||
       hash(statusProjection(await registry.read('launch-status.json'))) !== b.pinnedStatus) fail('PINNED_STATE_CHANGED');
   for (const name of E2_FILES) if (await registry.read(name)) fail('E2_FORMED');
-  const startupResult = await registry.read('native-startup-result.json');
-  if (startupResult && startupResult.status === 'verified') fail('STARTUP_COMPLETE');
   const target = b.targets.get(expected?.unit);
   if (!target || !target.acknowledged || target.generationId !== b.generations[target.role]) fail('TARGET_INVALID');
   if (typeof expected?.invocationId !== 'string' || !/^[a-f0-9]{32}$/.test(expected.invocationId) ||
@@ -136,14 +135,19 @@ function startupAbortState(permit) {
     launchId: b.launchId, S: b.S.wallMs, T: b.T, untilWall: b.untilWall, deadlineWall: b.deadlineWall,
     startBudgetMs: STARTUP_BUDGET_MS, safetyCapMs: ABSOLUTE_SAFETY_MS,
     targets: [...b.targets.keys()], unacknowledged: [...b.unacknowledged], consumed: [...b.consumed],
-    evidencePersisted: !!b.evidence });
+    evidencePersisted: b.evidence?.evidencePersisted === true });
 }
 async function assertStartupHandoff(permit) {
   const b = authorities.get(permit);
   if (!b || !b.released || b.state !== 'closed') fail('HANDOFF_REFUSED');
-  for (const name of E2_FILES) if (await b.registry.read(name)) fail('HANDOFF_REFUSED');
+  // An authority that was poisoned, spent quota or already executed an abort is
+  // a failure closure, never a clean startup-to-E2 handoff.
+  if (b.poisoned || b.evidence || b.consumed.size) fail('HANDOFF_REFUSED');
   const startup = await b.registry.read('native-startup-result.json');
   if (startup?.status !== 'verified') fail('HANDOFF_REFUSED');
+  // The handoff is only valid while no E2 offer/claim/lease exists: after E2
+  // is formed the startup authority must never coexist with a terminal permit.
+  for (const name of E2_FILES) if (await b.registry.read(name)) fail('E2_FORMED');
   return true;
 }
 
@@ -153,8 +157,17 @@ async function executeStartupAbort({ registry, driver, permit, reason = 'startup
   const b = authorities.get(permit);
   if (!b) fail('PERMIT_INVALID');
   if (b.evidence) return b.evidence;
+  // A released/handed-off or poisoned authority never reaches any stop action.
+  // Returning the cached frozen result keeps repetition idempotent; a clean
+  // handoff leaves no cached result and is refused outright.
+  if (b.released || b.state !== 'armed' || b.poisoned) fail('PERMIT_INVALID');
   const frozenAt = b.clock(), rows = [];
-  const adapter = driver && typeof driver.startupIdentity === 'function' &&
+  // Entering the safety freeze is itself the first observable state. Once the
+  // double-clock sample is past W, no stop action may be submitted at all:
+  // late ACKs/replies from an earlier attempt cannot re-open the decision.
+  const windowExpired = frozenAt.wallMs >= b.deadlineWall || BigInt(frozenAt.monotonicUs) >= b.deadlineMono;
+  if (windowExpired) b.poisoned = true;
+  const adapter = !windowExpired && driver && typeof driver.startupIdentity === 'function' &&
     typeof driver.abortStartupUnit === 'function' && typeof driver.observeStartupAbort === 'function';
   const targets = [...b.targets.entries()].sort((a, c) =>
     ['guard', 'controller', 'worker'].indexOf(a[1].role) - ['guard', 'controller', 'worker'].indexOf(c[1].role));
@@ -164,6 +177,7 @@ async function executeStartupAbort({ registry, driver, permit, reason = 'startup
       processGone: false, groupEmpty: false, identityMatched: false, snapshotsMatch: false,
       outcome: 'frozen-no-identity', refusal: null };
     try {
+      if (windowExpired) { row.outcome = 'frozen-window-expired'; row.refusal = 'WORKER_STARTUP_ABORT_WINDOW_EXPIRED'; rows.push(row); continue; }
       if (!adapter) { row.outcome = 'frozen-no-adapter'; rows.push(row); continue; }
       const first = await driver.startupIdentity(unit, { permit, phase: 'preflight' });
       if (!first || first.absent || !first.expected || !first.snapshotsMatch) { row.outcome = 'frozen-identity-unverified'; rows.push(row); continue; }
@@ -179,19 +193,35 @@ async function executeStartupAbort({ registry, driver, permit, reason = 'startup
       row.outcome = !row.stopAck ? 'unknown' : !row.processGone || !row.groupEmpty || !row.identityMatched || !row.snapshotsMatch ?
         'stop-submitted' : 'exit-verified';
     } catch (error) {
-      row.refusal = /^WORKER_(STARTUP_ABORT|SYSTEMD)_[A-Z_]+$/.test(error.code || '') ? error.code : 'UNVERIFIED';
-      row.outcome = row.quotaClaimed && !row.stopAck ? 'unknown' : 'frozen-refused';
+      row.refusal = /^WORKER_(STARTUP_ABORT|SYSTEMD)_[A-Z0-9_]+$/.test(error.code || '') ? error.code : 'UNVERIFIED';
+      // A refusal of identity/authority is a frozen outcome, not an unknown
+      // result. Only a command that may already have been submitted, or a
+      // lost/uncertain ACK after the quota was spent, stays "unknown".
+      row.outcome = row.stopSubmitted || row.quotaClaimed && /STOP_UNCERTAIN|TIMEOUT|UNVERIFIED/.test(row.refusal) ?
+        'unknown' : 'frozen-refused';
     }
     rows.push(row);
   }
-  const unverifiedTargets = b.targets.size + b.unacknowledged.length - rows.filter(r => r.outcome === 'exit-verified').length;
+  // A late ACK/reply may arrive after W. Sampling the decision clock again
+  // keeps "entered safety freeze", "stop submitted", "process/group exit" and
+  // "cleanup verified" as separate states: an out-of-window finish can still
+  // persist evidence but can never be reported as verified cleanup.
+  const finished = b.clock();
+  const finishedOutside = finished.wallMs >= b.deadlineWall || BigInt(finished.monotonicUs) >= b.deadlineMono;
+  // No target at all is still an unverified failure closure, never "zero left".
+  const unverifiedTargets = rows.length === 0 ? 1 :
+    b.targets.size + b.unacknowledged.length - rows.filter(r => r.outcome === 'exit-verified').length;
   const allExited = rows.length > 0 && rows.every(r => r.outcome === 'exit-verified');
-  const cleanupVerified = allExited && unverifiedTargets === 0;
+  const cleanupVerified = allExited && unverifiedTargets === 0 && !windowExpired && !finishedOutside;
   const result = { version: 1, kind: 'native-startup-abort', launchId: b.launchId, reason,
     S: b.S.wallMs, T: b.T, startBudgetMs: STARTUP_BUDGET_MS, safetyCapMs: ABSOLUTE_SAFETY_MS,
-    deadlineWall: b.deadlineWall, frozenAt: frozenAt.wallMs, finishedAt: Date.now(),
-    frozen: true, stopSubmitted: rows.some(r => r.stopSubmitted), processGone: rows.every(r => r.processGone),
-    groupEmpty: rows.every(r => r.groupEmpty), evidencePersisted: false,
+    deadlineWall: b.deadlineWall, deadlineMonotonicUs: b.deadlineMono.toString(),
+    frozenAt: frozenAt.wallMs, frozenMonotonicUs: String(frozenAt.monotonicUs),
+    decisionClockAt: finished.wallMs, decisionMonotonicUs: String(finished.monotonicUs), finishedAt: Date.now(),
+    frozen: true, stopSubmitted: rows.some(r => r.stopSubmitted),
+    processGone: rows.length > 0 && rows.every(r => r.processGone),
+    groupEmpty: rows.length > 0 && rows.every(r => r.groupEmpty), evidencePersisted: false,
+    withinWindow: !windowExpired && !finishedOutside, windowExpiredAtFreeze: windowExpired, windowExpiredAtFinish: finishedOutside,
     cleanupVerified, unverifiedTargets, unacknowledged: Object.freeze([...b.unacknowledged]),
     roles: Object.freeze(rows.map(r => Object.freeze(r))), deploymentReady: false,
     atomicSystemdStop: false, evidence: 'native-startup-abort-local-injected' };
