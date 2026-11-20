@@ -32,7 +32,8 @@ const REVIEW_SCRIPTS = Object.freeze([
   { file: 'scripts/source-change-baseline-check.cjs', modes: ['--plan', '--baseline'] },
   { file: 'scripts/entry-wiring-readiness-check.cjs', modes: ['--plan', '--check'] },
   { file: 'scripts/worker-deployment-check.cjs', modes: ['--check'] },
-  { file: 'scripts/rollout-design-review.cjs', modes: ['--plan', '--decision', '--check'] }
+  { file: 'scripts/rollout-design-review.cjs', modes: ['--plan', '--decision', '--check'] },
+  { file: 'scripts/baseline-evidence-capture.cjs', modes: ['--plan', '--capture'] }
 ]);
 const OVERCLAIMS = Object.freeze(['完整 C3-B 已通过', 'worker 已上线', '默认采用 worker',
   'deploymentReady=true', '正式后端已切换', 'ROLLOUT 已完成', '已上线日常入口']);

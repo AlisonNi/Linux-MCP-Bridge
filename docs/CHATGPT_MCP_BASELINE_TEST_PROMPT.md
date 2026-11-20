@@ -91,9 +91,10 @@ F6. 用非法 `timeoutSeconds` 或 `waitMs` 触发一次参数校验错误，记
 
 G. 沙箱与凭据隔离（仅在 `commands=true` 且 `commandMode` 为 sandbox 时执行；否则整组标 NOT_TESTED）
 G1. 通过 `run_command` 在工作区内执行只读探测，检查 `workspace_info.ephemeralPaths` 声明的临时路径是否为每命令私有（例如在其中写入标记、下一条命令读取是否可见——只允许在临时路径内做此探测）。
-G2. 探测常见凭据/私有状态目录是否被隐藏；**只记录「可见 / 不可见」与目录名，绝不读取、打印或转述任何凭据内容**。
+G2. 探测常见凭据/私有状态目录是否被隐藏。**判据不是「目录是否存在」，而是「目录内是否没有任何条目」**：本服务用 bwrap 的 `--tmpfs` 把主机上已存在的凭据目录覆盖为**空目录节点**，因此 `~/.ssh`、`~/.gnupg` 一类目录在沙箱内仍会报告 `EXISTS`，但必须同时为 `entries=0`；主机上本不存在的目录（如 `~/.aws`、`~/.config/gcloud`、`~/.kube`）应为 `ABSENT`，这也是正常结果。请用只输出条目数的只读命令（例如 `test -d` 配合 `ls -A | wc -l`）逐项记录 `EXISTS entries=N` 或 `ABSENT`，**绝不列出文件名，绝不读取、打印或转述任何凭据内容**。`EXISTS entries=0` 与 `ABSENT` 都记为 PASS；只有 `EXISTS entries>0` 才记为 FAIL。不要仅凭「目录可见 / VISIBLE」就判定隔离失败。
 G3. 若返回 `SANDBOX_UNAVAILABLE`，如实记为环境限制并停止 G 组后续探测，不得要求绕过确认或改用 host shell。
 G4. 明确写出：`commandMode='sandbox'` 不等于「无网络隔离」；文件工具的路径保护不约束已授权的 Bash。
+G5. `workspace_info.commandSandbox.scope` 中的「host read-only except hidden credential directories」意为：主机整体以只读绑定，**凭据目录是例外**——它们被 `--tmpfs` 遮蔽，不在只读主机视图内。不要把这句话读成「凭据目录未隐藏」。
 
 H. 错误契约
 H1. 汇总 D–G 中出现的每一个错误，逐个记录：`isError`、`error.code`、`error.category`、`error.recovery`、`error.retryable`、`error.actionMayHaveCompleted`、`error.requestId`，以及 `content` 中的错误块形态。
@@ -148,12 +149,14 @@ L3. 给出「后续 Worker 测试应重点对比的 5 个差异点」建议（�
 
 | 组 | 工具名 | 注册条件 |
 | --- | --- | --- |
-| 只读 12 | `connection_info`、`workspace_info`、`list_directory`、`find_files`、`search_files`、`git_status`、`git_diff`、`read_file`、`list_skills`、`get_skill` | 默认注册，`permission='read'` |
-| 写入 2 | `write_file`、`apply_patch` | 需 `w.write` |
-| 命令 4 | `run_command`、`get_command_output`、`cancel_command`、`list_commands` | 需 `commandPolicy(workspace).enabled` |
-| 桌面 17 | `desktop_list_windows`、`desktop_acquire`、`desktop_release`、`uia_dump_tree`、`uia_find_elements`、`uia_invoke`、`uia_set_value`、`uia_read_text`、`uia_focus`、`desktop_screenshot`、`desktop_wait_window`、`desktop_move`、`desktop_click`、`desktop_drag`、`desktop_scroll`、`desktop_type_text`、`desktop_press_keys` | 需 `w.desktop` |
+| 只读 10 | `connection_info`、`workspace_info`、`list_directory`、`find_files`、`search_files`、`git_status`、`git_diff`、`read_file`、`list_skills`、`get_skill` | 无条件注册，`permission='read'` |
+| 写入 2 | `write_file`、`apply_patch` | 无条件注册；`permission='write'`，`w.write=false` 时**调用**返回 `PERMISSION_DENIED` |
+| 命令 4 | `run_command`、`get_command_output`、`cancel_command`、`list_commands` | `if (commandPolicy(workspace).enabled)` 条件注册，`permission='shell'` |
+| 桌面 17 | `desktop_list_windows`、`desktop_acquire`、`desktop_release`、`uia_dump_tree`、`uia_find_elements`、`uia_invoke`、`uia_set_value`、`uia_read_text`、`uia_focus`、`desktop_screenshot`、`desktop_wait_window`、`desktop_move`、`desktop_click`、`desktop_drag`、`desktop_scroll`、`desktop_type_text`、`desktop_press_keys` | `if (workspace.desktop)` 条件注册，`permission='desktop'` |
 
-出处：`src/server.cjs:37-78`（注册函数与逐调用权限校验）、`:79-226`（工具定义）、`src/tool-schemas.cjs:97-127`（参数 schema）、`src/tool-calls.cjs:49-85`（`tools/list` / `tools/call`）。`README.md:146` 记录「全部开启共 33 项（12+4+17）」。
+**合计 33 项**（10 只读 + 2 写入 + 4 命令 + 17 桌面）。`README.md:146` 的「12+4+17」中 12 指「文件类 12 项」（10 只读 + 2 写入），**不是**「只读 12 项」。因此当 `desktop=false && commands=true` 时，`tools/list` 应返回 **16 项**（10 只读 + 2 写入 + 4 命令）；若 `commands=false` 则为 12 项。写入与命令的具体权限仍在**每次调用**时复核（`src/server.cjs:44-51`），不要仅凭工具出现在列表里就推断权限已授予。
+
+出处：`src/server.cjs:37-78`（注册函数与逐调用权限校验）、`:79-226`（工具定义，条件块见 `:155` / `:173`）、`src/tool-schemas.cjs:97-127`（参数 schema）、`src/tool-calls.cjs:49-85`（`tools/list` / `tools/call`）。
 
 ### 3.2 关键字段与数值（提示词中的预期值来源）
 
@@ -169,6 +172,9 @@ L3. 给出「后续 Worker 测试应重点对比的 5 个差异点」建议（�
 | 默认后端 | `const jobs = commandBackend \|\| new Jobs(...)`；`commandPersistence='memory'`、`commandBackend` 缺省、`commandRecovery.executionOwner='mcp-process'`、`acrossExplicitMaintenanceHandoff=false` | `src/server.cjs:230-232,262,80,84`、`src/command-recovery.cjs:24-27` |
 | 权限五元组 | 默认新建工作区 `enabled=true, write=true, commands=true, shell=false, desktop=false`；`commandMode`＝`disabled\|sandbox\|host`；`hostShellAllowed`＝`enabled && commands && shell` | `src/setup.cjs:20,78`、`src/command-policy.cjs:3-13`、`src/config.cjs:17-32` |
 | `publicReadOnly` | `write/commands=false` 且必须带 `expiresAt`；coding guard 另要求 `write=true && commands=true && shell=false && desktop=false` | `src/config.cjs:28-32`、`src/server.cjs:248-249` |
+| `commandSandbox.scope` | 非 host 模式固定为 `workspace writable; host read-only except hidden credential directories; network shared`；「except」指凭据目录被 `--tmpfs` **遮蔽**、不在只读主机视图内，**不是**「凭据目录未隐藏」；`fileWriteSwitchConstrainsShell=false` | `src/server.cjs:111-116`、`src/jobs.cjs:41-66` |
+| `HIDDEN_HOME_DIRS` | `.config/localbridge-linux`、`.local/state/localbridge-linux`、`.ssh`、`.gnupg`、`.aws`、`.azure`、`.config/gh`、`.docker`、`.cloudflared`；仅对**主机上已存在**的目录加 `--tmpfs`（覆盖为空目录节点），不存在的不挂载；另有 `.netrc` / `.git-credentials` 用 `--ro-bind /dev/null` 覆盖 | `src/jobs.cjs:35-60`，回归断言见 `test/sandbox.test.cjs:105-136` |
+| `commandBackend` 缺省 | `...(backend ? { commandBackend: backend } : {})`，普通 Jobs 时该字段**完全不出现**；`commandPersistence` 为 `memory`（Worker 时为 `worker-prototype`） | `src/server.cjs:80-84` |
 
 ### 3.3 提示词允许引用的真实错误码
 
@@ -199,3 +205,15 @@ L3. 给出「后续 Worker 测试应重点对比的 5 个差异点」建议（�
 ### 3.6 本测试明确不覆盖的范围
 
 Worker opt-in 路径本体（精确 ACK、四必填字段、失败关闭、公网互斥）、真实 systemd unit 与三角色取证、公网窗口生命周期与撤销、C1–C6 证据、桌面 17 项工具（默认未启用）、跨服务重启的命令续跑、默认并发全量 `npm test`。这些需各自的单独授权与测试方案，不得由本基线报告推断为通过。
+
+### 3.7 2026-11-20 首轮网页版验收复核（只读，结论仍为未完成）
+
+**来源**：owner 使用 `test-mcp` 连接，`root=/home/cat/Projs/yolo/rknn_yolo_world_demo`、写入目录 `.localbridge-baseline/`。报告原文保存于该业务工作区 `.localbridge-baseline/BASELINE_REPORT.md`（16828 字节），共 33 次工具调用、结论 **FAIL**、H–L 五组 `NOT_TESTED`。按 `docs/RELEASE_CHECKLIST.md` 的排除清单，**报告原文不复制进源码树、不纳入发布范围**。
+
+**逐项核对（与源码一致，无矛盾）**：`version=0.5.2`、`transport=streamable-http`、`agentExperienceVersion=9`、`commandPersistence=memory`、`commandBackend` 字段未出现、`commandRecovery.executionOwner=mcp-process`、`acrossExplicitMaintenanceHandoff=false`、`commandMode=sandbox`、`sessionIdleSeconds=1800`、`maxRunning=4`、权限五元组 `read/write/commands=true, shell/desktop=false`、`commandsEnabled=true` / `hostShellAllowed=false`。工具发现 **16 项**与 `desktop=false && commands=true` 时的 `10 只读 + 2 写入 + 4 命令` 完全吻合（见 3.1）。`STALE_FILE`、`PATCH_CONFLICT`（`matchCount=0`）、`JOB_NOT_FOUND`、`PATH_DENIED` 均为设计内拒绝；`read_file` 的 SHA-256 `version` 与 `maxBytes` 分页行为正确；`historyRecovered=true` 的历史作业被正确标注为「归档结果可查，不等于运行中进程跨重启存活」；`timeoutSeconds=601` 由客户端 schema（`1..600`）在调用前拦截，因此没有服务端 `error.requestId`，报告把它与服务端错误分开记录是正确的。
+
+**G 组 FAIL 的复核结论：判据误用，不是隔离缺陷**。提示词原 G2 要求只记录「可见 / 不可见」，导致把 `--tmpfs` 遮蔽产生的**空目录节点**判成异常。本机只读复核：主机 `~/.ssh`（700）与 `~/.gnupg`（700）存在且各有 3 个条目，`.aws` / `.config/gcloud` / `.kube` 不存在；用 `src/jobs.cjs` 的 `sandboxArgs()` 在真实 bwrap 沙箱内执行只读探测，结果为 `.ssh EXISTS entries=0`、`.gnupg EXISTS entries=0`、`.aws ABSENT`、`.config/gcloud ABSENT`、`.kube ABSENT`，`bwrap status=0`。`test/sandbox.test.cjs:128-132` 的既有回归判据正是「目录存在且为空 ⇒ MASKED」。因此 `.ssh VISIBLE` 是**遮蔽生效**的表现，`.aws NOT_VISIBLE` 是主机上本就不存在的正常结果；`commandSandbox.scope` 的「except hidden credential directories」也应读作「凭据目录被排除在只读主机视图之外」。G2 与 G5 已按此修正，3.2 补齐 `HIDDEN_HOME_DIRS` 语义。
+
+**`accessWindow.expiresAt` 差异**：报告记录 `2026-11-20T12:57:57.349Z`，早于 owner 在提示词中填写的 `2026-11-20T23:59Z`。`src/bridge.cjs:107` 显示公网截止由**启动时刻 + `LOCALBRIDGE_PUBLIC_HOURS`** 计算（`scripts/lb start --public [HOURS]`，`HOURS` 范围 1–72、`scripts/lb:55` 默认 **12**）；owner 在提示词里填写的截止时间只是声明，**不参与服务配置**。本机 `scripts/lb status` 复核为 `public policy: deadline`、`until: 2026-11-20T12:57:57.349Z`、`tunnel mode: quick`，与默认 12 小时窗口吻合。两者不构成矛盾，且 `accessWindow` 是建议性、不续期、不保证运行到该时刻。
+
+**最终判定（不得改写原报告）**：G 组异常已被解释，但**基线验收仍未完成**——H–L 五组未执行、已执行组仍有未覆盖子项、网页未提供独立原始 `tools/list` 响应与部分 `requestId`。G 组也必须按修正后的判据**重新实测**才能记为通过，不能凭源码复核追溯改判。因此 `docs/RELEASE_CHECKLIST.md` 的公开前置第 ②③ 项**仍未满足**，`R6-public-repository-preconditions` 保持恒定 `blocking`，`private: true` / `admitted=false` / `deploymentReady=false` / 默认普通 Jobs 均未改。本次复核为只读，未修改业务工作区、未启服务、未开公网、未推送 `origin`。

@@ -41,7 +41,7 @@ test('a consistent repository is ready and the audit declares zero side effects'
   assert.equal(named(result, 'doc-links-resolve').passed, true);
   assert.deepEqual(result.findings.brokenLinks, []);
   assert.equal(USER_DOCS.length, 12);
-  assert.equal(REVIEW_SCRIPTS.length, 19);
+  assert.equal(REVIEW_SCRIPTS.length, 20);
 });
 
 test('a missing or stale check-list entry fails the audit', async () => {
@@ -67,7 +67,7 @@ test('a missing decision record or an undated decision prompt fails', async () =
 
 test('a current-status section missing a boundary flag fails', async () => {
   const plan = await real('PROJECT_PLAN.md');
-  const result = await audit({ files: { 'PROJECT_PLAN.md': plan.replace('deploymentReady=false', 'deploymentReady 未说明', 1) } });
+  const result = await audit({ files: { 'PROJECT_PLAN.md': plan.replaceAll('deploymentReady=false', 'deploymentReady 未说明') } });
   assert.equal(named(result, 'current-status-flags').passed, false);
   const empty = await audit({ files: { 'PROJECT_PLAN.md': '# 空计划\n\n无当前状态。' } });
   assert.equal(named(empty, 'current-status-flags').passed, false);
