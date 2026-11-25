@@ -1,4 +1,5 @@
 'use strict';
+const { mkTempDir } = require('../scripts/lb-temp-root.cjs');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs/promises');
@@ -11,7 +12,7 @@ const { StreamableHTTPClientTransport } = require('@modelcontextprotocol/sdk/cli
 const serverFile = path.resolve(__dirname, '../src/server.cjs');
 
 test('R6-OBS-01: separate service processes recover confirmed results, incomplete logs and expiry without replay', async t => {
-  const base = await fs.mkdtemp(path.join(os.tmpdir(), 'lb-process-history-'));
+  const base = await mkTempDir('.lb-process-history-');
   const root = path.join(base, 'project'), state = path.join(base, 'state');
   await fs.mkdir(root, { mode: 0o700 }); await fs.mkdir(state, { mode: 0o700 });
   const configPath = path.join(state, 'config.json'), token = crypto.randomBytes(32).toString('hex');

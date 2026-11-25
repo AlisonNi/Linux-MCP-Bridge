@@ -1,8 +1,8 @@
 'use strict';
+const { mkTempDir } = require('../scripts/lb-temp-root.cjs');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs/promises');
-const os = require('node:os');
 const path = require('node:path');
 const { Readable, PassThrough } = require('node:stream');
 const { spawn, execFile } = require('node:child_process');
@@ -16,7 +16,7 @@ const { HELLO } = require('../scripts/funnel-trial.cjs');
 const endpoint = 'https://fixture.tail.ts.net/mcp/' + 'a'.repeat(64);
 
 async function fixture(t, name = 'Synthetic managed Funnel acceptance') {
-  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'lb-external-readonly-'));
+  const dir = await mkTempDir('.lb-external-readonly-');
   const root = path.join(dir, 'root'); await fs.mkdir(root, { mode: 0o700 });
   const config = path.join(dir, 'private/config.json'), audit = path.join(dir, 'audit/events.jsonl');
   await fs.writeFile(path.join(root, 'hello.txt'), HELLO, { mode: 0o600 });

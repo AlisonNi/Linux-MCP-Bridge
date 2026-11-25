@@ -1,14 +1,14 @@
 'use strict';
+const { mkTempDir } = require('../scripts/lb-temp-root.cjs');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs/promises');
 const path = require('node:path');
-const os = require('node:os');
 const { init, showUrl, createQaWorkspace } = require('../src/setup.cjs');
 const { loadConfig } = require('../src/config.cjs');
 const { checkQa } = require('../scripts/qa-check.cjs');
 test('local QA acceptance uses a disposable MCP instance and cleans only its generated child', async t => {
-  const base = await fs.mkdtemp(path.join(os.tmpdir(), 'lb-qa-accept-'));
+  const base = await mkTempDir('.lb-qa-accept-');
   t.after(() => fs.rm(base, { recursive: true, force: true }));
   const root = path.join(base, 'project'), cfg = path.join(base, 'private/workspaces.json'), audit = path.join(base, 'audit/audit.jsonl');
   await fs.mkdir(root); await init(root, 'original', cfg, audit);
@@ -31,7 +31,7 @@ test('local QA acceptance uses a disposable MCP instance and cleans only its gen
   await assert.rejects(checkQa((await loadConfig(cfg))[0].id, cfg), /QA_CHECK_REFUSED/);
 });
 test('local QA preparation is private, disabled and preserves all existing workspace grants', async t => {
-  const base = await fs.mkdtemp(path.join(os.tmpdir(), 'lb-qa-setup-'));
+  const base = await mkTempDir('.lb-qa-setup-');
   t.after(() => fs.rm(base, { recursive: true, force: true }));
   const root = path.join(base, 'project'), cfg = path.join(base, 'private/workspaces.json'), audit = path.join(base, 'audit/audit.jsonl');
   await fs.mkdir(root); await init(root, 'original', cfg, audit);
@@ -49,7 +49,7 @@ test('local QA preparation is private, disabled and preserves all existing works
   assert.ok(!(await fs.readFile(audit, 'utf8')).includes(qa.token));
 });
 test('QA preparation refuses unsafe parents and invalid names without changing the config', async t => {
-  const base = await fs.mkdtemp(path.join(os.tmpdir(), 'lb-qa-deny-'));
+  const base = await mkTempDir('.lb-qa-deny-');
   t.after(() => fs.rm(base, { recursive: true, force: true }));
   const root = path.join(base, 'project'), cfg = path.join(base, 'private/workspaces.json'), audit = path.join(base, 'audit/audit.jsonl');
   await fs.mkdir(root); await init(root, 'original', cfg, audit);
@@ -63,7 +63,7 @@ test('QA preparation refuses unsafe parents and invalid names without changing t
   await assert.rejects(createQaWorkspace('QA', cfg, audit, base), /QA_PATH_DENIED/);
 });
 test('local setup creates private read-only config, never overwrites or stores credentials in project', async t => {
-  const base = await fs.mkdtemp(path.join(os.tmpdir(), 'lb-setup-'));
+  const base = await mkTempDir('.lb-setup-');
   t.after(async () => fs.rm(base, { recursive: true, force: true }));
   const root = path.join(base, 'project'), cfg = path.join(base, 'private', 'workspaces.json');
   await fs.mkdir(root);

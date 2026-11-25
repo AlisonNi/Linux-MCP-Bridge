@@ -134,7 +134,7 @@ test('start() refuses to combine a Worker backend with the short-lived public re
 test('start() with a real opt-in backend serves MCP through the Worker, not ordinary Jobs', { timeout: 30000 }, async t => {
   const env = await createFixture({ deadlineMs: 30000 });
   let bridge = null;
-  t.after(async () => { if (bridge) await bridge.stop().catch(() => {}); await env.close(); });
+  t.after(async () => { try { if (bridge) await bridge.stop(); } finally { await env.close(); } });
   const info = await env.client.call('info');
   const request = optin.parseRequest({ LOCALBRIDGE_WORKER_BACKEND: '1',
     LOCALBRIDGE_WORKER_BACKEND_ACK: optin.ACK, LOCALBRIDGE_WORKER_CONFIG_PATH: env.configPath,

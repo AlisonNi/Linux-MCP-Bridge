@@ -1,4 +1,5 @@
 'use strict';
+const { mkTempDir } = require('../scripts/lb-temp-root.cjs');
 // M-P2-ROLLOUT-01 design review regressions. The preflight is injected with a
 // command/source stub; no unit, backend, public rule or production file is
 // created, switched or stopped by these tests.
@@ -6,7 +7,6 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs/promises');
 const path = require('node:path');
-const os = require('node:os');
 const { execFile } = require('node:child_process');
 const { promisify } = require('node:util');
 const execute = promisify(execFile);
@@ -16,7 +16,7 @@ const { buildRolloutDesignReview, buildDecisionRecord, runRolloutReadinessCheck,
   GATES, REVIEW_SOURCES, DEPLOYMENT_SOURCES } = require(CLI);
 const CLEAN_ENV = Object.freeze({ DBUS_SESSION_BUS_ADDRESS: 'unix:path=/run/user/1000/bus', XDG_RUNTIME_DIR: '/run/user/1000' });
 async function fixture(t) {
-  const base = await fs.mkdtemp(path.join(os.tmpdir(), 'lb-rollout-'));
+  const base = await mkTempDir('.lb-rollout-');
   t.after(() => fs.rm(base, { recursive: true, force: true }));
   return base;
 }

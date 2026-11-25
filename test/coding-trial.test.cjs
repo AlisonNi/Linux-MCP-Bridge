@@ -17,7 +17,8 @@ const { mkTempDir } = require('../scripts/lb-temp-root.cjs');
 
 async function fixture(t) {
   const root = await mkTempDir('.lb-coding-check-');
-  const stateParent = await fs.mkdtemp(path.join(os.homedir(), '.local/state/localbridge-linux/coding-test-'));
+  // LB_TEMP_EXCEPTION: credentials/socket fixture must remain in the masked LocalBridge state root; t.after cleans it.
+  const stateParent = await mkTempDir('.lb-state-fixture-', { location: 'credential-state' });
   await fs.writeFile(path.join(root, 'original.txt'), 'keep original\n', { mode: 0o600 });
   t.after(async () => { await fs.rm(root, { recursive: true }); await fs.rm(stateParent, { recursive: true }); });
   return { root, stateParent };

@@ -1,8 +1,8 @@
 'use strict';
+const { mkTempDir } = require('../scripts/lb-temp-root.cjs');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs/promises');
-const os = require('node:os');
 const path = require('node:path');
 const net = require('node:net');
 const crypto = require('node:crypto');
@@ -12,8 +12,9 @@ const { checkTrial, matchesDaemon, readProcess, snapshotTrialSources, safePrefer
 
 const origin = 'https://fixture.tail.ts.net';
 async function fixture(t) {
-  const dir = await fs.mkdtemp(path.join(os.homedir(), '.local/state/localbridge-linux/trial-check-test-'));
-  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'lb-trial-check-'));
+  // LB_TEMP_EXCEPTION: credentials/socket fixture must remain in the masked LocalBridge state root; t.after cleans it.
+  const dir = await mkTempDir('.lb-state-fixture-', { location: 'credential-state' });
+  const root = await mkTempDir('.lb-trial-check-');
   const executable = path.join(dir, 'tailscale'), daemon = path.join(dir, 'tailscaled'), socketPath = path.join(dir, 'tailscaled.sock');
   for (const file of [executable, daemon]) await fs.writeFile(file, '#!/bin/sh\nexit 1\n', { mode: 0o700 });
   await fs.writeFile(path.join(dir, 'tailscaled.state'), 'PRIVATE_STATE', { mode: 0o600 });
@@ -106,7 +107,7 @@ test('trial review rejects unsafe state, stale identity and command failures wit
 });
 
 test('trial provenance hashes all diagnostic scripts and real process marks reflect this process', async t => {
-  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'lb-trial-sources-'));
+  const root = await mkTempDir('.lb-trial-sources-');
   t.after(() => fs.rm(root, { recursive: true }));
   await fs.mkdir(path.join(root, 'scripts'));
   const files = ['funnel-trial.cjs', 'funnel-health-check.cjs', 'funnel-trial-check.cjs'];

@@ -74,7 +74,21 @@ async function nativeProductFixture(t, { duration = 45000, stopDelay = 120, star
     if (f.loseStopAck) throw new Error('LOST_ACK');
     return { stdout: '', stderr: '' };
   };
-  f.product = (extra = {}) => createNativeProduct({ registry: f.registry, driver: f.driver, command: f.command, transportDirectory: f.transportDirectory, ...extra });
+  f.product = (extra = {}) => {
+    const product = createNativeProduct({ registry: f.registry, driver: f.driver, command: f.command, transportDirectory: f.transportDirectory, registrationPublicationCoordination: true, ...extra });
+    return Object.freeze({ ...product, async start() {
+      try { return await product.start(); }
+      catch (error) {
+        // Every native test gets the same fixed diagnostics, including failures
+        // before its intended mutation. Preserve the original error and result.
+        t.diagnostic?.(JSON.stringify({ startup: { failureStage: error.startup?.failureStage,
+          failureCode: error.startup?.failureCode, registrationFailure: error.startup?.registrationFailure },
+          refusals: Object.fromEntries(Object.entries(f.children).map(([role, child]) => [role, child.diagnostic()])),
+          readFailures: f.readFailures }));
+        throw error;
+      }
+    } });
+  };
   return f;
 }
 module.exports = { nativeProductFixture };

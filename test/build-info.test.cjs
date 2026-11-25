@@ -1,14 +1,14 @@
 'use strict';
+const { mkTempDir } = require('../scripts/lb-temp-root.cjs');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs/promises');
 const path = require('node:path');
-const os = require('node:os');
 const { execFileSync } = require('node:child_process');
 const { sourceSnapshot, auxiliarySnapshot, buildInfo } = require('../src/build-info.cjs');
 
 test('reference script identity is separate from service identity and fails safely when unavailable', async t => {
-  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'lb-artifact-id-'));
+  const root = await mkTempDir('.lb-artifact-id-');
   t.after(() => fs.rm(root, { recursive: true, force: true }));
   await fs.mkdir(path.join(root, 'src')); await fs.mkdir(path.join(root, 'scripts'));
   await fs.writeFile(path.join(root, 'package.json'), '{}'); await fs.writeFile(path.join(root, 'package-lock.json'), '{}');
@@ -33,7 +33,7 @@ test('reference script identity is separate from service identity and fails safe
 });
 
 test('source identity is stable, includes runtime source/manifests, and excludes configuration and docs', async t => {
-  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'lb-source-id-'));
+  const root = await mkTempDir('.lb-source-id-');
   t.after(() => fs.rm(root, { recursive: true, force: true }));
   await fs.mkdir(path.join(root, 'src'));
   for (const name of ['package.json', 'package-lock.json', 'src/server.cjs', 'src/helper.py']) await fs.writeFile(path.join(root, name), 'initial');
@@ -56,7 +56,7 @@ test('source identity is stable, includes runtime source/manifests, and excludes
 });
 
 test('running source identity remains fixed after disk edits; a fresh process sees the new identity', async t => {
-  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'lb-build-snapshot-'));
+  const root = await mkTempDir('.lb-build-snapshot-');
   t.after(() => fs.rm(root, { recursive: true, force: true }));
   await fs.mkdir(path.join(root, 'src'));
   const modulePath = path.join(root, 'src/build-info.cjs');

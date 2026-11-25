@@ -3,7 +3,6 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs/promises');
 const path = require('node:path');
-const os = require('node:os');
 const { initPublic, modifyWorkspace, showUrl } = require('../src/setup.cjs');
 const { loadConfig, matchWorkspace } = require('../src/config.cjs');
 const { assertPublicReady } = require('../src/public.cjs');
@@ -14,7 +13,7 @@ const { Client } = require('@modelcontextprotocol/sdk/client/index.js');
 const { StreamableHTTPClientTransport } = require('@modelcontextprotocol/sdk/client/streamableHttp.js');
 
 async function fixture(t) {
-  const base = await fs.mkdtemp(path.join(os.tmpdir(), 'lb-public-'));
+  const base = await mkTempDir('.lb-public-');
   t.after(async () => fs.rm(base, { recursive: true, force: true }));
   const project = path.join(base, 'project');
   const config = path.join(base, 'private', 'public.json');
@@ -130,7 +129,8 @@ test('external workspace preflight rejects writable ancestors, symlink aliases a
   await assert.rejects(assertPublicReady({ ...f.args, workspaceRoot: path.join(alias, 'reference') }), /PUBLIC_UNTRUSTED_PATH/);
   await fs.symlink(f.workspace, path.join(f.mount, 'alias'));
   await assert.rejects(assertPublicReady({ ...f.args, workspaceRoot: path.join(f.mount, 'alias') }), /PUBLIC_UNTRUSTED_PATH/);
-  const unsafe = await fs.mkdtemp(path.join(os.tmpdir(), 'lb-external-unsafe-'));
+  // LB_TEMP_EXCEPTION: assertPublicReady must reject the world-writable /tmp ancestor chain.
+  const unsafe = await mkTempDir('.lb-external-unsafe-', { location: 'system-tmp' });
   t.after(() => fs.rm(unsafe, { recursive: true, force: true }));
   await assert.rejects(assertPublicReady({ ...f.args, workspaceRoot: unsafe }), /PUBLIC_UNTRUSTED_PATH/);
 });

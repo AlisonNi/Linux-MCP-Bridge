@@ -1,4 +1,5 @@
 'use strict';
+const { mkTempDir } = require('../scripts/lb-temp-root.cjs');
 // M-P2-NATIVE-STARTUP-ABSENT-TARGET-REAL-01 regressions. Every run below is
 // fully injected: no real systemd unit is created, started or stopped. The
 // command double hard-refuses unregistered argv; the production module under
@@ -93,7 +94,7 @@ test('the CLI is plan-only by default and refuses unacknowledged --run and unkno
 // Full-injection harness. `now` stays on the real sampleClock (this run never
 // crosses W). `wait` is a no-op so polling loops stay deterministic.
 async function injectedRun(t) {
-  const stateRoot = await fs.mkdtemp(path.join(os.tmpdir(), '.lb-absent-inject-'));
+  const stateRoot = await mkTempDir('.lb-ai-');
   t.after(async () => { await fs.rm(stateRoot, { recursive: true, force: true }); });
   const uid = process.getuid();
   const state = {

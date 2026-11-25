@@ -108,6 +108,7 @@ async function runLocalCodingTrial({ root, ack, until, windowMs = 1800000, signa
     }
     const plannedCloseAt = Math.floor(deadline - Math.min(20000, windowMs / 4));
     timer = setTimeout(() => stop('expired'), Math.max(1, plannedCloseAt - Date.now()));
+    // LB_TEMP_RUNTIME_STATE: window config/token state belongs to the authorized coding window; preserve stateParent lifecycle (credential-state exception, existing close/finally cleanup).
     stateDirectory = await fs.mkdtemp(path.join(stateParent, 'window-'));
     stateIdentity = await trustedDirectory(stateDirectory, true);
     config = path.join(stateDirectory, 'workspaces.json'); offer = path.join(stateDirectory, 'connection.json');

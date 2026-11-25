@@ -1,4 +1,5 @@
 'use strict';
+const { mkTempDir } = require('../../scripts/lb-temp-root.cjs');
 // Synthetic persisted records only. No workers, sockets, manager or commands.
 const fs = require('node:fs/promises'), path = require('node:path'), os = require('node:os'), crypto = require('node:crypto');
 const { processIdentity } = require('../../src/worker-prototype.cjs');
@@ -6,7 +7,7 @@ const hash = v => crypto.createHash('sha256').update(JSON.stringify(v)).digest('
 const immutable = ['launch-owner.json', 'launch-status.json', 'bootstrap-issued.json', 'bootstrap-complete.json', 'native-registration-request.json',
   'native-registration-commit.json', 'native-controller-request.json', 'native-guard-request.json', 'terminal-offer-v1.json'];
 async function recordsFixture(t) {
-  const base = await fs.mkdtemp(path.join(os.tmpdir(), '.lb-terminal-review-')), directory = path.join(base, 's'), root = path.join(base, 'p');
+  const base = await mkTempDir('.lb-tr-'), directory = path.join(base, 's'), root = path.join(base, 'p');
   await fs.mkdir(directory, { mode: 0o700 }); await fs.mkdir(root, { mode: 0o700 });
   t.after(() => fs.rm(base, { recursive: true, force: true }));
   const st = await fs.stat(root), self = await processIdentity(), executionId = crypto.randomUUID(), wall = Date.now();

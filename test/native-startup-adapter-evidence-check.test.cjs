@@ -1,4 +1,5 @@
 'use strict';
+const { mkTempDir } = require('../scripts/lb-temp-root.cjs');
 // M-P2-NATIVE-EVIDENCE-REVIEWER-CLOSURE-01 (adapter). Fully injected private
 // evidence directories; no real systemd unit is touched. This runner has no
 // verification object, so stage verdicts and private registry files are the
@@ -9,7 +10,6 @@ const { execFile } = require('node:child_process');
 const { promisify } = require('node:util');
 const path = require('node:path');
 const fs = require('node:fs/promises');
-const os = require('node:os');
 const execute = promisify(execFile);
 const ROOT = path.join(__dirname, '..');
 const CLI = path.join(ROOT, 'scripts/native-startup-adapter-evidence-check.cjs');
@@ -96,7 +96,7 @@ function buildDocuments() {
 }
 
 async function fixture(t, { mutateReport, mutateQuota, mutateStatus, afterWrite } = {}) {
-  const dir = await fs.mkdtemp(path.join(os.tmpdir(), '.lb-adapter-evidence-'));
+  const dir = await mkTempDir('.lb-adapter-evidence-');
   t.after(async () => { await fs.rm(dir, { recursive: true, force: true }); });
   await fs.mkdir(path.join(dir, 's'), { mode: 0o700 });
   await fs.mkdir(path.join(dir, 'w'), { mode: 0o700 });

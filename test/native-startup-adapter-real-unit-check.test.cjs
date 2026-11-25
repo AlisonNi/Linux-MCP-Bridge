@@ -1,4 +1,5 @@
 'use strict';
+const { mkTempDir } = require('../scripts/lb-temp-root.cjs');
 // Plan/gate regressions for the REAL unit checker. These tests NEVER create,
 // stop or inspect a real unit: --run is only driven with injected commands that
 // fail the readonly preflight, so no systemd-run can ever be reached.
@@ -142,7 +143,7 @@ test('the CLI defaults to plan-only and refuses --run without the acknowledgemen
 // clock, /proc, cgroup and file probe is injectable. The only real process is
 // one idle Node child supplying a genuine /proc identity.
 async function injectedRun(t) {
-  const stateRoot = await fs.mkdtemp(path.join(os.tmpdir(), '.lb-real-unit-inject-'));
+  const stateRoot = await mkTempDir('.lb-ui-');
   const child = spawn(process.execPath, ['-e',
     'process.stdin.resume(); process.stdin.on("end", () => process.exit(0)); setInterval(() => {}, 2147483647)'],
   { stdio: ['pipe', 'ignore', 'ignore'] });

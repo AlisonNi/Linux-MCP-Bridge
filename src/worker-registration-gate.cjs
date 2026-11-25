@@ -12,7 +12,8 @@ const { isDeepStrictEqual: same } = require('node:util');
 const { nativeLaunchScope, nativeLaunchBudget, UNPARSED_BINDING_LEASE } = require('./worker-submission.cjs');
 const { sampleClock } = require('./worker-activation.cjs');
 const { createLeasePause, RELEASE_PAUSED } = require('./worker-registration-release.cjs');
-const { RELEASE_COORDINATION, REGISTRATION_POLICY, registrationMode, recordMode, matchesRequests, matchesIssued, commitRecord } = require('./worker-registration-policy.cjs');
+const { createPublicationPause, PUBLICATION_SLOTS } = require('./worker-registration-publication.cjs');
+const { RELEASE_COORDINATION, PUBLICATION_COORDINATION, REGISTRATION_POLICY, registrationMode, recordMode, matchesRequests, matchesIssued, commitRecord } = require('./worker-registration-policy.cjs');
 const hash = value => crypto.createHash('sha256').update(JSON.stringify(value)).digest('hex');
 const fail = (suffix = 'UNVERIFIED') => { throw Object.assign(new Error('WORKER_REGISTRATION_GATE_UNVERIFIED'), { code: 'WORKER_REGISTRATION_' + suffix }); };
 // Fixed, independent read-only groups only. Drain every started read before
@@ -36,6 +37,7 @@ function createRegistrationGate({ registry, role, initial, spec, own, validateBu
     return same(specs[role], spec) && matchesRequests(record, specs);
   }
   let release = null, releaseUsed = false, releaseTimer;
+  let publication = null, publicationSlotIndex = 0, publicationTimer;
   let used = false, state = null, timer, busy = false, last, disposed = false, queued = 0;
   let tail = Promise.resolve(), operationReader = null, operationStateReader = null, operationBudget = null;
   // Polling and requests must not overtake each other's scope snapshots. Queue
@@ -65,6 +67,12 @@ function createRegistrationGate({ registry, role, initial, spec, own, validateBu
     clock();
     if (disposed || !release || !['paused', 'verifying'].includes(release.phase) ||
         Date.now() >= Date.parse(release.expected.until) || process.hrtime.bigint() / 1000n >= BigInt(release.expected.untilMonotonicUs)) fail('RELEASE_UNVERIFIED');
+    return true;
+  }
+  function publicationClock() {
+    clock();
+    if (disposed || !publication || !['paused', 'verifying'].includes(publication.phase) ||
+        Date.now() >= Date.parse(publication.expected.until) || process.hrtime.bigint() / 1000n >= BigInt(publication.expected.untilMonotonicUs)) fail('PUBLICATION_UNVERIFIED');
     return true;
   }
   async function validatePausedScope() {
@@ -102,6 +110,9 @@ function createRegistrationGate({ registry, role, initial, spec, own, validateBu
   }
   async function validatePausedRead() {
     // The reader performs the complete scope check both before and after data.
+    if (publication?.phase === 'paused' && publication.slot === 'state-registering') {
+      publicationClock(); await validatePausedScope(); publicationClock(); return;
+    }
     await operationStateReader.read();
   }
   async function view() {
@@ -117,12 +128,17 @@ function createRegistrationGate({ registry, role, initial, spec, own, validateBu
         identityRecheck: mode.ledgerIdentityRecheck })) : null;
     const registrationLeasePause = release?.phase === 'paused' ? createLeasePause({ registry, role, spec,
       stateReader: operationStateReader, ledgerReader: pausedLedgerReader, validate: releaseClock }) : null;
+    const registrationPublicationPause = publication?.phase === 'paused' ? createPublicationPause({
+      registry, role, spec, slot: publication.slot,
+      snapshot: publication.slot === 'state-registering' ? publication.snapshotStatus : publication.snapshotLedger,
+      stateReader: operationStateReader, ledgerReader: pausedLedgerReader, validate: publicationClock
+    }) : null;
     const raw = await nativeLaunchScope(registry, { role, allowBound: true, registrationView: true, pausedLedgerReader,
-      pausedStateReader: paused ? operationStateReader : null, registrationLeasePause });
+      pausedStateReader: paused ? operationStateReader : null, registrationLeasePause, registrationPublicationPause });
     const { registrationLedger: ledger, deniedLeaseSnapshot: lease, ...current } = raw;
     // Internal ledger validation may have observed a later valid phase than the
     // scope's first read. Never overwrite that forward observation with the old snapshot.
-    if (paused) current.status = operationStateReader.latest;
+    if (paused && !(publication?.phase === 'paused' && publication.slot === 'state-registering')) current.status = operationStateReader.latest;
     if (!same(current.owner, initial.owner) || !same(current.workspace, initial.workspace) ||
         !same({ ...current.status, phase: initial.status.phase }, initial.status) || current.entry.state !== 'bound' ||
         !same(current.entry.observed.processIdentity, own) || !same(ledger.entries, state.entries) ||
@@ -142,6 +158,15 @@ function createRegistrationGate({ registry, role, initial, spec, own, validateBu
       if (v.lease !== RELEASE_PAUSED || v.current.status.phase !== 'registering' || hash(v.ledger) !== release.expected.ledgerHash ||
           hash(await registry.read('bootstrap-issued.json')) !== release.expected.issuedHash) fail('RELEASE_UNVERIFIED');
       releaseClock(); return v.current.entry;
+    }
+    if (publication?.phase === 'paused') {
+      publicationClock();
+      if (publication.slot === 'state-registering') {
+        if (!same(v.current.status, publication.snapshotStatus) || !same(v.ledger.entries, state.entries)) fail('PUBLICATION_UNVERIFIED');
+      } else {
+        if (v.current.status.phase !== 'registering' || !same(v.ledger, publication.snapshotLedger)) fail('PUBLICATION_UNVERIFIED');
+      }
+      publicationClock(); return v.current.entry;
     }
     if (state.phase === 'paused') {
       if (v.lease && v.lease !== UNPARSED_BINDING_LEASE) {
@@ -204,8 +229,56 @@ function createRegistrationGate({ registry, role, initial, spec, own, validateBu
         return { paused: true, nonce: state.nonce, registrationId: record.registrationId, until: record.until,
           untilMonotonicUs: record.untilMonotonicUs };
       }
+      if (['prepare-registration-publication', 'finish-registration-publication'].includes(action)) {
+        if (spec.publicationCoordination !== PUBLICATION_COORDINATION || state?.phase !== 'paused' || release) fail('PUBLICATION_UNVERIFIED');
+        const keys = action === 'prepare-registration-publication' ?
+          'nonce,registrationId,registrationRequestHash,requestHash,slot,until,untilMonotonicUs' :
+          'nonce,registrationId,slot,targetHash';
+        if (!input || Object.keys(input).sort().join(',') !== keys) fail('PUBLICATION_UNVERIFIED');
+        if (action === 'prepare-registration-publication') {
+          if (publication !== null || PUBLICATION_SLOTS[publicationSlotIndex] !== input.slot) fail('PUBLICATION_UNVERIFIED');
+          await check();
+          const v = await view(), now = sampleClock();
+          const slotMatches = input.slot === 'state-registering' ? v.current.status.phase === 'starting' && v.ledger.execution === null :
+            input.slot === 'ledger-active' ? v.current.status.phase === 'registering' && v.ledger.execution === null :
+            v.current.status.phase === 'registering' && v.ledger.execution?.state === 'active';
+          if (input.nonce !== state.nonce || input.registrationId !== state.record.registrationId ||
+              input.registrationRequestHash !== hash(state.record) || input.requestHash !== hash(spec) || !slotMatches ||
+              !Number.isFinite(Date.parse(input.until)) || Date.parse(input.until) <= now.wallMs ||
+              Date.parse(input.until) > Math.min(now.wallMs + 5000, Date.parse(state.record.until)) ||
+              !/^\d{1,20}$/.test(input.untilMonotonicUs) || BigInt(input.untilMonotonicUs) <= BigInt(now.monotonicUs) ||
+              BigInt(input.untilMonotonicUs) > BigInt(now.monotonicUs) + 5000000n ||
+              BigInt(input.untilMonotonicUs) > BigInt(state.record.untilMonotonicUs)) fail('PUBLICATION_UNVERIFIED');
+          publication = {
+            phase: 'paused', slot: input.slot, expected: structuredClone(input), nonce: crypto.randomUUID(),
+            snapshotStatus: structuredClone(v.current.status), snapshotLedger: structuredClone(v.ledger)
+          };
+          publicationClock();
+          const left = Math.min(Date.parse(input.until) - Date.now(), Number(BigInt(input.untilMonotonicUs) - process.hrtime.bigint() / 1000n) / 1000);
+          publicationTimer = setTimeout(() => {
+            try { onRefusal(Object.assign(new Error('WORKER_REGISTRATION_PUBLICATION_UNVERIFIED'), { code: 'WORKER_REGISTRATION_PUBLICATION_UNVERIFIED' })); } catch {}
+            void stop().catch(() => {});
+          }, Math.max(1, left));
+          return { paused: true, publicationNonce: publication.nonce, slot: input.slot, until: input.until,
+            untilMonotonicUs: input.untilMonotonicUs, admissionClosed: true };
+        }
+        if (!publication || publication.phase !== 'paused' || input.nonce !== publication.nonce ||
+            input.slot !== publication.slot || input.registrationId !== state.record.registrationId ||
+            !/^[a-f0-9]{64}$/.test(input.targetHash || '')) fail('PUBLICATION_UNVERIFIED');
+        publicationClock(); publication.phase = 'verifying';
+        const v = await view();
+        const verified = input.slot === 'state-registering' ?
+          v.current.status.phase === 'registering' && hash(v.current.status) === input.targetHash :
+          input.slot === 'ledger-active' ?
+            v.current.status.phase === 'registering' && v.ledger.execution?.state === 'active' && hash(v.ledger) === input.targetHash :
+            v.current.status.phase === 'registering' && v.ledger.execution?.state === 'complete' && hash(v.ledger) === input.targetHash;
+        if (!verified) fail('PUBLICATION_UNVERIFIED');
+        publicationClock(); clearTimeout(publicationTimer); publicationSlotIndex++; publication = null;
+        await check();
+        return { published: true, slot: input.slot, targetHash: input.targetHash, admissionClosed: true, readyNotificationSent: false, deploymentReady: false };
+      }
       if (['prepare-registration-release', 'finish-registration-release'].includes(action)) {
-        if (spec.releaseCoordination !== RELEASE_COORDINATION || state?.phase !== 'paused') fail('RELEASE_UNVERIFIED');
+        if (publication || spec.releaseCoordination !== RELEASE_COORDINATION || state?.phase !== 'paused') fail('RELEASE_UNVERIFIED');
         const keys = action === 'prepare-registration-release' ?
           'issuedHash,leaseHash,leaseId,ledgerHash,nonce,registrationId,registrationRequestHash,requestHash,until,untilMonotonicUs' :
           'issuedHash,leaseHash,leaseId,ledgerHash,nonce,registrationId';
@@ -245,7 +318,7 @@ function createRegistrationGate({ registry, role, initial, spec, own, validateBu
         await check();
         return { released: true, leaseId: input.leaseId, admissionClosed: true, readyNotificationSent: false, deploymentReady: false };
       }
-      if (release && release.phase !== 'finished') fail('RELEASE_UNVERIFIED');
+      if (publication || release && release.phase !== 'finished') fail(publication ? 'PUBLICATION_UNVERIFIED' : 'RELEASE_UNVERIFIED');
       if (action !== 'finish-registration' || !state || state.phase !== 'paused' || !input ||
           Object.keys(input).sort().join(',') !== 'nonce,proofHash' || input.nonce !== state.nonce) fail();
       await check();
@@ -264,6 +337,6 @@ function createRegistrationGate({ registry, role, initial, spec, own, validateBu
     }, action === 'prepare-registration'); } finally { busy = false; }
   }
   return { get active() { return state !== null; }, get paused() { return state && state.phase !== 'registered'; },
-    get registered() { return state?.phase === 'registered'; }, get diagnosticPhase() { return state?.phase || 'inactive'; }, check: async () => serial(check), handle, dispose() { disposed = true; clearTimeout(timer); clearTimeout(releaseTimer); } };
+    get registered() { return state?.phase === 'registered'; }, get diagnosticPhase() { return state?.phase || 'inactive'; }, check: async () => serial(check), handle, dispose() { disposed = true; clearTimeout(timer); clearTimeout(releaseTimer); clearTimeout(publicationTimer); } };
 }
 module.exports = { createRegistrationGate, REGISTRATION_POLICY };

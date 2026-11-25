@@ -1,4 +1,5 @@
 'use strict';
+const { mkTempDir } = require('../scripts/lb-temp-root.cjs');
 // C3-B authorization material regressions. The preflight is injected with a
 // command stub; evidence review runs on synthetic private directories. No unit
 // is created, started, stopped or notified by these tests.
@@ -6,7 +7,6 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs/promises');
 const path = require('node:path');
-const os = require('node:os');
 const { execFile } = require('node:child_process');
 const { promisify } = require('node:util');
 const execute = promisify(execFile);
@@ -14,7 +14,7 @@ const CLI = path.join(__dirname, '../scripts/c3b-window-plan.cjs');
 const { BUDGET, LIMIT_SECONDS, buildC3BWindowPlan, assessC3BWindow, runC3BPrecheck, verifyRealUnitEvidence } = require(CLI);
 const CLEAN_ENV = Object.freeze({ DBUS_SESSION_BUS_ADDRESS: 'unix:path=/run/user/1000/bus', XDG_RUNTIME_DIR: '/run/user/1000' });
 async function fixture(t) {
-  const base = await fs.mkdtemp(path.join(os.tmpdir(), 'lb-c3b-'));
+  const base = await mkTempDir('.lb-c3b-');
   t.after(() => fs.rm(base, { recursive: true, force: true }));
   return base;
 }

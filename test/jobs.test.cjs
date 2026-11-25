@@ -1,16 +1,21 @@
 'use strict';
+const { mkTempDir } = require('../scripts/lb-temp-root.cjs');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs/promises');
-const os = require('node:os');
 const path = require('node:path');
 const { Jobs, LIMITS } = require('../src/jobs.cjs');
 
-async function tempWorkspace() {
-  const base = await fs.mkdtemp(path.join(os.tmpdir(), 'lb-jobs-'));
+async function tempWorkspace(t) {
+  const base = await mkTempDir('.lb-jobs-');
+  const jobs = new Jobs();
+  t.after(async () => {
+    try { jobs.killAll(); assert.equal(await jobs.waitIdle(), true, 'fixture jobs must stop before removing the workspace'); }
+    finally { await fs.rm(base, { recursive: true, force: true }); }
+  });
   const root = path.join(base, 'ws');
   await fs.mkdir(path.join(root, 'sub'), { recursive: true, mode: 0o700 });
-  return { base, ws: { id: 'ws1', root: await fs.realpath(root), enabled: true, write: false, shell: true } };
+  return { base, jobs, ws: { id: 'ws1', root: await fs.realpath(root), enabled: true, write: false, shell: true } };
 }
 async function waitDone(jobs, owner, id, ms = 15000) {
   const end = Date.now() + ms;
@@ -24,9 +29,8 @@ async function waitDone(jobs, owner, id, ms = 15000) {
 function alive(pid) { try { process.kill(pid, 0); return true; } catch { return false; } }
 function groupAlive(pgid) { try { process.kill(-pgid, 0); return true; } catch { return false; } }
 
-test('runs bash in workspace root, captures UTF-8 output and exit code', async () => {
-  const { ws } = await tempWorkspace();
-  const jobs = new Jobs();
+test('runs bash in workspace root, captures UTF-8 output and exit code', async t => {
+  const { ws, jobs } = await tempWorkspace(t);
   const r = await jobs.run(ws, 'pwd; echo 中文输出; echo err >&2; exit 3');
   assert.equal(r.status, 'running'); assert.equal(r.cwd, '.');
   const s = await waitDone(jobs, 'ws1', r.jobId);
@@ -35,9 +39,8 @@ test('runs bash in workspace root, captures UTF-8 output and exit code', async (
   assert.match(s.output, /中文输出/); assert.match(s.output, /err/);
 });
 
-test('cwd must stay inside the workspace', async () => {
-  const { ws } = await tempWorkspace();
-  const jobs = new Jobs();
+test('cwd must stay inside the workspace', async t => {
+  const { ws, jobs } = await tempWorkspace(t);
   const r = await jobs.run(ws, 'pwd', { cwd: 'sub' });
   assert.equal(r.cwd, 'sub');
   assert.match((await waitDone(jobs, 'ws1', r.jobId)).output, /\/ws\/sub/);
@@ -45,9 +48,8 @@ test('cwd must stay inside the workspace', async () => {
   await assert.rejects(jobs.run(ws, 'pwd', { cwd: '/etc' }));
 });
 
-test('shell permission, argument validation and ownership', async () => {
-  const { ws } = await tempWorkspace();
-  const jobs = new Jobs();
+test('shell permission, argument validation and ownership', async t => {
+  const { ws, jobs } = await tempWorkspace(t);
   await assert.rejects(jobs.run({ ...ws, shell: false }, 'true'), /PERMISSION_DENIED/);
   await assert.rejects(jobs.run({ ...ws, enabled: false }, 'true'), /PERMISSION_DENIED/);
   await assert.rejects(jobs.run(ws, '   '), /INVALID_COMMAND/);
@@ -61,12 +63,11 @@ test('shell permission, argument validation and ownership', async () => {
   await waitDone(jobs, 'ws1', r.jobId);
 });
 
-test('environment is scrubbed (no agent sockets, desktop, or LocalBridge variables)', async () => {
-  const { ws } = await tempWorkspace();
+test('environment is scrubbed (no agent sockets, desktop, or LocalBridge variables)', async t => {
+  const { ws, jobs } = await tempWorkspace(t);
   const saved = { ...process.env };
   Object.assign(process.env, { SSH_AUTH_SOCK: '/tmp/agent.sock', DISPLAY: ':0', DBUS_SESSION_BUS_ADDRESS: 'unix:x', LOCALBRIDGE_PUBLIC_ACK: 'secret-ack', AWS_SECRET_ACCESS_KEY: 'k' });
   try {
-    const jobs = new Jobs();
     const r = await jobs.run(ws, 'env');
     const out = (await waitDone(jobs, 'ws1', r.jobId)).output;
     for (const bad of ['SSH_AUTH_SOCK', 'DISPLAY=', 'DBUS_SESSION', 'LOCALBRIDGE_PUBLIC_ACK', 'AWS_SECRET']) assert.ok(!out.includes(bad), bad);
@@ -74,9 +75,8 @@ test('environment is scrubbed (no agent sockets, desktop, or LocalBridge variabl
   } finally { for (const k of Object.keys(process.env)) if (!(k in saved)) delete process.env[k]; Object.assign(process.env, saved); }
 });
 
-test('timeout kills the whole process group, including background children', async () => {
-  const { ws } = await tempWorkspace();
-  const jobs = new Jobs();
+test('timeout kills the whole process group, including background children', async t => {
+  const { ws, jobs } = await tempWorkspace(t);
   const r = await jobs.run(ws, 'sleep 100 & sleep 100 & echo started; wait', { timeoutSeconds: 1 });
   const job = jobs.jobs.get(r.jobId);
   const s = await waitDone(jobs, 'ws1', r.jobId, 10000);
@@ -85,9 +85,8 @@ test('timeout kills the whole process group, including background children', asy
   assert.equal(groupAlive(job.pid), false);
 });
 
-test('cancel stops a running command; background leftovers are cleaned after normal exit', async () => {
-  const { ws } = await tempWorkspace();
-  const jobs = new Jobs();
+test('cancel stops a running command; background leftovers are cleaned after normal exit', async t => {
+  const { ws, jobs } = await tempWorkspace(t);
   const r = await jobs.run(ws, 'sleep 100');
   await new Promise(res => setTimeout(res, 200));
   const c = jobs.cancel('ws1', r.jobId);
@@ -105,9 +104,8 @@ test('cancel stops a running command; background leftovers are cleaned after nor
   assert.equal(groupAlive(jobs.jobs.get(r2.jobId).pid), false);
 });
 
-test('concurrency limit, output tail truncation and killAll', async () => {
-  const { ws } = await tempWorkspace();
-  const jobs = new Jobs();
+test('concurrency limit, output tail truncation and killAll', async t => {
+  const { ws, jobs } = await tempWorkspace(t);
   const ids = [];
   for (let i = 0; i < LIMITS.maxRunning; i++) ids.push((await jobs.run(ws, 'sleep 30')).jobId);
   await assert.rejects(jobs.run(ws, 'true'), /BUSY/);
@@ -121,9 +119,8 @@ test('concurrency limit, output tail truncation and killAll', async () => {
   assert.equal(jobs.output('ws1', r.jobId, { tailChars: 10 }).output.length, 10);
 });
 
-test('escaped process holding the output pipe does not keep the job running', async () => {
-  const { ws } = await tempWorkspace();
-  const jobs = new Jobs();
+test('escaped process holding the output pipe does not keep the job running', async t => {
+  const { ws, jobs } = await tempWorkspace(t);
   const r = await jobs.run(ws, 'setsid sleep 30 & echo $! > escpid; echo hi');
   const t0 = Date.now();
   const s = await waitDone(jobs, 'ws1', r.jobId);
@@ -136,9 +133,7 @@ test('escaped process holding the output pipe does not keep the job running', as
 });
 
 test('run waitMs returns the completed short command with split output and original metadata', async t => {
-  const { ws, base } = await tempWorkspace();
-  t.after(() => fs.rm(base, { recursive: true, force: true }));
-  const jobs = new Jobs();
+  const { ws, jobs } = await tempWorkspace(t);
   const started = Date.now();
   const result = await jobs.run(ws, "printf '正常输出'; printf '诊断输出' >&2; exit 3", { cwd: 'sub', timeoutSeconds: 10, waitMs: 2000 });
   assert.equal(result.completed, true);
@@ -162,10 +157,7 @@ test('run waitMs returns the completed short command with split output and origi
 });
 
 test('bounded waits return a still-running job without replay, and concurrent waiters are cleaned up', async t => {
-  const { ws, base } = await tempWorkspace();
-  t.after(() => fs.rm(base, { recursive: true, force: true }));
-  const jobs = new Jobs();
-  t.after(async () => { jobs.killAll(); await jobs.waitIdle(); });
+  const { ws, jobs } = await tempWorkspace(t);
   const result = await jobs.run(ws, 'printf once >> executions; sleep 0.5; printf finished', { waitMs: 20 });
   assert.equal(result.completed, false);
   assert.equal(result.status, 'running');
@@ -189,9 +181,7 @@ test('bounded waits return a still-running job without replay, and concurrent wa
 });
 
 test('waitMs validation happens before starting a command and preserves workspace ownership', async t => {
-  const { ws, base } = await tempWorkspace();
-  t.after(() => fs.rm(base, { recursive: true, force: true }));
-  const jobs = new Jobs();
+  const { ws, jobs } = await tempWorkspace(t);
   for (const waitMs of [-1, 0.5, LIMITS.maxWaitMs + 1, '10'])
     await assert.rejects(jobs.run(ws, 'touch should-not-exist', { waitMs }), /INVALID_WAIT/);
   assert.equal(jobs.jobs.size, 0);
@@ -201,9 +191,7 @@ test('waitMs validation happens before starting a command and preserves workspac
 });
 
 test('large output retains the beginning and separate bounded stream tails with honest truncation', async t => {
-  const { ws, base } = await tempWorkspace();
-  t.after(() => fs.rm(base, { recursive: true, force: true }));
-  const jobs = new Jobs();
+  const { ws, jobs } = await tempWorkspace(t);
   const result = await jobs.run(ws,
     "printf 'FIRST_DIAGNOSTIC\\n' >&2; sleep 0.05; node -e 'process.stdout.write(\"o\".repeat(100000)); process.stderr.write(\"e\".repeat(100000))'",
     { waitMs: 2000 });
@@ -239,10 +227,7 @@ test('large output retains the beginning and separate bounded stream tails with 
 });
 
 test('repeated cancellation does not postpone SIGKILL of a TERM-ignoring job', async t => {
-  const { ws, base } = await tempWorkspace();
-  t.after(() => fs.rm(base, { recursive: true, force: true }));
-  const jobs = new Jobs();
-  t.after(async () => { jobs.killAll(); await jobs.waitIdle(); });
+  const { ws, jobs } = await tempWorkspace(t);
   // Host-mode fixture exercises a real TERM-ignoring shell; bwrap itself exits on TERM.
   const started = await jobs.run({ ...ws, commands: true, shell: true }, "trap '' TERM; printf ready; while :; do sleep 1; done");
   const deadline = Date.now() + 3000;

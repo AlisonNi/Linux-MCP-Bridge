@@ -1,5 +1,5 @@
 'use strict';
-// Opt-in local acceptance only. No environment/config switch selects this backend in start()/lb.
+// Explicit local-only Worker adapter; production selection requires worker-backend-optin.
 const fs = require('node:fs/promises');
 const path = require('node:path');
 const { z } = require('zod');
@@ -211,39 +211,7 @@ async function startWorkerMcp(options) {
   try {
     http = await new Promise((resolve, reject) => { const server = bridge.app.listen(port, '127.0.0.1', () => resolve(server)); server.once('error', reject); });
   } catch (error) { await bridge.close(); throw error; }
-  let stopping, handingOff, httpClosing, resolveCompletion, rejectCompletion;
-  const completion = new Promise((resolve, reject) => { resolveCompletion = resolve; rejectCompletion = reject; });
-  completion.catch(() => {}); // Still reject for local observers; never an unhandled timer rejection.
-  const closeHttp = () => {
-    clearTimeout(timer);
-    return httpClosing ||= (async () => { http.closeAllConnections(); await new Promise(resolve => http.close(resolve)); })();
-  };
-  const finish = mode => {
-    if (mode !== 'handoff') {
-      // Terminal actions must start even if a maintenance handoff is awaiting I/O.
-      stopping ||= (async () => {
-        try { return await (mode === 'panic' ? bridge.panicPrototype() : bridge.close()); }
-        finally { await closeHttp(); }
-      })();
-      stopping.then(resolveCompletion, rejectCompletion);
-      return stopping;
-    }
-    if (stopping) return Promise.reject(refusal(HANDOFF_ERRORS.OVERRIDDEN));
-    handingOff ||= (async () => {
-      try {
-        const result = await bridge.handoffForMaintenance();
-        if (stopping) { await stopping; throw refusal(HANDOFF_ERRORS.OVERRIDDEN); }
-        return result;
-      }
-      catch (error) { await finish('stop'); throw error; }
-      finally { await closeHttp(); }
-    })();
-    handingOff.then(resolveCompletion, rejectCompletion);
-    return handingOff;
-  };
-  // Deadline is not a handoff: normal close still requires independently verified worker shutdown.
-  const timer = setTimeout(() => { void finish('stop').catch(() => {}); }, Math.max(1, backend.deadline - Date.now()));
-  timer.unref();
-  return { backend, http, completion, port: http.address().port, stop: () => finish('stop'), panic: () => finish('panic'), maintenanceHandoff: () => finish('handoff') };
+  return { backend, http, port: http.address().port,
+    ...require('./worker-entry-lifecycle.cjs').workerEntryLifecycle({ backend, bridge, http }) };
 }
 module.exports = { attachPrototypeBackend, startWorkerMcp, isPrototypeBackend: value => instances.has(value), verifyWorkerStopped, KIND, HANDOFF_SEMANTICS, HANDOFF_ERRORS };

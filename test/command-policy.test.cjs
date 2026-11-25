@@ -1,9 +1,9 @@
 'use strict';
+const { mkTempDir } = require('../scripts/lb-temp-root.cjs');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs/promises');
 const path = require('node:path');
-const os = require('node:os');
 const crypto = require('node:crypto');
 const { commandPolicy, upgradeConfig } = require('../src/command-policy.cjs');
 const { loadConfig } = require('../src/config.cjs');
@@ -20,7 +20,7 @@ test('legacy upgrades preserve execution boundary and disabled workspaces', () =
 });
 
 test('local policy changes migrate safely; host permission and command enable remain independent', async t => {
-  const base = await fs.mkdtemp(path.join(os.tmpdir(), 'lb-command-policy-'));
+  const base = await mkTempDir('.lb-command-policy-');
   t.after(() => fs.rm(base, { recursive: true, force: true }));
   const root = path.join(base, 'project');
   await fs.mkdir(root);

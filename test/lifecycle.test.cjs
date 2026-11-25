@@ -1,8 +1,8 @@
 'use strict';
+const { mkTempDir } = require('../scripts/lb-temp-root.cjs');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs/promises');
-const os = require('node:os');
 const path = require('node:path');
 const { publicLifetime } = require('../src/bridge.cjs');
 const { inspectMaintenance } = require('../scripts/maintenance-check.cjs');
@@ -25,7 +25,7 @@ test('public deadlines survive restarts; persistent exposure is named-only and o
   for (const publicMs of [0, -1, NaN, Infinity]) assert.throws(() => publicLifetime({ publicMs }), /HOURS_INVALID/);
 });
 async function fixture(t) {
-  const base = await fs.mkdtemp(path.join(os.tmpdir(), 'lb-lifecycle-'));
+  const base = await mkTempDir('.lb-lifecycle-');
   const root = path.join(base, 'project'); await fs.mkdir(root, { mode: 0o700 });
   const configPath = path.join(base, 'config.json'), token = 'e1'.repeat(32);
   await fs.writeFile(configPath, JSON.stringify({ version: 2, workspaces: [{ id: 'lifecycle', name: 'test', root,

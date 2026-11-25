@@ -1,9 +1,9 @@
 'use strict';
+const { mkTempDir } = require('../scripts/lb-temp-root.cjs');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs/promises');
 const path = require('node:path');
-const os = require('node:os');
 const crypto = require('node:crypto');
 const { fork, execFile } = require('node:child_process');
 const { promisify } = require('node:util');
@@ -12,7 +12,8 @@ const { createTrialJournal, inspectTrialJournal } = require('../scripts/funnel-t
 const exec = promisify(execFile);
 const script = require.resolve('../scripts/funnel-trial.cjs');
 async function fixture(t) {
-  const dir = await fs.mkdtemp(path.join(os.homedir(), '.local/state/localbridge-linux/trial-journal-test-'));
+  // LB_TEMP_EXCEPTION: credentials/socket fixture must remain in the masked LocalBridge state root; t.after cleans it.
+  const dir = await mkTempDir('.lb-state-fixture-', { location: 'credential-state' });
   t.after(() => fs.rm(dir, { recursive: true, force: true }));
   return { dir, options: { trialId: crypto.randomUUID(), mode: 'external-readonly', deadline: Date.now() + 900000 } };
 }

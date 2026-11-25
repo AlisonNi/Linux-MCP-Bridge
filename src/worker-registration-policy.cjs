@@ -3,6 +3,7 @@
 const crypto = require('node:crypto');
 const { isDeepStrictEqual: same } = require('node:util');
 const RELEASE_COORDINATION = 'bootstrap-lease-release-v1';
+const PUBLICATION_COORDINATION = 'registration-publication-v1';
 const REGISTRATION_POLICY = 'registration-readonly-v1';
 const IR1_REGISTRATION_POLICY = 'registration-readonly-ir1-v1';
 const LIR1_REGISTRATION_POLICY = 'registration-readonly-lir1-v1';
@@ -14,10 +15,13 @@ const keys = (v, expected) => v && typeof v === 'object' && !Array.isArray(v) &&
 function policyMode(policy) { return policy === REGISTRATION_POLICY ? OLD : policy === IR1_REGISTRATION_POLICY ? IR1 : policy === LIR1_REGISTRATION_POLICY ? LIR1 : null; }
 function registrationMode(spec) {
   const mode = policyMode(spec?.registrationPolicy);
+  const hasRelease = Object.hasOwn(spec || {}, 'releaseCoordination');
+  const hasPublication = Object.hasOwn(spec || {}, 'publicationCoordination');
   return mode && spec.version === mode.requestVersion &&
     keys(spec, 'bindingPolicy,context,dispatch,generationId,launchId,owner,registrationPolicy,role,runtimeUs,startupUs,unit,version' +
-      (Object.hasOwn(spec, 'releaseCoordination') ? ',releaseCoordination' : '')) &&
-    (!Object.hasOwn(spec, 'releaseCoordination') || mode === LIR1 && spec.releaseCoordination === RELEASE_COORDINATION) &&
+      (hasRelease ? ',releaseCoordination' : '') + (hasPublication ? ',publicationCoordination' : '')) &&
+    (!hasRelease || mode === LIR1 && spec.releaseCoordination === RELEASE_COORDINATION) &&
+    (!hasPublication || mode === LIR1 && spec.releaseCoordination === RELEASE_COORDINATION && spec.publicationCoordination === PUBLICATION_COORDINATION) &&
     spec.bindingPolicy === 'pinned-readonly-v1' && ['controller', 'guard'].includes(spec.role) ? mode : null;
 }
 function recordMode(record) {
@@ -37,7 +41,9 @@ function matchesRequests(record, specs) {
         spec.generationId === record.generations?.[role] && hash(spec.context) === record.contextHash &&
         (!mode.identityRecheck || record.controlRequestHashes[role] === hash(spec));
     })) return false;
-    return specs.controller.releaseCoordination === specs.guard.releaseCoordination && same(specs.controller.owner, specs.guard.owner) && same(specs.controller.context, specs.guard.context);
+    return specs.controller.releaseCoordination === specs.guard.releaseCoordination &&
+      specs.controller.publicationCoordination === specs.guard.publicationCoordination &&
+      same(specs.controller.owner, specs.guard.owner) && same(specs.controller.context, specs.guard.context);
   } catch { return false; }
 }
 function proofBinding(record) {
@@ -56,5 +62,5 @@ function matchesIssued(issued, record) {
 function commitRecord(record, proofHash, finished = { controller: true, guard: true }) {
   return { ...proofBinding(record), registrationId: record.registrationId, proofHash, finished };
 }
-module.exports = { RELEASE_COORDINATION, REGISTRATION_POLICY, IR1_REGISTRATION_POLICY, LIR1_REGISTRATION_POLICY, policyMode, registrationMode, recordMode,
+module.exports = { RELEASE_COORDINATION, PUBLICATION_COORDINATION, REGISTRATION_POLICY, IR1_REGISTRATION_POLICY, LIR1_REGISTRATION_POLICY, policyMode, registrationMode, recordMode,
   matchesRequests, proofBinding, matchesIssued, commitRecord };

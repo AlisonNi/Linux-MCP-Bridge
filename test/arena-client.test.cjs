@@ -1,9 +1,9 @@
 'use strict';
+const { mkTempDir } = require('../scripts/lb-temp-root.cjs');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const http = require('node:http');
 const fs = require('node:fs/promises');
-const os = require('node:os');
 const path = require('node:path');
 const { spawn } = require('node:child_process');
 
@@ -52,7 +52,7 @@ async function fixture(t, onCall = params => ({ structuredContent: params.argume
     res.end(JSON.stringify({ jsonrpc: '2.0', id: rpc.id, result }));
   });
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
-  const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'lb-arena-client-'));
+  const directory = await mkTempDir('.lb-arena-client-');
   await fs.chmod(directory, 0o700);
   url = `http://127.0.0.1:${server.address().port}/mcp/${token}`;
   await fs.writeFile(path.join(directory, 'connection.json'), JSON.stringify({ url }), { mode: 0o600 });

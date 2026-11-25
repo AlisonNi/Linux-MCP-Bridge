@@ -17,6 +17,7 @@ const CODES = Object.freeze({
   WORKER_REGISTRATION_CLOCK_BUDGET: 'CLOCK_BUDGET', WORKER_REGISTRATION_SCOPE_CHANGED: 'REGISTRATION_SCOPE',
   WORKER_REGISTRATION_LEASE_CHANGED: 'REGISTRATION_LEASE', WORKER_REGISTRATION_PROOF_CHANGED: 'REGISTRATION_PROOF',
   WORKER_REGISTRATION_RELEASE_UNVERIFIED: 'RELEASE_CHECK',
+  WORKER_REGISTRATION_PUBLICATION_UNVERIFIED: 'PUBLICATION_CHECK',
   WORKER_REGISTRATION_UNVERIFIED: 'REGISTRATION_CHECK', WORKER_NATIVE_SCOPE_CHANGED: 'ENTRY_SCOPE',
   WORKER_NATIVE_OWNER_CHANGED: 'OWNER_CHANGED', WORKER_NATIVE_ROOT_CHANGED: 'ROOT_CHANGED',
   WORKER_NATIVE_AUTHORIZATION_CHANGED: 'AUTHORIZATION_CHANGED', WORKER_NATIVE_EXPIRED: 'CLOCK_BUDGET',
@@ -119,19 +120,21 @@ const REGISTRATION_STEPS = ['coordinator-claim', 'control-scope', 'control-socke
   'bootstrap-complete', 'bootstrap-verify', 'finish-control', 'final-proof', 'publish-commit', 'registered-info', 'publish-result'];
 const REGISTRATION_OPERATIONS = ['operation', 'socket-stat', 'socket-attributes', 'barrier-rpc', 'barrier-response', 'proof-read'];
 const RELEASE_STAGES = ['capability', 'scope', 'prepare-controller', 'prepare-guard', 'before-unlock', 'unlock', 'after-unlock', 'finish-controller', 'finish-guard', 'final-scope'];
+const PUBLICATION_STAGES = ['capability', 'scope', 'prepare-controller', 'prepare-guard', 'before-publish', 'publish', 'after-publish', 'finish-controller', 'finish-guard', 'final-scope'];
 const COORDINATOR_REASONS = ['ABORTED', 'CLOCK_REGRESSION', 'DEADLINE_EXCEEDED', 'STEP_TIMEOUT', 'VERIFICATION_OR_OPERATION_REJECTED'];
 function registrationResultDiagnostic(result) {
   try {
     if (result?.version !== 1 || result.status !== 'unverified' || result.registrationVerified !== false ||
         result.readyNotificationSent !== false || result.controllerAdmitted !== false || result.deploymentReady !== false) return null;
     const d = result.diagnostic, stage = result.failureStage, step = d?.step, role = d?.role, operation = d?.operation,
-      reason = d?.reason, cause = d?.cause, operationCause = d?.operationCause, elapsedMs = d?.elapsedMs, releaseStage = d?.releaseStage;
+      reason = d?.reason, cause = d?.cause, operationCause = d?.operationCause, elapsedMs = d?.elapsedMs, releaseStage = d?.releaseStage, publicationStage = d?.publicationStage;
     const phase = source => Object.freeze(Object.fromEntries(ROLES.map(role => {
       const value = source?.[role]; return [role, [true, false, 'unknown'].includes(value) ? value : 'unknown'];
     })));
     return Object.freeze({ stage: REGISTRATION_STAGES.includes(stage) ? stage : 'unknown',
       ...(REGISTRATION_OPERATIONS.includes(operation) ? { operation } : {}),
       ...(RELEASE_STAGES.includes(releaseStage) ? { releaseStage } : {}),
+      ...(PUBLICATION_STAGES.includes(publicationStage) ? { publicationStage } : {}),
       step: REGISTRATION_STEPS.includes(step) ? step : 'unknown', role: ['worker', ...ROLES].includes(role) ? role : null,
       reason: COORDINATOR_REASONS.includes(reason) ? reason : 'VERIFICATION_OR_OPERATION_REJECTED',
       cause: REGISTRATION_CAUSES.has(cause) ? cause : 'OTHER', operationCause: REGISTRATION_CAUSES.has(operationCause) ? operationCause : 'OTHER',

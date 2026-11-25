@@ -1,8 +1,8 @@
 'use strict';
+const { mkTempDir } = require('./lb-temp-root.cjs');
 // Owner-only, bounded loopback acceptance. Never enables a share or starts a tunnel.
 const fs = require('node:fs/promises');
 const path = require('node:path');
-const os = require('node:os');
 const crypto = require('node:crypto');
 const assert = require('node:assert/strict');
 const { loadConfig } = require('../src/config.cjs');
@@ -21,8 +21,8 @@ async function checkQa(id, configPath) {
   if (marker.kind !== 'localbridge-qa' || marker.workspaceId !== id) throw new Error('QA_CHECK_REFUSED: ownership mismatch');
   let state, root, bridge, http, client, transport;
   try {
-    root = await fs.mkdtemp(path.join(workspace.root, '.qa-check-'));
-    state = await fs.mkdtemp(path.join(os.tmpdir(), 'lb-qa-state-'));
+    root = await mkTempDir('.lb-qa-check-');
+    state = await mkTempDir('.lb-qa-state-');
     const config = path.join(state, 'config.json'), token = crypto.randomBytes(32).toString('hex');
     await fs.writeFile(config, JSON.stringify({ version: 2, workspaces: [{ id: 'qa-check', name: 'isolated-check', root,
       token, enabled: true, write: true, commands: true, shell: false }] }), { mode: 0o600 });

@@ -1,9 +1,9 @@
 'use strict';
+const { mkTempDir } = require('../scripts/lb-temp-root.cjs');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs/promises');
 const path = require('node:path');
-const os = require('node:os');
 const net = require('node:net');
 const { EventEmitter } = require('node:events');
 const { execFile } = require('node:child_process');
@@ -62,7 +62,8 @@ test('Funnel trial SSE GET survives five seconds while ordinary HTTP remains bou
 async function fixture(t, warning = false) {
   // Include the pid so concurrent full-suite processes never share a name prefix
   // in the same parent directory. The public path scope still requires $HOME.
-  const dir = await fs.mkdtemp(path.join(os.homedir(), '.local/state/localbridge-linux/funnel-trial-test-' + process.pid + '-'));
+  // LB_TEMP_EXCEPTION: credentials/socket fixture must remain in the masked LocalBridge state root; t.after cleans it.
+  const dir = await mkTempDir('.lb-state-fixture-', { location: 'credential-state' });
   const socketPath = path.join(dir, 'fake.sock'), socket = net.createServer();
   await new Promise(resolve => socket.listen(socketPath, resolve)); await fs.chmod(socketPath, 0o600);
   t.after(async () => { await new Promise(resolve => socket.close(resolve)); await fs.rm(dir, { recursive: true }); });
@@ -376,7 +377,7 @@ test('external window closes on live rule drift and retains failed evidence inst
 });
 
 test('external audit summary bounds rows and never copies token, path, arbitrary fields or outcome payloads', async t => {
-  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'lb-audit-summary-')), file = path.join(dir, 'audit.jsonl');
+  const dir = await mkTempDir('.lb-audit-summary-'), file = path.join(dir, 'audit.jsonl');
   t.after(() => fs.rm(dir, { recursive: true }));
   const row = { time: '2026-10-20T02:00:00.000Z', event: 'tool.error', tool: 'read_file',
     requestId: '12345678-1234-1234-1234-123456789abc', outcome: 'PRIVATE_TOKEN', path: '/PRIVATE_PATH', body: 'PRIVATE_BODY' };

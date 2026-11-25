@@ -1,4 +1,5 @@
 'use strict';
+const { reportedFixtureBase } = require('./fixtures/worker-native-startup-fixture.cjs');
 const test = require('node:test'), assert = require('node:assert/strict');
 const fs = require('node:fs/promises'), path = require('node:path');
 const { nativeProductFixture } = require('./fixtures/worker-native-product-fixture.cjs');
@@ -110,7 +111,8 @@ test('native product: a failed startup freezes the startup-only authority withou
 });
 test('native READY packet without manager acceptance never permits a stop', { timeout: 30000 }, async t => {
   const f = await nativeProductFixture(t); f.suppressReady = true;
-  const session = await f.product().start(); const result = await session.stop();
+  const session = await f.product().start();
+  const result = await session.stop();
   assert.equal(result.phase, 'unverified'); assert.deepEqual(f.stopCalls, []);
   assert.equal((await f.received).credentials[0][0], f.children.guard.child.pid);
   assert.equal(result.terminal.readyObserved, false);
@@ -161,6 +163,37 @@ test('native replacement invocation is never stopped or adopted', { timeout: 300
   const result = await session.stop(); assert.equal(result.phase, 'unverified'); assert.deepEqual(f.stopCalls, []);
   assert.ok(await f.registry.read('lease.json'));
 });
+test('native C6: handoff refuses write-permission mutation while keeping original cleanup permission', { timeout: 30000 }, async t => {
+  const f = await nativeProductFixture(t), session = await f.product().start();
+  const file = path.join(f.directory, 'prototype.json'), config = JSON.parse(await fs.readFile(file));
+  config.workspaces[0].write = false; await fs.writeFile(file, JSON.stringify(config));
+  await assert.rejects(session.handoff());
+  const closed = await session.stop('revoked');
+  assert.equal(closed.phase, 'closed', JSON.stringify(closed));
+  assert.equal(f.stopCalls[0], 'controller'); assert.ok(f.stopCalls.filter(x => x === 'worker').length <= 1);
+  assert.equal(closed.terminal.workerExitVerified, true);
+});
+test('native C6: handoff refuses deadline mutation without extending original T', { timeout: 30000 }, async t => {
+  const f = await nativeProductFixture(t), session = await f.product().start();
+  const original = f.context.deadline;
+  const file = path.join(f.directory, 'prototype.json'), config = JSON.parse(await fs.readFile(file));
+  config.prototype.deadline = new Date(Date.parse(original) + 60000).toISOString();
+  await fs.writeFile(file, JSON.stringify(config));
+  await assert.rejects(session.handoff());
+  assert.equal(f.context.deadline, original);
+  const closed = await session.stop('revoked');
+  assert.equal(closed.phase, 'unverified', JSON.stringify(closed));
+  assert.equal(closed.terminal.nativeFailureCode, 'WORKER_TERMINAL_SCOPE_CHANGED');
+  assert.deepEqual(f.stopCalls, []);
+});
+test('native C6: worker replacement invocation is never stopped or adopted', { timeout: 30000 }, async t => {
+  const f = await nativeProductFixture(t), session = await f.product().start();
+  f.props.worker.InvocationID = 'e'.repeat(32);
+  const result = await session.stop();
+  assert.equal(result.phase, 'unverified');
+  assert.equal(f.stopCalls.includes('worker'), false);
+  assert.ok(await f.registry.read('lease.json'));
+});
 test('native owner death closes original entry without manufacturing an E2 permit', { timeout: 30000 }, async t => {
   const { fork } = require('node:child_process');
   const { live, key } = require('../src/worker-product-scope.cjs');
@@ -170,8 +203,8 @@ test('native owner death closes original entry without manufacturing an E2 permi
     if (owner.exitCode === null && owner.signalCode === null) { owner.kill('SIGKILL'); await exited; }
     if (report) {
       for (const identity of [...report.identities, ...report.resources]) { try { await live(key(identity)); process.kill(identity.pid, 'SIGTERM'); } catch {} }
-      if (!path.dirname(report.directory).startsWith('/tmp/.lb-native-startup-')) throw new Error('FIXTURE_PATH_REFUSED');
-      await fs.rm(path.dirname(report.directory), { recursive: true, force: true });
+      const fixtureBase = await reportedFixtureBase(report.directory);
+      await fs.rm(fixtureBase, { recursive: true, force: true });
     }
   });
   report = await new Promise((resolve, reject) => {

@@ -102,7 +102,7 @@ async function runBridge({ configPath = process.env.LOCALBRIDGE_CONFIG_PATH, aud
       commands: enabled.filter(w => commandPolicy(w).enabled).length, shell: enabled.filter(w => commandPolicy(w).host).length,
       desktop: enabled.filter(w => w.desktop).length },
     tunnel: { state: wantTunnel ? 'starting' : 'off', mode: wantTunnel ? mode : null },
-    ...(commandBackend ? { commandBackend: description(commandBackend) } : {}) };
+    ...(commandBackend ? { commandBackend: { ...description(commandBackend), state: 'active' } } : {}) };
   status.publicPolicy = !wantTunnel ? 'local' : lifetime === 0 ? 'until-stopped' : 'deadline';
   deadline = wantTunnel && lifetime > 0 ? publicUntil || new Date(Date.now() + lifetime).toISOString() : null;
   if (deadline) status.publicUntil = deadline;
@@ -113,13 +113,13 @@ async function runBridge({ configPath = process.env.LOCALBRIDGE_CONFIG_PATH, aud
       { ...selectedTunnelOptions, onChange: s => { status.tunnel = s; void flush(); } });
   }
   await flush();
-  let stopping = null, expiry = null;
+  let stopping = null, handingOff = null, expiry = null;
   stop = (reason = 'stop') => stopping ||= (async () => {
     clearTimeout(expiry);
     await audit.record({ event: reason === 'panic' ? 'bridge.panic' : reason === 'expired' ? 'bridge.expired' : 'bridge.stopping' }).catch(() => {});
     // Start revocation, but stop commands/backend immediately rather than waiting for private-daemon queries.
     const closingTunnel = tunnel?.stop();
-    const results = await Promise.allSettled([instance.stop(), Promise.resolve(closingTunnel)]);
+    const results = await Promise.allSettled([reason === 'panic' && commandBackend ? instance.panic() : instance.stop(), Promise.resolve(closingTunnel)]);
     status.state = reason === 'panic' ? 'panic-stopped' : reason === 'expired' ? 'expired-stopped' : 'stopped';
     status.stoppedAt = new Date().toISOString();
     status.stopReason = reason;
@@ -127,12 +127,62 @@ async function runBridge({ configPath = process.env.LOCALBRIDGE_CONFIG_PATH, aud
     if (mode === 'funnel' && results[1].status === 'rejected')
       status.tunnel = { mode: 'funnel', state: 'cleanup-warning', cleanup: { state: 'warning', code: 'FUNNEL_CLEANUP_UNVERIFIED' } };
     if (results[0].status === 'rejected') status.state = 'stop-failed';
+    if (commandBackend) {
+      status.commandBackend.state = results[0].status === 'fulfilled' ? 'closed' : 'stop-unverified';
+      status.commandBackend.shutdownVerified = results[0].status === 'fulfilled' && results[0].value?.verified === true;
+    }
     await flush();
   })();
   if (wantTunnel) tunnel.start(instance.port).catch(() => {});
   // A bounded exposure stops the entire service at its original deadline; named 0 has no expiry.
   if (deadline) { expiry = setTimeout(() => { void stop('expired').then(onExpire); }, Math.max(0, Date.parse(deadline) - Date.now())); }
-  return { instance, tunnel, status, stop, statusPath };
+  if (!commandBackend) return { instance, tunnel, status, stop, statusPath };
+  // Timer/revocation completion must reach the same saved status as an explicit
+  // stop. A detach receipt only describes this service, never a replacement.
+  const completion = instance.completion.then(async result => {
+    if (stopping) await stopping;
+    else if (handingOff) await handingOff;
+    else {
+      status.state = result.reason === 'expired' ? 'expired-stopped' : 'stopped';
+      status.stopReason = result.reason;
+      status.stoppedAt = new Date().toISOString();
+      status.commandBackend.state = 'closed';
+      status.commandBackend.shutdownVerified = result.verified === true;
+      await flush();
+    }
+    return result;
+  }, async error => {
+    if (stopping) await stopping;
+    else if (handingOff) { try { await handingOff; } catch { /* Keep the original unverified outcome. */ } }
+    else {
+      status.state = 'stop-failed';
+      status.stoppedAt = new Date().toISOString();
+      status.commandBackend.state = 'stop-unverified';
+      status.commandBackend.shutdownVerified = false;
+      await flush();
+    }
+    throw error;
+  });
+  completion.catch(() => {});
+  const maintenanceHandoff = () => {
+    if (stopping) return Promise.reject(new Error('WORKER_HANDOFF_OVERRIDDEN'));
+    return handingOff ||= (async () => {
+      try {
+        const result = await instance.maintenanceHandoff();
+        if (stopping) { await stopping; throw new Error('WORKER_HANDOFF_OVERRIDDEN'); }
+        status.state = 'maintenance-detached';
+        status.commandBackend.state = 'detached';
+        status.commandBackend.handoffSemantics = result.handoffSemantics;
+        status.commandBackend.ownerChildReplacementConfirmed = false;
+        await flush();
+        return result;
+      } catch (error) {
+        if (!stopping) await stop('handoff-failed');
+        throw error;
+      }
+    })();
+  };
+  return { instance, tunnel, status, stop, statusPath, completion, maintenanceHandoff };
 }
 
 if (require.main === module) {
@@ -163,6 +213,7 @@ if (require.main === module) {
     process.once('SIGTERM', () => exit('stop'));
     process.once('SIGINT', () => exit('stop'));
     process.once('SIGUSR1', () => { console.log('EMERGENCY STOP requested'); exit('panic'); });
+    bridge.completion?.then(() => process.exit(exitCode()), () => process.exit(78));
   }).catch(e => { console.error('Bridge refused: ' + e.message); process.exitCode = 78; });  // 78 = EX_CONFIG: systemd must not restart (RestartPreventExitStatus)
 }
 module.exports = { runBridge, PUBLIC_ACK, defaultStatusPath, publicLifetime };

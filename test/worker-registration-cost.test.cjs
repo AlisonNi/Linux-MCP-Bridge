@@ -1,4 +1,5 @@
 'use strict';
+const { mkTempDir } = require('../scripts/lb-temp-root.cjs');
 const test = require('node:test'), assert = require('node:assert/strict');
 const fs = require('node:fs/promises'), os = require('node:os'), path = require('node:path');
 const { EventEmitter } = require('node:events');
@@ -48,7 +49,7 @@ test('cost parser refuses private fields, hostile getters, bounds and forged row
   assert.ok(parseCostSnapshot(JSON.stringify(valid))); assert.equal(LABELS.length, 55);
 });
 test('cost hooks preserve invalid-option refusal and fully restore fs/module functions', async t => {
-  const directory = await fs.mkdtemp(path.join(os.tmpdir(), '.lb-cost-hooks-'));
+  const directory = await mkTempDir('.lb-cost-hooks-');
   t.after(() => fs.rm(directory, { recursive: true, force: true }));
   const state = require('../src/worker-registration-state.cjs');
   const original = { open: fs.open, read: fs.readFile, factory: state.createPausedStateReader };
@@ -63,7 +64,7 @@ test('cost hooks preserve invalid-option refusal and fully restore fs/module fun
   assert.equal(state.createPausedStateReader, original.factory);
 });
 test('cost hooks restore wrappers after original IO rejection without swallowing it', async t => {
-  const directory = await fs.mkdtemp(path.join(os.tmpdir(), '.lb-cost-failure-'));
+  const directory = await mkTempDir('.lb-cost-failure-');
   t.after(() => fs.rm(directory, { recursive: true, force: true }));
   const before = fs.open, hook = installCostProbe({ directory, root: directory, role: 'controller' }); hook.recorder.start();
   try { await assert.rejects(fs.open(path.join(directory, 'ledger.json'), 'r'), { code: 'ENOENT' }); }
@@ -104,7 +105,7 @@ test('fixture cleanup escalates only its owned child and reports an unclosed chi
 });
 
 test('cost handle accounting is bounded by live descriptors rather than lifetime opens', async t => {
-  const directory = await fs.mkdtemp(path.join(os.tmpdir(), '.lb-cost-handles-'));
+  const directory = await mkTempDir('.lb-cost-handles-');
   t.after(() => fs.rm(directory, { recursive: true, force: true }));
   const hook = installCostProbe({ directory, root: directory, role: 'guard' }); t.after(() => hook.restore());
   assert.throws(() => installCostProbe({ directory, root: directory, role: 'guard' }), /ALREADY_INSTALLED/);
@@ -130,7 +131,7 @@ test('IPC synchronous send failure releases its pending request immediately', as
   assert.equal(child.listenerCount('close'), 0);
 });
 test('concurrent handle cap marks incomplete sampling while leaving every caller handle usable', async t => {
-  const directory = await fs.mkdtemp(path.join(os.tmpdir(), '.lb-cost-cap-')), open = fs.open;
+  const directory = await mkTempDir('.lb-cost-cap-'), open = fs.open;
   t.after(() => fs.rm(directory, { recursive: true, force: true }));
   let closes = 0;
   fs.open = async () => ({ stat: async () => ({}), read: async () => ({ bytesRead: 0 }), close: async () => { closes++; } });
@@ -157,7 +158,7 @@ test('v2 cost snapshots retain strict v1 parsing without fabricating proc detail
   assert.deepEqual(summary[0].costs[0].procDetails, [null]);
 });
 test('proc classifications count fresh reads without recording PID, contents or file paths', async t => {
-  const directory = await fs.mkdtemp(path.join(os.tmpdir(), '.lb-proc-cost-'));
+  const directory = await mkTempDir('.lb-proc-cost-');
   t.after(() => fs.rm(directory, { recursive: true, force: true }));
   const hook = installCostProbe({ directory, root: directory, role: 'guard' });
   t.after(() => hook.restore()); hook.recorder.start();
@@ -176,7 +177,7 @@ test('proc classifications count fresh reads without recording PID, contents or 
 });
 
 test('proc callback adapter is counted once per logical read, with EOF/close inside its span', async t => {
-  const directory = await fs.mkdtemp(path.join(os.tmpdir(), '.lb-native-proc-cost-'));
+  const directory = await mkTempDir('.lb-native-proc-cost-');
   t.after(() => fs.rm(directory, { recursive: true, force: true }));
   const proc = require('../src/worker-proc.cjs'), original = proc.readProcText;
   const hook = installCostProbe({ directory, root: directory, role: 'guard' });

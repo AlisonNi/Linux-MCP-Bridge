@@ -1,9 +1,9 @@
 'use strict';
+const { mkTempDir } = require('../scripts/lb-temp-root.cjs');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs/promises');
 const path = require('node:path');
-const os = require('node:os');
 const crypto = require('node:crypto');
 const { fork } = require('node:child_process');
 const { openInstanceRegistry, createInstanceManager, createInstanceManagerProxy, ROLES } = require('../src/worker-instances.cjs');
@@ -27,7 +27,7 @@ async function idle(t) {
   return { child, exited, identity: key(await processIdentity(child.pid)) };
 }
 async function fixture(t, { guardPid = 740002, staged = false } = {}) {
-  const base = await fs.mkdtemp(path.join(os.tmpdir(), '.lb-staged-check-'));
+  const base = await mkTempDir('.lb-staged-check-');
   t.after(() => fs.rm(base, { recursive: true, force: true }));
   const root = path.join(base, 'project'), directory = path.join(base, 'state');
   await fs.mkdir(root, { mode: 0o700 }); await fs.mkdir(directory, { mode: 0o700 });

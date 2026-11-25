@@ -3,7 +3,6 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs/promises');
 const path = require('node:path');
-const os = require('node:os');
 const net = require('node:net');
 const { execFile } = require('node:child_process');
 const { promisify } = require('node:util');
@@ -16,7 +15,8 @@ const { mkTempDir } = require('../scripts/lb-temp-root.cjs');
 const execute = promisify(execFile);
 async function fixture(t) {
   const root = await mkTempDir('.lb-cf-');
-  const stateParent = await fs.mkdtemp(path.join(os.homedir(), '.local/state/localbridge-linux/cf-'));
+  // LB_TEMP_EXCEPTION: credentials/socket fixture must remain in the masked LocalBridge state root; t.after cleans it.
+  const stateParent = await mkTempDir('.lb-state-fixture-', { location: 'credential-state' });
   await fs.writeFile(path.join(root, 'original.txt'), 'original\n', { mode: 0o600 });
   t.after(async () => { await fs.rm(root, { recursive: true, force: true }); await fs.rm(stateParent, { recursive: true, force: true }); });
   const settings = { expectedOrigin: 'https://fixture.tail.ts.net', executable: '/bin/true', socketPath: path.join(stateParent, 'daemon.sock') };

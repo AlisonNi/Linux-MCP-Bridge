@@ -24,7 +24,7 @@ function readInfo(socketPath, token) {
   });
 }
 function controlBarrierRequest(socketPath, token, action, input) {
-  if (!['prepare-binding', 'finish-binding', 'prepare-registration', 'finish-registration', 'prepare-registration-release', 'finish-registration-release'].includes(action)) return Promise.reject(new Error('BARRIER_ACTION_REFUSED'));
+  if (!['prepare-binding', 'finish-binding', 'prepare-registration', 'finish-registration', 'prepare-registration-release', 'finish-registration-release', 'prepare-registration-publication', 'finish-registration-publication'].includes(action)) return Promise.reject(new Error('BARRIER_ACTION_REFUSED'));
   return new Promise((resolve, reject) => {
     const payload = JSON.stringify(input); let timer;
     if (Buffer.byteLength(payload) > 2048) return reject(new Error('BARRIER_INPUT_LIMIT'));

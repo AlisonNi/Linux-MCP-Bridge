@@ -1,4 +1,5 @@
 'use strict';
+const { mkTempDir } = require('../scripts/lb-temp-root.cjs');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs/promises');
@@ -9,8 +10,9 @@ const { PassThrough } = require('node:stream');
 const setup = require('../src/setup.cjs');
 const { runBridge, PUBLIC_ACK } = require('../src/bridge.cjs');
 
-async function env() {
-  const base = await fs.mkdtemp(path.join(os.tmpdir(), 'lb-bridge-'));
+async function env(t) {
+  const base = await mkTempDir('.lb-bridge-');
+  t.after(() => fs.rm(base, { recursive: true, force: true }));
   for (const d of ['a', 'b', 'cfg', 'state']) await fs.mkdir(path.join(base, d), { mode: 0o700 });
   const configPath = path.join(base, 'cfg', 'workspaces.json'), auditPath = path.join(base, 'state', 'audit.jsonl');
   const statusPath = path.join(base, 'state', 'bridge-status.json');
@@ -31,8 +33,8 @@ async function init(url) {
   return fetch(url, { method: 'POST', headers: H, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-03-26', capabilities: {}, clientInfo: { name: 't', version: '1' } } }) });
 }
 
-test('multi-workspace config: add, list, remove, show-url with public base; no tokens in list/audit', async () => {
-  const e = await env();
+test('multi-workspace config: add, list, remove, show-url with public base; no tokens in list/audit', async t => {
+  const e = await env(t);
   await setup.init(path.join(e.base, 'a'), 'A', e.configPath, e.auditPath);
   const added = await setup.addWorkspace(path.join(e.base, 'b'), 'B', e.configPath, e.auditPath);
   assert.equal(added.write, true); assert.equal(added.commands, true); assert.equal(added.shell, false);
@@ -51,8 +53,8 @@ test('multi-workspace config: add, list, remove, show-url with public base; no t
   assert.match(audit, /"tool":"add"/); assert.match(audit, /"tool":"remove"/);
 });
 
-test('bridge local-only: serves all enabled workspaces, status file without tokens, clean stop', async () => {
-  const e = await env();
+test('bridge local-only: serves all enabled workspaces, status file without tokens, clean stop', async t => {
+  const e = await env(t);
   await setup.init(path.join(e.base, 'a'), 'A', e.configPath, e.auditPath);
   await setup.addWorkspace(path.join(e.base, 'b'), 'B', e.configPath, e.auditPath);
   const b = await runBridge({ configPath: e.configPath, auditPath: e.auditPath, statusPath: e.statusPath, port: 0 });
@@ -66,8 +68,8 @@ test('bridge local-only: serves all enabled workspaces, status file without toke
   assert.equal(JSON.parse(await fs.readFile(e.statusPath, 'utf8')).state, 'stopped');
 });
 
-test('bridge public mode requires explicit acknowledgement and refuses public-test configs', async () => {
-  const e = await env();
+test('bridge public mode requires explicit acknowledgement and refuses public-test configs', async t => {
+  const e = await env(t);
   await setup.init(path.join(e.base, 'a'), 'A', e.configPath, e.auditPath);
   await assert.rejects(runBridge({ configPath: e.configPath, auditPath: e.auditPath, statusPath: e.statusPath, port: 0, tunnel: true, ack: 'yes' }), /PUBLIC_ACK_REQUIRED/);
   const pub = path.join(e.base, 'cfg', 'public.json');
@@ -75,8 +77,8 @@ test('bridge public mode requires explicit acknowledgement and refuses public-te
   await assert.rejects(runBridge({ configPath: pub, auditPath: e.auditPath, statusPath: e.statusPath, port: 0 }), /public-session/);
 });
 
-test('bridge with tunnel: status shows host only; emergency stop kills commands and tunnel', async () => {
-  const e = await env();
+test('bridge with tunnel: status shows host only; emergency stop kills commands and tunnel', async t => {
+  const e = await env(t);
   await setup.init(path.join(e.base, 'a'), 'A', e.configPath, e.auditPath);
   const id = (await setup.listWorkspaces(e.configPath))[0].id;
   await setup.modifyWorkspace(id, 'set-shell', true, e.configPath, e.auditPath);
@@ -116,8 +118,8 @@ test('bridge with tunnel: status shows host only; emergency stop kills commands 
   assert.match(await fs.readFile(e.auditPath, 'utf8'), /"bridge.panic"/);
 });
 
-test('public exposure is time-limited: service stops itself at the deadline', async () => {
-  const e = await env();
+test('public exposure is time-limited: service stops itself at the deadline', async t => {
+  const e = await env(t);
   await setup.init(path.join(e.base, 'a'), 'A', e.configPath, e.auditPath);
   await assert.rejects(runBridge({ configPath: e.configPath, auditPath: e.auditPath, statusPath: e.statusPath, port: 0, tunnel: true, ack: PUBLIC_ACK, publicHours: 73 }), /PUBLIC_HOURS_INVALID/);
   const f = fakeSpawn('https://fake-expiry-host.trycloudflare.com');

@@ -1,8 +1,8 @@
 'use strict';
+const { mkTempDir } = require('../../scripts/lb-temp-root.cjs');
 // Real private worker/RPC, injected systemctl/proc-cgroup view. No native units.
 const fs = require('node:fs/promises');
 const path = require('node:path');
-const os = require('node:os');
 const crypto = require('node:crypto');
 const { spawn } = require('node:child_process');
 const { openInstanceRegistry } = require('../../src/worker-instances.cjs');
@@ -13,7 +13,7 @@ const { processIdentity, MARKER, WorkerClient } = require('../../src/worker-prot
 const { createNativeWorkerSubmitter } = require('../../src/worker-submission.cjs');
 const { createSystemdInstanceDriver } = require('../../src/worker-systemd.cjs');
 async function fixture(t, hierarchy = 'unified-v2', runtimeMaxUs = null) {
-  const base = await fs.mkdtemp(path.join(os.tmpdir(), '.lb-ready-check-'));
+  const base = await mkTempDir('.lb-ready-check-');
   let child, exited, closed;
   t.after(async () => {
     await require('./worker-fixture-process.cjs').stopFixtureProcess(child, closed || exited);

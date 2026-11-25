@@ -1,4 +1,5 @@
 'use strict';
+const { mkTempDir } = require('../scripts/lb-temp-root.cjs');
 // Availability of the local service when a workspace root is unreachable (for
 // example an unmounted external drive): the broken entry is isolated, the rest
 // of the service and the local CLI keep working, and public openings refuse.
@@ -6,7 +7,6 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs/promises');
 const path = require('node:path');
-const os = require('node:os');
 const { execFile } = require('node:child_process');
 const { promisify } = require('node:util');
 const run = promisify(execFile);
@@ -16,7 +16,7 @@ const { runBridge } = require('../src/bridge.cjs');
 const { start } = require('../src/server.cjs');
 
 async function fixture(t) {
-  const base = await fs.mkdtemp(path.join(os.tmpdir(), 'lb-avail-'));
+  const base = await mkTempDir('.lb-avail-');
   t.after(() => fs.rm(base, { recursive: true, force: true }));
   const root = path.join(base, 'project'), cfg = path.join(base, 'private', 'workspaces.json'), audit = path.join(base, 'audit', 'audit.jsonl');
   await fs.mkdir(root);

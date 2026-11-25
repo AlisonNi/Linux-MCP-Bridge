@@ -66,7 +66,7 @@ async function readEndpointFile(file, readFile = p => fs.readFile(p, 'utf8'), st
   const st = await stat(file);
   if (!st.isFile() || st.isSymbolicLink()) throw new Error('ENDPOINT_NOT_REGULAR_FILE');
   if (typeof process.getuid === 'function' && st.uid !== process.getuid()) throw new Error('ENDPOINT_NOT_OWNER');
-  if ((st.mode & 0o077) !== 0) throw new Error('ENDPOINT_NOT_PRIVATE_0600');
+  if ((st.mode & 0o777) !== 0o600) throw new Error('ENDPOINT_NOT_PRIVATE_0600');
   if (st.size > MAX_FILE) throw new Error('ENDPOINT_TOO_LARGE');
   return parseEndpoint(await readFile(file));
 }
@@ -78,10 +78,11 @@ function postFactory(fetchImpl, endpoint, secrets, timeoutMs) {
     const postHeaders = { ...headers, ...(sessionId ? { 'Mcp-Session-Id': sessionId } : {}) };
     let response;
     try {
-      response = await fetchImpl(endpoint, { method: 'POST', headers: postHeaders, body: JSON.stringify(req), signal: AbortSignal.timeout(timeoutMs) });
-    } catch (e) { throw new Error('FETCH_FAILED: ' + e.message); }
+      response = await fetchImpl(endpoint, { method: 'POST', headers: postHeaders, body: JSON.stringify(req), redirect: 'error', signal: AbortSignal.timeout(timeoutMs) });
+    } catch { throw new Error('FETCH_FAILED'); } // Transport messages can contain the credential URL.
     if (!response.ok) return { status: response.status, body: null, rawText: redact('HTTP ' + response.status, secrets) };
-    let text = await response.text();
+    let text;
+    try { text = await response.text(); } catch { throw new Error('RESPONSE_READ_FAILED'); }
     if (Buffer.byteLength(text, 'utf8') > MAX_RESPONSE) throw new Error('RESPONSE_TOO_LARGE');
     if (/^event:|^data:/m.test(text)) {
       const data = text.split(/\r?\n/).filter(l => l.startsWith('data:')).map(l => l.slice(5).trim()).join('\n');
@@ -89,6 +90,8 @@ function postFactory(fetchImpl, endpoint, secrets, timeoutMs) {
     }
     let body;
     try { body = JSON.parse(text); } catch { throw new Error('RESPONSE_NOT_JSON'); }
+    if (!body || body.jsonrpc !== '2.0' || body.id !== id || body.error || !Object.hasOwn(body, 'result'))
+      throw new Error('RESPONSE_RPC_MISMATCH');
     return { status: response.status, sid: response.headers.get('mcp-session-id'), body, rawText: text };
   };
 }
@@ -123,6 +126,7 @@ async function capture({ endpointFile, probe = '__baseline_missing_probe__.txt',
     capturedAt, protocol: PROTOCOL,
     endpoint: redact(new URL(creds.url).origin + new URL(creds.url).pathname.replace(/[a-f0-9]{64}$/, '[REDACTED]'), creds.secrets),
     checks: {
+      successIsNotError: sres.isError !== true,
       toolsListRaw: Array.isArray(list.body.result.tools),
       successMetaLocalbridge: !!meta && typeof meta.requestId === 'string' && meta.requestId.length > 0,
       successRuntimeInstanceId: typeof meta?.runtimeInstanceId === 'string',
@@ -141,6 +145,7 @@ async function capture({ endpointFile, probe = '__baseline_missing_probe__.txt',
       notAcceptanceEvidence: true, notDeploymentOrReleaseAuthorization: true
     }
   };
+  report.status = Object.values(report.checks).every(Boolean) ? 'verified' : 'incomplete';
   const serialized = JSON.stringify(report);
   if (creds.secrets.some(s => s && serialized.includes(s))) throw new Error('REDACTION_FAILED');
   return report;
@@ -148,7 +153,7 @@ async function capture({ endpointFile, probe = '__baseline_missing_probe__.txt',
 
 async function main() {
   const args = process.argv.slice(2);
-  if (args.length === 0 || args.includes('--plan') || args.includes('--help')) {
+  if (args.length === 0 || args.length === 1 && ['--plan', '--help'].includes(args[0])) {
     process.stdout.write(JSON.stringify(plan(), null, 2) + '\n');
     return 0;
   }
@@ -163,7 +168,7 @@ async function main() {
     }
     const report = await capture({ endpointFile: file, probe, timeoutMs });
     process.stdout.write(JSON.stringify(report, null, 2) + '\n');
-    return 0;
+    return report.status === 'verified' ? 0 : 1;
   }
   process.stderr.write('UNKNOWN_MODE\n');
   return 2;

@@ -256,7 +256,9 @@ function createInstanceManager({ registry, driver, timeoutMs = 1500, budgetMs = 
         ledger: await registry.ledger(), uncertain: false, busy: false, readonly: observeRetired || bootstrap, bootstrapCheck, ...(bootstrap ? { bootstrapPermit } : {}) };
       if (s.ledger.execution?.state === 'active') fail('WORKER_V2_EXECUTION_INCOMPLETE');
       s.ledger.execution = { leaseId: lock.leaseId, state: 'active' };
-      await registry.save(s.ledger);
+      const coordinated = bootstrap ? await require('./worker-bootstrap.cjs').coordinateBootstrapPublication(
+        bootstrapPermit, registry, ids, 'ledger-active', () => registry.save(s.ledger), () => registry.inspect()) : false;
+      if (!coordinated) await registry.save(s.ledger);
       s.entries = ROLES.map(role => s.ledger.entries.find(e => e.role === role && e.generationId === ids[role] && (e.state === 'bound' || (observeRetired || allowRetired) && e.state === 'retired')));
       // A failed acquisition keeps the durable lease: no new manager can silently take over.
       if (s.entries.some(e => !e)) fail('WORKER_V2_GENERATION_UNREGISTERED');
@@ -295,7 +297,11 @@ function createInstanceManager({ registry, driver, timeoutMs = 1500, budgetMs = 
       if (verified !== true || s.uncertain) { s.uncertain = true; return { quarantined: true, released: false }; }
       return use(lease, async s => {
         for (const entry of s.entries) await inspect(s, entry);
-        s.ledger.execution.state = 'complete'; await registry.save(s.ledger); await check(s);
+        s.ledger.execution.state = 'complete';
+        const published = s.bootstrapPermit ? await require('./worker-bootstrap.cjs').coordinateBootstrapPublication(
+          s.bootstrapPermit, registry, s.public.generations, 'ledger-complete', () => registry.save(s.ledger), () => registry.inspect()) : false;
+        if (!published) await registry.save(s.ledger);
+        await check(s);
         const coordinated = s.bootstrapPermit ? await require('./worker-bootstrap.cjs').releaseBootstrapLease(s.bootstrapPermit, registry, s.public.generations, s.lock) : false;
         if (!coordinated) await registry.unlock(s.lock); sessions.delete(lease.leaseId);
         return { released: true, quarantined: false };

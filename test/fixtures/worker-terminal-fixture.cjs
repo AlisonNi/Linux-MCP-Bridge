@@ -16,7 +16,7 @@ function message(child, kind, input) {
 async function terminalFixture(t, options = {}) {
   const f = await startupFixture(t, options.hierarchy || 'unified-v2', options.durationMs || 1200000, { terminalRoles: true, productRoles: options.productRoles === true });
   await options.configureStartup?.(f);
-  const startup = await f.startup().start(); f.startupResult = startup; f.record('startup-result', null, { registered: startup.status === 'verified' });
+  const startup = await f.startup({ registrationPublicationCoordination: options.registrationPublicationCoordination ?? true }).start(); f.startupResult = startup; f.record('startup-result', null, { registered: startup.status === 'verified' });
   if (startup.status !== 'verified' && options.requireRegistration === false) return f;
   assert.equal(startup.status, 'verified', JSON.stringify({ startup, trace: f.trace }));
   const publicationRequests = [], publications = [], calls = [], flags = {}, failures = { controller: null, guard: null }, origin = sampleClock(); let wall = 0, mono = 0n, notified = false;

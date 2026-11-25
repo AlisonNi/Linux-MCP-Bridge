@@ -1,10 +1,10 @@
 'use strict';
+const { mkTempDir } = require('../scripts/lb-temp-root.cjs');
 // Desktop (AT-SPI + X11) tests without a real desktop: the REAL helper script runs with a fake backend (test/atspi_fake.py).
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs/promises');
 const fsSync = require('node:fs');
-const os = require('node:os');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const { execFileSync } = require('node:child_process');
@@ -27,7 +27,7 @@ test('desktopEnv builds a minimal environment', () => {
   assert.deepEqual(env, { PATH: '/usr/bin:/bin', HOME: '/home/x', LANG: 'zh_CN.UTF-8', XDG_RUNTIME_DIR: '/run/user/7', DBUS_SESSION_BUS_ADDRESS: 'unix:path=/run/user/7/bus', DISPLAY: ':3', XAUTHORITY: '/home/x/.Xauthority' });
 });
 
-test('helper protocol, unicode round trip, timeout restart and missing python', async () => {
+test('helper protocol, unicode round trip, timeout restart and missing python', async ctx => {
   const h = fakeHelper();
   const ping = await h.request('ping');
   assert.equal(ping.helper, 'desktop'); assert.equal(ping.fake, true);
@@ -50,8 +50,18 @@ test('helper protocol, unicode round trip, timeout restart and missing python', 
   await assert.rejects(broken.request('ping'), /DESKTOP_UNAVAILABLE: no gi/);
 });
 
-async function setup({ desktop = true, leaseMs, lockFile } = {}) {
-  const base = await fs.mkdtemp(path.join(os.tmpdir(), 'lb-desk-'));
+async function setup(testContext, { desktop = true, leaseMs, lockFile } = {}) {
+  const base = await mkTempDir('.lb-desk-');
+  let bridge, http, stopping;
+  const stop = () => stopping ||= (async () => {
+    try { await bridge?.close(); }
+    finally { if (http) { http.closeAllConnections(); await new Promise(resolve => http.close(resolve)); } }
+  })();
+  testContext.after(async () => {
+    try { await stop(); }
+    finally { await fs.rm(base, { recursive: true, force: true }); }
+  });
+  if (lockFile === true) lockFile = path.join(base, 'screen.lock');
   const root = path.join(base, 'ws'); await fs.mkdir(root, { mode: 0o700 });
   const cfgDir = path.join(base, 'cfg'); await fs.mkdir(cfgDir, { mode: 0o700 });
   const stateDir = path.join(base, 'state'); await fs.mkdir(stateDir, { mode: 0o700 });
@@ -64,12 +74,11 @@ async function setup({ desktop = true, leaseMs, lockFile } = {}) {
   };
   await writeConfig({});
   const auditPath = path.join(stateDir, 'audit.jsonl');
-  const bridge = createApp({ configPath, audit: new AuditLog(auditPath), desktopHelper: fakeHelper(lockFile ? { env: { PATH: '/usr/bin:/bin', LANG: 'C', LB_ATSPI_FAKE_MODULE: FAKE, LB_ATSPI_FAKE_LOCKFILE: lockFile } } : {}),
+  bridge = createApp({ configPath, audit: new AuditLog(auditPath), desktopHelper: fakeHelper(lockFile ? { env: { PATH: '/usr/bin:/bin', LANG: 'C', LB_ATSPI_FAKE_MODULE: FAKE, LB_ATSPI_FAKE_LOCKFILE: lockFile } } : {}),
     desktopLeaseMs: leaseMs });
-  const http = await new Promise(r => { const s = bridge.app.listen(0, '127.0.0.1', () => r(s)); });
+  http = await new Promise(r => { const s = bridge.app.listen(0, '127.0.0.1', () => r(s)); });
   const url = 'http://127.0.0.1:' + http.address().port + '/mcp/' + token;
-  const stop = async () => { await bridge.close(); http.closeAllConnections(); await new Promise(r => http.close(r)); };
-  return { url, writeConfig, auditPath, bridge, stop };
+  return { url, writeConfig, auditPath, bridge, stop, lockFile };
 }
 const H = { 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream' };
 async function session(url) {
@@ -93,8 +102,8 @@ async function session(url) {
 }
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 
-test('desktop off: no desktop tools, desktop=false', async () => {
-  const t = await setup({ desktop: false });
+test('desktop off: no desktop tools, desktop=false', async ctx => {
+  const t = await setup(ctx, { desktop: false });
   try {
     const a = await session(t.url);
     const names = await a.tools();
@@ -105,8 +114,8 @@ test('desktop off: no desktop tools, desktop=false', async () => {
   } finally { await t.stop(); }
 });
 
-test('desktop on: lease, element tools, safety checks, release on close, audit has no values', async () => {
-  const t = await setup();
+test('desktop on: lease, element tools, safety checks, release on close, audit has no values', async ctx => {
+  const t = await setup(ctx);
   try {
     const a = await session(t.url), b = await session(t.url);
     const names = await a.tools();
@@ -151,8 +160,8 @@ test('desktop on: lease, element tools, safety checks, release on close, audit h
   } finally { await t.stop(); }
 });
 
-test('screen tools: screenshot image, coordinate guards, input, wait_window, non-accessible windows', async () => {
-  const t = await setup();
+test('screen tools: screenshot image, coordinate guards, input, wait_window, non-accessible windows', async ctx => {
+  const t = await setup(ctx);
   try {
     const a = await session(t.url);
     const names = await a.tools();
@@ -210,9 +219,9 @@ test('screen tools: screenshot image, coordinate guards, input, wait_window, non
   } finally { await t.stop(); }
 });
 
-test('locked screen: screen tools refused with SCREEN_LOCKED, element tools still work, unlock restores', async () => {
-  const lockFile = path.join(os.tmpdir(), 'lb-lock-' + crypto.randomBytes(6).toString('hex'));
-  const t = await setup({ lockFile });
+test('locked screen: screen tools refused with SCREEN_LOCKED, element tools still work, unlock restores', async ctx => {
+  const t = await setup(ctx, { lockFile: true });
+  const { lockFile } = t;
   try {
     const a = await session(t.url);
     const wins = (await a.call('desktop_list_windows')).json;
@@ -247,8 +256,8 @@ test('desktopEnv falls back to the GDM Xauthority only when XAUTHORITY is unset'
   assert.equal(desktopEnv({ DISPLAY: ':0' }).XAUTHORITY, fsSync.existsSync(gdm) ? gdm : undefined);
 });
 
-test('revoking desktop releases the lease and refuses calls', async () => {
-  const t = await setup();
+test('revoking desktop releases the lease and refuses calls', async ctx => {
+  const t = await setup(ctx);
   try {
     const a = await session(t.url);
     const g = (await a.call('desktop_list_windows')).json.windows[0].windowRef;
@@ -261,8 +270,8 @@ test('revoking desktop releases the lease and refuses calls', async () => {
   } finally { await t.stop(); }
 });
 
-test('idle lease expires and can be taken by another session', async () => {
-  const t = await setup({ leaseMs: 300 });
+test('idle lease expires and can be taken by another session', async ctx => {
+  const t = await setup(ctx, { leaseMs: 300 });
   try {
     const a = await session(t.url), b = await session(t.url);
     const g = (await a.call('desktop_list_windows')).json.windows[0].windowRef;
@@ -274,10 +283,11 @@ test('idle lease expires and can be taken by another session', async () => {
   } finally { await t.stop(); }
 });
 
-test('config and local CLI: desktop flag validation and set-desktop', async () => {
+test('config and local CLI: desktop flag validation and set-desktop', async ctx => {
   const { loadConfig } = require('../src/config.cjs');
   const { modifyWorkspace, listWorkspaces } = require('../src/setup.cjs');
-  const base = await fs.mkdtemp(path.join(os.tmpdir(), 'lb-deskcfg-'));
+  const base = await mkTempDir('.lb-deskcfg-');
+  ctx.after(() => fs.rm(base, { recursive: true, force: true }));
   const root = path.join(base, 'ws'); await fs.mkdir(root, { mode: 0o700 });
   const cfgDir = path.join(base, 'cfg'); await fs.mkdir(cfgDir, { mode: 0o700 });
   const configPath = path.join(cfgDir, 'workspaces.json'), auditPath = path.join(base, 'audit.jsonl');

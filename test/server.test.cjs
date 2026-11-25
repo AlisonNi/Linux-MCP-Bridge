@@ -1,15 +1,15 @@
 'use strict';
+const { mkTempDir } = require('../scripts/lb-temp-root.cjs');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs/promises');
 const path = require('node:path');
-const os = require('node:os');
 const crypto = require('node:crypto');
 const { start } = require('../src/server.cjs');
 const { modifyWorkspace } = require('../src/setup.cjs');
 
 test('HTTP MCP: scoped tools, default read-only, local permission update, origin and token checks', { timeout: 20000 }, async t => {
-  const base = await fs.mkdtemp(path.join(os.tmpdir(), 'lb-mcp-http-'));
+  const base = await mkTempDir('.lb-mcp-http-');
   t.after(async () => fs.rm(base, { recursive: true, force: true }));
   const root = path.join(base, 'workspace');
   await fs.mkdir(root);

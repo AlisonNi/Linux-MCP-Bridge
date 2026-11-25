@@ -1,4 +1,5 @@
 'use strict';
+const { reportedFixtureBase } = require('./fixtures/worker-native-startup-fixture.cjs');
 // M-P2-NATIVE-BOUND-IMPL-01 / M2. Evidence tier: 本机 (injected manager/cgroups,
 // real child processes, real wall clock). No real systemd unit is started here.
 // Measurement origin: every wall/mono interval below starts BEFORE session.stop(),
@@ -63,8 +64,9 @@ test('M2-W2: native success reaches CLOSED within the window; both clock cutoffs
   const wall = Date.now(), mono = process.hrtime.bigint() / 1000n;
   const closed = await session.stop();
   const elapsedWall = Date.now() - wall, elapsedMono = process.hrtime.bigint() / 1000n - mono;
-  assert.equal(stop.count, 2, 'controller then worker, exactly once each');
-  assert.equal(closed.phase, 'closed', JSON.stringify({ ...closed, queryFailure: f.queryFailure, stopCalls: f.stopCalls }));
+  const diagnostic = JSON.stringify({ ...closed, queryFailure: f.queryFailure, stopCalls: f.stopCalls, readFailures: f.readFailures });
+  assert.equal(stop.count, 2, 'controller then worker, exactly once each: ' + diagnostic);
+  assert.equal(closed.phase, 'closed', diagnostic);
   assert.equal(closed.terminal.verified, true); assert.equal(closed.terminal.released, true);
   assert.equal(closed.terminal.guardExitVerified, true);
   assert.deepEqual(f.stopCalls, ['controller', 'worker']);
@@ -239,9 +241,9 @@ test('M2-W8: literal owner death during the exit poll leaves only frozen durable
     for (const pid of await alivePids()) { try { process.kill(pid, 'SIGTERM'); } catch {} }
     const end = Date.now() + 5000;
     for (;;) { const pids = await alivePids(); if (!pids.length || Date.now() >= end) { for (const pid of pids) { try { process.kill(pid, 'SIGKILL'); } catch {} } break; } await new Promise(resolve => setTimeout(resolve, 50)); }
-    if (!path.dirname(report.directory).startsWith('/tmp/.lb-native-startup-')) throw new Error('FIXTURE_PATH_REFUSED');
+    const fixtureBase = await reportedFixtureBase(report.directory);
     for (let i = 0; i < 5; i++) {
-      try { await fs.rm(path.dirname(report.directory), { recursive: true, force: true }); return; }
+      try { await fs.rm(fixtureBase, { recursive: true, force: true }); return; }
       catch (error) { if (i === 4) throw error; await new Promise(resolve => setTimeout(resolve, 100)); }
     }
   });
@@ -285,4 +287,41 @@ test('M2-W8: literal owner death during the exit poll leaves only frozen durable
   const result = await fs.readFile(path.join(report.directory, 'terminal-result-v1.json'), 'utf8').catch(() => null);
   if (result) { const value = JSON.parse(result); assert.notEqual(value.verified, true); assert.notEqual(value.released, true); }
   await assert.rejects(fetch('http://127.0.0.1:' + report.port + '/healthz', { signal: AbortSignal.timeout(1000) }));
+});
+
+test('NS2: real controller and worker exit between proc samples closes under the original window without replay', { timeout: 45000 }, async t => {
+  const f = await nativeProductFixture(t, { stopDelay: 2000 });
+  const session = await f.product().start(), originalRead = f.nativeRead, injected = new Set();
+  f.nativeRead = async file => {
+    for (const role of ['controller', 'worker']) {
+      const child = f.children[role];
+      if (file === '/proc/' + child.child.pid + '/status' && f.stopCalls.includes(role) && !injected.has(role)) {
+        injected.add(role); child.child.kill('SIGTERM'); await child.exited;
+        // A genuine kernel ENOENT after the same operation's positive stat.
+        return fs.readFile(file, 'utf8');
+      }
+    }
+    return originalRead(file);
+  };
+  const begin = Date.now(), result = await session.stop();
+  assert.equal(result.phase, 'closed', JSON.stringify({ ...result, readFailures: f.readFailures }));
+  assert.deepEqual([...injected], ['controller', 'worker']);
+  assert.deepEqual(f.readFailures.filter(v => v.kind === 'proc-status').map(v => [v.role, v.code]), [['controller', 'ENOENT'], ['worker', 'ENOENT']]);
+  assert.deepEqual(f.stopCalls, ['controller', 'worker']); assert.ok(Date.now() - begin <= LIMIT_MS);
+  assert.equal(result.terminal.released, true); assert.equal(result.terminal.guardExitVerified, true);
+  assert.equal(await f.registry.read('lease.json'), null);
+  await session.stop(); assert.deepEqual(f.stopCalls, ['controller', 'worker']);
+});
+test('NS2: a proc permission failure after stop retains the lease and never replays an action', { timeout: 45000 }, async t => {
+  const f = await nativeProductFixture(t, { stopDelay: 2000 });
+  const session = await f.product().start(), originalRead = f.nativeRead;
+  f.nativeRead = async file => {
+    if (file === '/proc/' + f.children.controller.child.pid + '/status' && f.stopCalls.includes('controller'))
+      throw Object.assign(new Error('private fixture permission error'), { code: 'EACCES' });
+    return originalRead(file);
+  };
+  const result = await session.stop(); assert.equal(result.phase, 'unverified');
+  assert.deepEqual(f.stopCalls, ['controller']); assert.ok(await f.registry.read('lease.json'));
+  assert.notEqual(result.terminal?.released, true);
+  await session.stop(); assert.deepEqual(f.stopCalls, ['controller']);
 });

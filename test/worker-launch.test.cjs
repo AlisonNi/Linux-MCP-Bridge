@@ -1,8 +1,8 @@
 'use strict';
+const { mkTempDir } = require('../scripts/lb-temp-root.cjs');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs/promises');
-const os = require('node:os');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const { fork } = require('node:child_process');
@@ -16,7 +16,7 @@ const { createOwnerBridge } = require('../src/worker-staged.cjs');
 const { mcpClient, controller } = require('../scripts/worker-mcp-check.cjs');
 const clone = v => JSON.parse(JSON.stringify(v));
 async function fixture(t, milliseconds = 45000) {
-  const base = await fs.mkdtemp(path.join(os.tmpdir(), '.lb-launch-check-'));
+  const base = await mkTempDir('.lb-launch-check-');
   let f;
   t.after(async () => { await f?.cleanup?.(); await fs.rm(base, { recursive: true, force: true }); });
   const directory = path.join(base, 'instances'), root = path.join(base, 'project'), state = path.join(base, 'state');

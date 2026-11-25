@@ -3,12 +3,12 @@
 // temporary state root with injected report.json files; no real systemd unit is
 // touched. Reviewers, the readonly probe and the command double are injected.
 const test = require('node:test');
+const { mkTempDir } = require('../scripts/lb-temp-root.cjs');
 const assert = require('node:assert/strict');
 const { execFile } = require('node:child_process');
 const { promisify } = require('node:util');
 const path = require('node:path');
 const fs = require('node:fs/promises');
-const os = require('node:os');
 const execute = promisify(execFile);
 const ROOT = path.join(__dirname, '..');
 const CLI = path.join(ROOT, 'scripts/native-evidence-inventory-check.cjs');
@@ -82,7 +82,7 @@ const fakeReviewers = status => ({
 });
 
 async function fixture(t, { mutate, afterWrite } = {}) {
-  const root = await fs.mkdtemp(path.join(os.tmpdir(), '.lb-inventory-'));
+  const root = await mkTempDir('.lb-inventory-');
   t.after(async () => { await fs.rm(root, { recursive: true, force: true }); });
   const docs = buildDocs();
   mutate?.(docs);
@@ -121,7 +121,7 @@ test('the plan is read-only, registers four runners and six machine-checked gaps
   assert.equal(p.checks.length, 13);
   assert.ok(p.gaps.some(g => g.id === 'admitted-true-real-run' && g.requiresAuthorization));
   assert.ok(p.gaps.some(g => g.id === 'unit-retained-real-branch' && g.outOfIsolationBoundary));
-  assert.ok(p.gaps.some(g => g.id === 'c1-c4-evidence' && g.state === 'not-obtained'));
+  assert.ok(p.gaps.some(g => g.id === 'c1-c4-evidence' && g.state === 'unassessed'));
   for (const item of ['--run', '--fix', 'file writes', 'systemd-run'])
     assert.equal(p.forbidden.includes(item), true, item);
   assert.match(p.usage, /--inventory <absolute-state-root>/);
@@ -153,6 +153,8 @@ test('a complete inventory verifies 13 checks and reports coverage, reviewer gap
   assert.equal(report.productionUnitsChanged, false);
   assert.equal(report.c1c4EvidenceClaimed, false);
   assert.equal(report.gaps.length, GAPS.length);
+  assert.equal(report.gaps.find(g => g.id === 'c1-c4-evidence').state, 'evidence-obtained-not-accepted');
+  assert.equal(report.gaps.find(g => g.id === 'production-entry-wiring').state, 'outside-inventory-scope');
   assert.equal(report.ignoredDirectories, 1);
   assert.equal(report.runs.length, 6);
   assert.equal(report.coverage.totalRuns, 6);
@@ -237,7 +239,7 @@ test('an empty or invalid state root is refused without inventing evidence', asy
     assert.equal(report.status, 'unverified');
     assert.equal(check(report, 'state-root-valid').passed, false);
   }
-  const empty = await fs.mkdtemp(path.join(os.tmpdir(), '.lb-inventory-empty-'));
+  const empty = await mkTempDir('.lb-inventory-empty-');
   t.after(async () => { await fs.rm(empty, { recursive: true, force: true }); });
   const report = await run(empty);
   assert.equal(check(report, 'evidence-directories-discovered').passed, false);
@@ -286,4 +288,14 @@ test('recomputeLedger and compareQuota work on raw ledgers and catch a false cla
   assert.ok(falseClaim.some(d => d.field === 'stopTargets'));
   assert.ok(falseClaim.some(d => d.field === 'perUnit'));
   assert.equal(recomputeLedger([{ exe: SYSTEMCTL, argv: ['--user', 'pkill', 'node'] }]).forbidden, 1);
+});
+
+test('failed or unavailable product review cannot clear evidence availability', async t => {
+  const f = await fixture(t);
+  const reviewers = fakeReviewers('verified');
+  const report = await run(f.root, { reviewers: { ...reviewers,
+    [TRIPLE]: async () => ({ status: 'unverified', checks: [{ name: 'failed', passed: false }] }) } });
+  assert.equal(report.gaps.find(g => g.id === 'c1-c4-evidence').state, 'not-obtained-in-scanned-root');
+  assert.equal(report.c1c4EvidenceClaimed, false);
+  assert.equal(report.deploymentReady, false);
 });

@@ -1,11 +1,11 @@
 'use strict';
+const { mkTempDir } = require('../scripts/lb-temp-root.cjs');
 // Orchestration regressions for the two-unit acceptance. Every system command,
 // artifact build, cgroup probe and role record is injected; no real systemd call.
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs/promises');
 const path = require('node:path');
-const os = require('node:os');
 const { execFile } = require('node:child_process');
 const { promisify } = require('node:util');
 const execute = promisify(execFile);
@@ -27,7 +27,7 @@ const GRECORD = Object.freeze({ version: 1, role: 'guard', pid: 5353,
   ready: { sent: true, bytes: 7, senderPid: 5353, readyObserved: false, deploymentReady: false },
   handshake: [{ kind: 'prepare', executionId: EXEC }, { kind: 'finish', executionId: EXEC }], expired: false, error: null });
 async function fixture(t) {
-  const base = await fs.mkdtemp(path.join(os.tmpdir(), 'lb-realpair-'));
+  const base = await mkTempDir('.lb-realpair-');
   t.after(() => fs.rm(base, { recursive: true, force: true }));
   return base;
 }

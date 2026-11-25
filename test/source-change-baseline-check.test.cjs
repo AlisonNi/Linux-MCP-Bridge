@@ -44,7 +44,7 @@ test('the plan is read-only, does not change the audit verdict and never claims 
   assert.equal(result.baseline.length, 7);
   assert.equal(result.productionEntryWired, true);
   assert.equal(result.productionEntrySelected, false);
-  assert.equal(result.laterBatches.length, 2);
+  assert.equal(result.laterBatches.length, 3);
   assert.equal(result.rulingMarks.length, 3);
   assert.equal(result.forbidden.includes('--run'), true);
   assert.equal(result.sideEffects.fileWrites, 0);
@@ -99,7 +99,7 @@ test('the seven historical src/ changes remain fully attributed when replayed', 
   assert.deepEqual(result.unregisteredChanges, []);
   assert.deepEqual(result.missingEvidence, []);
   assert.deepEqual(result.baselineAbsentFromWorkingTree, []);
-  assert.equal(result.rows.find(row => row.file === 'src/worker-systemd.cjs').laterBatches.length, 2);
+  assert.equal(result.rows.find(row => row.file === 'src/worker-systemd.cjs').laterBatches.length, 3);
   for (const file of ['src/worker-backend-optin.cjs', 'src/server.cjs', 'src/bridge.cjs'])
     assert.equal(result.rows.find(row => row.file === file).batch, 'M-P2-ENTRY-WORKER-OPTIN-01');
 });

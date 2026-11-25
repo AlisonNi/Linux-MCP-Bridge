@@ -1,8 +1,8 @@
 'use strict';
+const { mkTempDir } = require('../scripts/lb-temp-root.cjs');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs/promises');
-const os = require('node:os');
 const path = require('node:path');
 const net = require('node:net');
 const crypto = require('node:crypto');
@@ -13,9 +13,10 @@ const { checkTrial } = require('../scripts/funnel-trial-check.cjs');
 const { Funnel } = require('../src/funnel.cjs');
 
 async function fixture(t) {
-  const dir = await fs.mkdtemp(path.join(os.homedir(), '.local/state/localbridge-linux/owner-test-'));
+  // LB_TEMP_EXCEPTION: credentials/socket fixture must remain in the masked LocalBridge state root; t.after cleans it.
+  const dir = await mkTempDir('.lb-state-fixture-', { location: 'credential-state' });
   await fs.chmod(dir, 0o700);
-  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'lb-owner-work-'));
+  const root = await mkTempDir('.lb-owner-work-');
   const executable = path.join(dir, 'tailscale'), daemon = path.join(dir, 'tailscaled');
   for (const file of [executable, daemon]) await fs.writeFile(file, '#!/bin/sh\nexit 1\n', { mode: 0o700 });
   await fs.writeFile(path.join(dir, 'tailscaled.state'), 'PRIVATE_STATE', { mode: 0o600 });
@@ -161,7 +162,7 @@ test('candidate restart during review is refused and changes no owner record', a
 });
 
 test('Linux socket ownership checks actual listener file descriptors rather than only the socket pathname', async t => {
-  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'lb-owner-socket-')), socket = path.join(dir, 'test.sock');
+  const dir = await mkTempDir('.lb-owner-socket-'), socket = path.join(dir, 'test.sock');
   const server = net.createServer(); await new Promise(resolve => server.listen(socket, resolve));
   t.after(async () => { await new Promise(resolve => server.close(resolve)); await fs.rm(dir, { recursive: true }); });
   assert.equal(await ownsSocket(process.pid, socket), true);

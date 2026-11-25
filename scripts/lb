@@ -222,6 +222,9 @@ show_status() {
   [ "$label" = state ] || echo "NOTE: saved status is historical; it does not confirm a running service or reachable tunnel."
   echo "$label: $(status_field state)  version: $(status_field version)  public: $(status_field public)  until: $(status_field publicUntil)  workspaces: $(status_field workspaces)"
   echo "public policy: $(status_field publicPolicy)  tunnel mode: $(status_field tunnel.mode)"
+  if [ -n "$(status_field commandBackend.kind)" ]; then
+    echo "worker attachment: $(status_field commandBackend.state)  runtime: $(status_field commandBackend.workerRuntimeInstanceId)  until: $(status_field commandBackend.deadline)  shutdown verified: $(status_field commandBackend.shutdownVerified)"
+  fi
   [ -n "$(status_field stoppedAt)" ] && echo "stopped at: $(status_field stoppedAt)  reason: $(status_field stopReason)"
   [ -z "$(status_field tunnelFailure)" ] || echo "Funnel startup/ownership failure: $(status_field tunnelFailure)"
   echo "tunnel: $(status_field tunnel.state)  host: $(status_field tunnel.url)  addressChanged: $(status_field tunnel.addressChanged)  health: $(status_field tunnel.health.state)"

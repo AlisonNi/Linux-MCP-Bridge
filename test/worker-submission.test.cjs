@@ -1,9 +1,9 @@
 'use strict';
+const { mkTempDir } = require('../scripts/lb-temp-root.cjs');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs/promises');
 const path = require('node:path');
-const os = require('node:os');
 const crypto = require('node:crypto');
 const { spawn } = require('node:child_process');
 const { openInstanceRegistry } = require('../src/worker-instances.cjs');
@@ -15,7 +15,7 @@ const { createNativeWorkerSubmitter, claimNativeWorker, openNativeWorkerState } 
 const ENTRY = path.resolve(__dirname, '../src/worker-native-worker.cjs');
 const ack = () => ({ stdout: '', stderr: '' });
 async function fixture(t, milliseconds = 45000) {
-  const base = await fs.mkdtemp(path.join(os.tmpdir(), '.lb-native-submit-check-'));
+  const base = await mkTempDir('.lb-native-submit-check-');
   t.after(() => fs.rm(base, { recursive: true, force: true }));
   const root = path.join(base, 'project'), directory = path.join(base, 'state');
   await fs.mkdir(root, { mode: 0o700 }); await fs.mkdir(directory, { mode: 0o700 });

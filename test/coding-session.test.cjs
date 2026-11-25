@@ -1,8 +1,8 @@
 'use strict';
+const { mkTempDir } = require('../scripts/lb-temp-root.cjs');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs/promises');
-const os = require('node:os');
 const path = require('node:path');
 const { execFile } = require('node:child_process');
 const { promisify } = require('node:util');
@@ -55,7 +55,7 @@ test('daily Coding options reject ambiguity, unknown fields, credentials and alt
 });
 
 test('daily Coding review returns a safely quoted start command, fixed scope and generic resume prompt', async t => {
-  const base = await fs.mkdtemp(path.join(os.tmpdir(), 'lb-quoted-coding-'));
+  const base = await mkTempDir('.lb-quoted-coding-');
   t.after(() => fs.rm(base, { recursive: true, force: true }));
   const marker = path.join(base, 'not-created');
   const selected = options("/home/cat/project ' $(touch " + marker + ') ; with spaces');
@@ -150,7 +150,7 @@ test('daily Coding start propagates the launcher exit code instead of claiming s
 });
 
 test('daily Coding CLI: absent status is explicit and never queries the ordinary service', async t => {
-  const base = await fs.mkdtemp(path.join(os.tmpdir(), 'lb-coding-session-'));
+  const base = await mkTempDir('.lb-coding-session-');
   t.after(() => fs.rm(base, { recursive: true, force: true }));
   const result = await execute('bash', [lb, 'coding-status'], { env: { ...process.env,
     LB_NODE_DIR: path.dirname(path.dirname(process.execPath)), LB_SYSTEMCTL: '/missing-systemctl',

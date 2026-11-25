@@ -2,7 +2,6 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs/promises');
-const os = require('node:os');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const { execFile } = require('node:child_process');
@@ -26,8 +25,10 @@ test('sandbox: custom private archive outside default XDG paths is hidden from c
   assert.equal(await fs.readFile(path.join(directory, 'private-fixture'), 'utf8'), 'test-only-private-output');
 });
 
-async function tempWorkspace() {
-  const base = await fs.mkdtemp(path.join(os.tmpdir(), 'lb-sbx-'));
+async function tempWorkspace(t) {
+  // LB_TEMP_EXCEPTION: test bwrap --tmpfs /tmp isolation; this fixture must use private-/tmp semantics.
+  const base = await mkTempDir('.lb-sbx-', { location: 'system-tmp' });
+  t.after(() => fs.rm(base, { recursive: true, force: true }));
   const root = path.join(base, 'ws');
   await fs.mkdir(root, { recursive: true, mode: 0o700 });
   return { base, ws: { id: 'sbx1', root: await fs.realpath(root), enabled: true, write: false, shell: true } };
@@ -52,8 +53,8 @@ test('sandbox: bubblewrap is present and the argument list keeps the system read
   assert.ok(args.includes('--chdir'));
 });
 
-test('sandbox: writes outside the workspace are refused (system and home)', async () => {
-  const { ws } = await tempWorkspace();
+test('sandbox: writes outside the workspace are refused (system and home)', async t => {
+  const { ws } = await tempWorkspace(t);
   const jobs = new Jobs();
   await ensureTempRoot();
   const probe = path.join(tempRoot(), '.lb-sandbox-probe-' + crypto.randomBytes(6).toString('hex'));
@@ -65,8 +66,8 @@ test('sandbox: writes outside the workspace are refused (system and home)', asyn
   await assert.rejects(fs.stat(probe), /ENOENT/);
 });
 
-test('sandbox: writes inside the workspace succeed and are visible to the host', async () => {
-  const { ws } = await tempWorkspace();
+test('sandbox: writes inside the workspace succeed and are visible to the host', async t => {
+  const { ws } = await tempWorkspace(t);
   const jobs = new Jobs();
   const r = await jobs.run(ws, 'echo hello-from-sandbox > made.txt && cat made.txt');
   const s = await waitDone(jobs, 'sbx1', r.jobId);
@@ -75,8 +76,8 @@ test('sandbox: writes inside the workspace succeed and are visible to the host',
   assert.equal((await fs.readFile(path.join(ws.root, 'made.txt'), 'utf8')).trim(), 'hello-from-sandbox');
 });
 
-test('sandbox: LocalBridge config, audit and state directories are hidden', async () => {
-  const { ws } = await tempWorkspace();
+test('sandbox: LocalBridge config, audit and state directories are hidden', async t => {
+  const { ws } = await tempWorkspace(t);
   const jobs = new Jobs();
   const r = await jobs.run(ws, 'if test -e "$HOME/.config/localbridge-linux/workspaces.json" || test -e "$HOME/.local/state/localbridge-linux/audit.jsonl"; then echo VISIBLE; else echo HIDDEN; fi');
   const s = await waitDone(jobs, 'sbx1', r.jobId);
@@ -84,8 +85,8 @@ test('sandbox: LocalBridge config, audit and state directories are hidden', asyn
   assert.doesNotMatch(s.output, /VISIBLE/);
 });
 
-test('sandbox: node and bash work inside; /tmp is private and writable', async () => {
-  const { ws } = await tempWorkspace();
+test('sandbox: node and bash work inside; /tmp is private and writable', async t => {
+  const { ws } = await tempWorkspace(t);
   const jobs = new Jobs();
   const r = await jobs.run(ws, 'node -e "console.log(\'node-ok\')" && echo tmp-ok > /tmp/lb-sbx-inner && cat /tmp/lb-sbx-inner && rm -f /tmp/lb-sbx-inner');
   const s = await waitDone(jobs, 'sbx1', r.jobId);
@@ -94,8 +95,8 @@ test('sandbox: node and bash work inside; /tmp is private and writable', async (
   assert.match(s.output, /tmp-ok/);
 });
 
-test('sandbox: timeout still kills the whole sandboxed process group', async () => {
-  const { ws } = await tempWorkspace();
+test('sandbox: timeout still kills the whole sandboxed process group', async t => {
+  const { ws } = await tempWorkspace(t);
   const jobs = new Jobs();
   const r = await jobs.run(ws, 'sleep 60', { timeoutSeconds: 1 });
   const s = await waitDone(jobs, 'sbx1', r.jobId, 15000);
@@ -136,7 +137,7 @@ test('sandbox: existing common credential files and directories are actually hid
 });
 
 test('sandbox: credential-mask targets and their ancestors cannot be symlinks', async t => {
-  const base = await fs.mkdtemp(path.join(os.tmpdir(), 'lb-mask-symlink-'));
+  const base = await mkTempDir('.lb-mask-symlink-');
   t.after(() => fs.rm(base, { recursive: true, force: true }));
   const home = path.join(base, 'home'), outside = path.join(base, 'outside');
   await fs.mkdir(home); await fs.mkdir(outside);

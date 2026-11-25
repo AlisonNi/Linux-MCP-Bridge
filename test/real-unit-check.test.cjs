@@ -1,11 +1,11 @@
 'use strict';
+const { mkTempDir } = require('../scripts/lb-temp-root.cjs');
 // Orchestration regressions for the isolated real-unit acceptance. Every system
 // command is injected; these tests never call systemctl/systemd-run themselves.
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs/promises');
 const path = require('node:path');
-const os = require('node:os');
 const { execFile } = require('node:child_process');
 const { promisify } = require('node:util');
 const execute = promisify(execFile);
@@ -16,7 +16,7 @@ const ACTIVE = Object.freeze({ LoadState: 'loaded', ActiveState: 'active', SubSt
   Type: 'notify', NotifyAccess: 'main', ExecMainStartTimestamp: 'Tue 2026-11-10 12:00:00 UTC',
   ActiveEnterTimestamp: 'Tue 2026-11-10 12:00:01 UTC' });
 async function fixture(t) {
-  const base = await fs.mkdtemp(path.join(os.tmpdir(), 'lb-realunit-'));
+  const base = await mkTempDir('.lb-realunit-');
   t.after(() => fs.rm(base, { recursive: true, force: true }));
   return base;
 }

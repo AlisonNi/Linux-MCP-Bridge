@@ -1,13 +1,13 @@
 'use strict';
+const { mkTempDir } = require('../scripts/lb-temp-root.cjs');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs/promises');
-const os = require('node:os');
 const path = require('node:path');
 const skills = require('../src/skills.cjs');
 
 async function fixture(t) {
-  const base = await fs.mkdtemp(path.join(os.tmpdir(), 'lb-skills-'));
+  const base = await mkTempDir('.lb-skills-');
   const root = path.join(base, 'workspace'), global = path.join(base, 'global');
   await fs.mkdir(path.join(root, '.skills'), { recursive: true });
   await fs.mkdir(global);

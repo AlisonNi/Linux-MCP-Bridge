@@ -1,16 +1,16 @@
 'use strict';
+const { mkTempDir } = require('../scripts/lb-temp-root.cjs');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs/promises');
 const path = require('node:path');
-const os = require('node:os');
 const crypto = require('node:crypto');
 const { Client } = require('@modelcontextprotocol/sdk/client/index.js');
 const { StreamableHTTPClientTransport } = require('@modelcontextprotocol/sdk/client/streamableHttp.js');
 const { createApp } = require('../src/server.cjs');
 const { AuditLog } = require('../src/audit.cjs');
 async function fixture(t) {
-  const base = await fs.mkdtemp(path.join(os.tmpdir(), 'lb-chat-contract-')), root = path.join(base, 'project');
+  const base = await mkTempDir('.lb-chat-contract-'), root = path.join(base, 'project');
   await fs.mkdir(root, { mode: 0o700 });
   const configPath = path.join(base, 'config.json'), token = crypto.randomBytes(32).toString('hex');
   await fs.writeFile(configPath, JSON.stringify({ version: 2, workspaces: [{ id: 'chat-contract', name: 'contract', root,

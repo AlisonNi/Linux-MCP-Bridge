@@ -1,4 +1,5 @@
 'use strict';
+const { mkTempDir } = require('../../scripts/lb-temp-root.cjs');
 // Real files + an explicitly controlled scheduler gap, never a live-service probe.
 const fs = require('node:fs/promises'), os = require('node:os'), path = require('node:path'), crypto = require('node:crypto');
 const { openInstanceRegistry } = require('../../src/worker-instances.cjs');
@@ -10,7 +11,7 @@ const POLICIES = Object.freeze({ v3: REGISTRATION_POLICY, v4: IR1_REGISTRATION_P
 async function runInterleavingCase({ policy, kind, point, change = 'transition' }) {
   if (!Object.hasOwn(POLICIES, policy) || !['state', 'ledger'].includes(kind) || !['NAMED', 'CURRENT'].includes(point) ||
       !['identical', 'transition', 'wrong-data', 'revoked', 'bad-mode'].includes(change)) throw new Error('INTERLEAVE_OPTIONS_INVALID');
-  const base = await fs.mkdtemp(path.join(os.tmpdir(), '.lb-reg-interleave-'));
+  const base = await mkTempDir('.lb-ri-');
   const mode = policyMode(POLICIES[policy]);
   const recovery = kind === 'state' ? mode.identityRecheck : mode.ledgerIdentityRecheck;
   const identityReason = kind === 'state' ? 'STATE_FILE' : 'LEDGER_OBSERVATION'; let originalOpen, installed, replaced = false, publicationCompleted = false, publishing = false, opens = 0, stats = 0, checks = 0, allowed = true;

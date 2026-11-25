@@ -1,4 +1,5 @@
 'use strict';
+const { mkTempDir } = require('../scripts/lb-temp-root.cjs');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { execFile } = require('node:child_process');
@@ -107,7 +108,7 @@ test('the action quota is per unit, forbid-only and never opens allowStop', () =
 // test never submits a real unit: only the script's own orchestration, identity
 // judgement, quota and terminal matrix are exercised. No real unit is created.
 async function injectedRun(t) {
-  const stateRoot = await fs.mkdtemp(path.join(os.tmpdir(), '.lb-triple-inject-'));
+  const stateRoot = await mkTempDir('.lb-ti-');
   t.after(async () => { await fs.rm(stateRoot, { recursive: true, force: true }); });
   const uid = process.getuid();
   const state = { units: {}, invocationIds: Object.fromEntries(ROLES.map(r => [r, crypto.randomBytes(16).toString('hex')])),

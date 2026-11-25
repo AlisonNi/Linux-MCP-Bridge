@@ -1,4 +1,5 @@
 'use strict';
+const { mkTempDir } = require('../scripts/lb-temp-root.cjs');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs/promises');
@@ -6,7 +7,7 @@ const os = require('node:os');
 const path = require('node:path');
 const f = require('../src/files.cjs');
 async function temp(t) {
-  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'lb-linux-test-'));
+  const root = await mkTempDir('.lb-linux-test-');
   t.after(async () => fs.rm(root, { recursive: true, force: true }));
   return root;
 }

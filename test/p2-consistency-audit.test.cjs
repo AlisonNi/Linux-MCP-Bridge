@@ -505,8 +505,19 @@ test('the public repository preconditions gate can be driven to a failure by eac
 });
 
 test('the CLI is read-only and refuses every option except --audit', async () => {
-  const { stdout } = await execute(process.execPath, [CLI, '--audit']);
-  assert.equal(JSON.parse(stdout).evidence, 'p2-phase-close-consistency-audit');
+  // A valid read-only audit may deliberately report blocked (exit 1) in a
+  // dirty checkout. Verify CLI/report agreement without weakening any gate.
+  let stdout, exitCode = 0;
+  try { ({ stdout } = await execute(process.execPath, [CLI, '--audit'])); }
+  catch (error) { assert.equal(error.code, 1); stdout = error.stdout; exitCode = 1; }
+  const report = JSON.parse(stdout);
+  assert.equal(report.evidence, 'p2-phase-close-consistency-audit');
+  assert.equal(typeof report.ready, 'boolean');
+  assert.equal(report.ready, report.checks.every(check => check.passed));
+  assert.equal(exitCode, report.ready ? 0 : 1);
+  assert.equal(report.reviewOnly, true);
+  assert.equal(report.executionAuthorized, false);
+  assert.equal(report.deploymentReady, false);
   for (const args of [['--run'], ['--fix'], ['--audit', '--run']]) {
     await assert.rejects(execute(process.execPath, [CLI, ...args]), error => {
       assert.match(error.stderr, /P2_AUDIT_OPTIONS_REFUSED/);

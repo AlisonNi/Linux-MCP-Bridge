@@ -185,3 +185,48 @@ test('END-TO-END: captures raw fields from a real local MCP server with a genera
   assert.equal(JSON.stringify(report).includes(token), false);
   assert.equal(JSON.stringify(report).includes('/mcp/' + token), false);
 });
+
+test('capture rejects unrelated JSON-RPC replies and never exposes transport credentials', async () => {
+  for (const patch of [{ id: 999 }, { jsonrpc: '1.0' }, { error: { code: -32000, message: URL } }]) {
+    const replies = goodResponses();
+    Object.assign(replies['tools/list'].body, patch);
+    await assert.rejects(capture({ endpointFile: '/private/endpoint', ...endpointFixture(),
+      ...fakeFetch(replies) }), /RESPONSE_RPC_MISMATCH/);
+  }
+  await assert.rejects(capture({ endpointFile: '/private/endpoint', ...endpointFixture(),
+    fetchImpl: async (_url, options) => {
+      assert.equal(options.redirect, 'error');
+      throw new Error('request failed at ' + URL + ' token=' + TOKEN);
+    } }), error => error.message === 'FETCH_FAILED' && !error.message.includes(TOKEN));
+  const brokenBody = fakeFetch(goodResponses()).fetchImpl;
+  await assert.rejects(capture({ endpointFile: '/private/endpoint', ...endpointFixture(),
+    fetchImpl: async (...args) => ({ ...await brokenBody(...args),
+      text: async () => { throw new Error(URL); } }) }), { message: 'RESPONSE_READ_FAILED' });
+});
+
+test('partial fields or an existing probe produce incomplete evidence, never a verified result', async () => {
+  const replies = goodResponses();
+  replies['tools/call:connection_info'].body.result.isError = true;
+  const incomplete = await capture({ endpointFile: '/private/endpoint', ...endpointFixture(), ...fakeFetch(replies) });
+  assert.equal(incomplete.status, 'incomplete');
+  assert.equal(incomplete.checks.successIsNotError, false);
+  const existing = goodResponses();
+  existing['tools/call:read_file'].body.result = { content: [{ type: 'text', text: 'existing file' }] };
+  const report = await capture({ endpointFile: '/private/endpoint', ...endpointFixture(), ...fakeFetch(existing) });
+  assert.equal(report.status, 'incomplete');
+  assert.equal(report.checks.errorIsError, false);
+  assert.equal(report.boundaries.notAcceptanceEvidence, true);
+});
+
+test('the CLI refuses mixed plan/capture modes without reading the endpoint file', async () => {
+  const { promisify } = require('node:util');
+  const { execFile } = require('node:child_process');
+  const cli = path.resolve(__dirname, '../scripts/baseline-evidence-capture.cjs');
+  await assert.rejects(promisify(execFile)(process.execPath,
+    [cli, '--plan', '--capture', '/unread-private-endpoint']), error => {
+    assert.equal(error.code, 2);
+    assert.equal(error.stdout, '');
+    assert.match(error.stderr, /UNKNOWN_MODE/);
+    return true;
+  });
+});

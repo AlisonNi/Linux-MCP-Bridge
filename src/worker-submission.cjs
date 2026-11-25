@@ -41,12 +41,12 @@ function budget(anchor, context, now) {
   const wallCutoff = mono + BigInt(leftWall) * 1000n;
   return { mono, cutoff: wallCutoff < cutoff ? wallCutoff : cutoff, remainingMs };
 }
-async function ownerAlive(owner, registry, self, pausedLedgerReader = null) {
+async function ownerAlive(owner, registry, self, pausedLedgerReader = null, pausedLedgerSnapshot = null) {
   const pid = owner?.owner?.pid;
   if (!Number.isSafeInteger(pid) || pid <= 0 || self && pid !== process.pid) fail('OWNER_CHANGED');
   const p = await processIdentity(pid);
   const uid = (await proc.readProcText('/proc/' + pid + '/status')).match(/^Uid:\s+(\d+)\s+(\d+)\s+(\d+)\s+(\d+)\s*$/m);
-  const ledger = pausedLedgerReader ? await pausedLedgerReader.inspect() : await registry.inspect();
+  const ledger = pausedLedgerSnapshot || (pausedLedgerReader ? await pausedLedgerReader.inspect() : await registry.inspect());
   if (!['pid', 'bootId', 'startTime'].every(k => p[k] === owner.owner[k]) || ['Z', 'X'].includes(p.state) ||
       !uid || uid.slice(1).some(v => Number(v) !== process.getuid()) ||
       ledger.entries.some(e => e.state === 'bound' && e.observed?.processIdentity.pid === pid)) fail('OWNER_CHANGED');
@@ -70,11 +70,14 @@ async function pausedLease(registry) {
     try { const value = JSON.parse(buffer.subarray(0, size).toString('utf8')); return value && typeof value === 'object' ? value : UNPARSED_BINDING_LEASE; } catch { return UNPARSED_BINDING_LEASE; }
   } catch (e) { if (e.code === 'ENOENT') return null; throw e; } finally { await h?.close(); }
 }
-async function scope(registry, { self = false, allowBound = false, role = 'worker', denialOnlyMutationView = false, registrationView = false, pausedLedgerReader = null, pausedStateReader = null, registrationLeasePause = null } = {}) {
+async function scope(registry, { self = false, allowBound = false, role = 'worker', denialOnlyMutationView = false, registrationView = false, pausedLedgerReader = null, pausedStateReader = null, registrationLeasePause = null, registrationPublicationPause = null } = {}) {
   if (!['worker', 'controller', 'guard'].includes(role)) fail('ROLE_INVALID');
   if (pausedLedgerReader && (!registrationView || !['controller', 'guard'].includes(role) || !isPausedLedgerReader(pausedLedgerReader, registry))) fail('SCOPE_CHANGED');
   if (pausedStateReader && (!registrationView || !['controller', 'guard'].includes(role) || !isPausedStateReader(pausedStateReader, registry))) fail('SCOPE_CHANGED');
   if (registrationLeasePause !== null && (!registrationView || !pausedStateReader || !pausedLedgerReader)) fail('SCOPE_CHANGED');
+  const publication = registrationPublicationPause !== null ? require('./worker-registration-publication.cjs') : null;
+  const publicationTarget = publication ? publication.publicationPauseTarget(registrationPublicationPause) : null;
+  if (registrationPublicationPause !== null && (!registrationView || !pausedStateReader || !pausedLedgerReader || !publicationTarget)) fail('SCOPE_CHANGED');
   await registry.check();
   // Compare genuine process-local capabilities before invoking a reader.
   function validateReaders(spec) {
@@ -85,12 +88,17 @@ async function scope(registry, { self = false, allowBound = false, role = 'worke
           !sharesPausedReadBudget(pausedLedgerReader, pausedStateReader, registry, mode.identityRecheck)) fail('SCOPE_CHANGED');
   }
   if (pausedStateReader || pausedLedgerReader) validateReaders(await registry.read('native-' + role + '-request.json'));
-  const owner = await registry.read('launch-owner.json'), status = pausedStateReader ? await pausedStateReader.read() : await registry.read('launch-status.json');
+  const owner = await registry.read('launch-owner.json');
+  const status = publicationTarget === 'state' ? publication.observePublicationPause(registrationPublicationPause, registry, role,
+    await registry.read('native-' + role + '-request.json'), 'state', pausedStateReader, pausedLedgerReader).snapshot :
+    pausedStateReader ? await pausedStateReader.read() : await registry.read('launch-status.json');
   if (registrationView) {
     if (!['controller', 'guard'].includes(role)) fail('ROLE_INVALID');
     validateReaders(await registry.read('native-' + role + '-request.json'));
   }
-  const ledger = pausedLedgerReader ? await pausedLedgerReader.inspect() : await registry.inspect();
+  const ledger = publicationTarget === 'ledger' ? publication.observePublicationPause(registrationPublicationPause, registry, role,
+    await registry.read('native-' + role + '-request.json'), 'ledger', pausedStateReader, pausedLedgerReader).snapshot :
+    pausedLedgerReader ? await pausedLedgerReader.inspect() : await registry.inspect();
   const lease = registrationLeasePause !== null ? require('./worker-registration-release.cjs').observeLeasePause(registrationLeasePause,
     registry, role, await registry.read('native-' + role + '-request.json'), pausedStateReader, pausedLedgerReader) :
     denialOnlyMutationView || registrationView ? await pausedLease(registry) : await registry.read('lease.json');
@@ -108,7 +116,7 @@ async function scope(registry, { self = false, allowBound = false, role = 'worke
   if (!workspace.enabled || !workspace.commands || workspace.id !== root.id || workspace.root !== root.root ||
       deadline !== Date.parse(registry.context.deadline) || authorizationFingerprint(workspace, deadline) !== registry.context.authorizationHash)
     fail('AUTHORIZATION_CHANGED');
-  await ownerAlive(owner, registry, self, pausedLedgerReader); return { owner, status, entry, workspace, ...(denialOnlyMutationView || registrationView ? { deniedLeaseSnapshot: lease } : {}), ...(registrationView ? { registrationLedger: ledger } : {}) };
+  await ownerAlive(owner, registry, self, pausedLedgerReader, publicationTarget === 'ledger' ? ledger : null); return { owner, status, entry, workspace, ...(denialOnlyMutationView || registrationView ? { deniedLeaseSnapshot: lease } : {}), ...(registrationView ? { registrationLedger: ledger } : {}) };
 }
 function validatePlan(plan, registry, state) {
   if (!plan || Object.keys(plan).sort().join(',') !== 'admissionClosed,context,generationId,launchId,properties,role,unit' ||

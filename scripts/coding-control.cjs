@@ -60,6 +60,7 @@ async function createCodingControl({ stateParent = DEFAULT_STATE, onStop, descri
     if (errors.length) fail('CODING_CONTROL_CLEANUP_UNVERIFIED');
   };
   try {
+    // LB_TEMP_RUNTIME_STATE: control.sock and control.json bind this directory to the authorized runtime registration; preserve control- validation (credential-state exception, existing close/finally cleanup).
     dir = await fs.mkdtemp(path.join(stateParent, 'control-'));
     const socketPath = path.join(dir, 'control.sock');
     server = net.createServer(socket => {

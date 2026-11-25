@@ -214,3 +214,30 @@ test('E2 terminal: lost actual private RPC acknowledgement permits only original
   assert.deepEqual(await x.query(x.permit, q), r); assert.deepEqual(await x.run(x.permit, q), r);
   assert.deepEqual(f.calls, ['notify']); assert.ok(await f.registry.read('lease.json'));
 });
+
+for (const badMode of [false, true]) {
+  test(`NS9: post-notify guard ledger.json LINKS race ${badMode ? 'rejects hostile 0644 replacement' : 'recovers via single strict re-read'}`, async t => {
+    const f = await terminalFixture(t), x = await f.prepare();
+    const guard = f.children.guard.child;
+    let injected = false;
+    guard.on('message', m => { if (m?.kind === 'terminal-ledger-race-injected') injected = true; });
+    await new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error('LEDGER_RACE_SET_TIMEOUT')), 2000);
+      const onMsg = m => { if (m?.kind === 'terminal-ledger-race-set') { clearTimeout(timer); guard.off('message', onMsg); resolve(); } };
+      guard.on('message', onMsg);
+      guard.send({ kind: 'terminal-ledger-race', badMode });
+    });
+    const cfg = await file(f, 'prototype.json');
+    cfg.workspaces[0].commands = false;
+    await atomic(f, 'prototype.json', cfg);
+
+    const r = await x.run(x.permit, event(x, 'revoked'));
+    assert.equal(injected, true);
+    if (badMode) {
+      assert.equal(r.status, 'unknown', JSON.stringify(r));
+      assert.equal(r.failureStage, 'guard-close');
+    } else {
+      assert.equal(r.status, 'stopped', JSON.stringify(r));
+    }
+  });
+}

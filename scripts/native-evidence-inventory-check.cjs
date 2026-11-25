@@ -47,8 +47,8 @@ const GAPS = Object.freeze([
   Object.freeze({ id: 'unit-retained-real-branch', state: 'no-real-evidence', outOfIsolationBoundary: true }),
   Object.freeze({ id: 'active-state-failed-real-branch', state: 'no-real-evidence', outOfIsolationBoundary: true }),
   Object.freeze({ id: 'generation-confusion-real-branch', state: 'no-real-evidence', outOfIsolationBoundary: true }),
-  Object.freeze({ id: 'c1-c4-evidence', state: 'not-obtained', requiresAuthorization: true }),
-  Object.freeze({ id: 'production-entry-wiring', state: 'not-connected', requiresAuthorization: true })
+  Object.freeze({ id: 'c1-c4-evidence', state: 'unassessed', requiresAuthorization: true }),
+  Object.freeze({ id: 'production-entry-wiring', state: 'outside-inventory-scope', requiresAuthorization: true })
 ]);
 
 function plan() {
@@ -259,6 +259,13 @@ async function inventory({ stateRoot, command = execute, probeUnit = defaultProb
     .every(r => !!r.reviewer || reviewerGaps.includes(r.runner));
   add('verified-runs-have-reviewer-or-gap', verifiedCovered, reviewerGaps.join(',') || 'none');
 
+  // Derive evidence availability from THIS inventory, never a stale global gap.
+  // Evidence obtained is not acceptance, admission, or a claim of C1-C4 completion.
+  report.gaps = Object.freeze(GAPS.map(gap => gap.id === 'c1-c4-evidence'
+    ? Object.freeze({ ...gap, state: runs.some(r => r.kind === 'three-role-product' &&
+      r.review.status === 'verified' && !r.admitted && !r.deploymentReady && !r.c1c4EvidenceClaimed &&
+      r.quotaDiscrepancies.length === 0) ? 'evidence-obtained-not-accepted' : 'not-obtained-in-scanned-root' })
+    : gap));
   const admissionClaimed = runs.some(r => r.admitted);
   add('no-admission-claimed', !admissionClaimed);
   add('no-c1c4-claimed', !runs.some(r => r.c1c4EvidenceClaimed));

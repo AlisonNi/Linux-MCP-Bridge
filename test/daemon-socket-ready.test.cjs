@@ -1,9 +1,9 @@
 'use strict';
+const { mkTempDir } = require('../scripts/lb-temp-root.cjs');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs/promises');
 const path = require('node:path');
-const os = require('node:os');
 const crypto = require('node:crypto');
 const net = require('node:net');
 const { execFile, spawn } = require('node:child_process');
@@ -12,8 +12,9 @@ const { promisify } = require('node:util');
 const { prepareSocket } = require('../scripts/daemon-socket-ready.cjs');
 const { UNIT, ownsSocket } = require('../scripts/daemon-owner-check.cjs');
 async function fixture(t, listen = true) {
-  const dir = await fs.mkdtemp(path.join(os.homedir(), '.local/state/localbridge-linux/socket-ready-'));
-  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'lb-socket-work-'));
+  // LB_TEMP_EXCEPTION: credentials/socket fixture must remain in the masked LocalBridge state root; t.after cleans it.
+  const dir = await mkTempDir('.lb-state-fixture-', { location: 'credential-state' });
+  const root = await mkTempDir('.lb-socket-work-');
   await fs.chmod(dir, 0o700);
   const daemon = path.join(dir, 'tailscaled'), socketPath = path.join(dir, 'tailscaled.sock'), workspaceConfig = path.join(dir, 'workspaces.json');
   await fs.writeFile(daemon, '#!/bin/sh\nexit 1\n', { mode: 0o700 });

@@ -17,16 +17,17 @@ const fail = () => { throw new Error('WORKER_NATIVE_PRODUCT_UNVERIFIED'); };
 // The systemd driver still needs startupAbortAdapter=true to expose any stop
 // action; with the default adapter the failure path only freezes and records.
 function createNativeProduct({ registry, driver, command, transportDirectory, clock,
-  startupAbort = true, onAbortPermit = null, abortClock = sampleClock } = {}) {
+  startupAbort = true, onAbortPermit = null, abortClock = sampleClock, registrationPublicationCoordination = false } = {}) {
   if (!isNativeProductDriver(driver, registry) || typeof command !== 'function' || !path.isAbsolute(transportDirectory || '') ||
-      typeof startupAbort !== 'boolean' || (onAbortPermit !== null && typeof onAbortPermit !== 'function') || typeof abortClock !== 'function') fail();
+      typeof startupAbort !== 'boolean' || (onAbortPermit !== null && typeof onAbortPermit !== 'function') || typeof abortClock !== 'function' ||
+      typeof registrationPublicationCoordination !== 'boolean') fail();
   const secret = crypto.randomBytes(32).toString('hex'); let used = false;
   return Object.freeze({ deploymentReady: false, experimental: true,
     async start() {
       if (used) fail(); used = true;
       let abortPermit = null;
       const startup = await createNativeStartup({ registry, driver, command, nativeProduct: { secret, transportDirectory },
-        startupAbort, onAbortPermit: permit => { abortPermit = permit; if (onAbortPermit) onAbortPermit(permit); }, abortClock }).start();
+        registrationPublicationCoordination, startupAbort, onAbortPermit: permit => { abortPermit = permit; if (onAbortPermit) onAbortPermit(permit); }, abortClock }).start();
       if (!startup.startupRegisteredVerified) throw Object.assign(new Error('WORKER_NATIVE_PRODUCT_STARTUP_UNVERIFIED'), { startup });
       // Strict handoff: close the startup-only authority and prove a verified
       // startup result exists while no E2 offer/claim/lease has been published.

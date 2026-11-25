@@ -35,9 +35,10 @@ async function once(registry, name, value) {
 }
 // Select coordination only for this composition's v5 default. Explicit old
 // policies and the independent submitter/coordinator factories keep their defaults.
-function createNativeStartup({ registry, driver, command, registrationPolicy = LIR1_REGISTRATION_POLICY, registrationReleaseCoordination = registrationPolicy === LIR1_REGISTRATION_POLICY, nativeProduct,
+function createNativeStartup({ registry, driver, command, registrationPolicy = LIR1_REGISTRATION_POLICY, registrationReleaseCoordination = registrationPolicy === LIR1_REGISTRATION_POLICY, registrationPublicationCoordination = false, nativeProduct,
   startupAbort = false, onAbortPermit = null, abortClock = sampleClock } = {}) {
   if (!isInstanceRegistry(registry) || !isSystemdInstanceDriver(driver) || typeof command !== 'function' || !policyMode(registrationPolicy) || typeof registrationReleaseCoordination !== 'boolean' || registrationReleaseCoordination && registrationPolicy !== LIR1_REGISTRATION_POLICY ||
+      typeof registrationPublicationCoordination !== 'boolean' || registrationPublicationCoordination && (!registrationReleaseCoordination || registrationPolicy !== LIR1_REGISTRATION_POLICY) ||
       typeof startupAbort !== 'boolean' || startupAbort && (typeof onAbortPermit !== 'function' || typeof abortClock !== 'function'))
     throw new Error('WORKER_NATIVE_STARTUP_OPTIONS_INVALID');
   if (nativeProduct && (registrationPolicy !== LIR1_REGISTRATION_POLICY || typeof nativeProduct.transportDirectory !== 'string' || typeof nativeProduct.secret !== 'string')) fail();
@@ -118,7 +119,7 @@ function createNativeStartup({ registry, driver, command, registrationPolicy = L
             generationId: plan.generationId, role, planHash: hash(plan), identityVerified: false });
           attempted.push(role); queued[role] = 'unknown';
           const submitter = role === 'worker' ? createNativeWorkerSubmitter({ registry, command }) :
-            createNativeControlSubmitter({ registry, role, command, bindingPolicy: BINDING_POLICY, registrationPolicy, registrationReleaseCoordination, nativeProductPermit });
+            createNativeControlSubmitter({ registry, role, command, bindingPolicy: BINDING_POLICY, registrationPolicy, registrationReleaseCoordination, registrationPublicationCoordination, nativeProductPermit });
           const result = await bounded(() => submitter.submit(plan, { signal: abort.signal }), 2500);
           if (result.status !== 'queued' || result.identityVerified !== false || result.readinessVerified !== false || result.deploymentReady !== false) fail();
           queued[role] = true;
@@ -138,7 +139,7 @@ function createNativeStartup({ registry, driver, command, registrationPolicy = L
         // The registration helper owns its <=15s window. Do not start one that
         // could outlive this composition's shorter process-relative budget.
         if (Number(untilMono - process.hrtime.bigint() / 1000n) / 1000 < 16000 && untilWall < Date.parse(context.deadline)) fail();
-        const registration = createControlRegistration({ registry, driver, registrationPolicy, registrationReleaseCoordination, prepare: async ({ permit, generations: ids }) => {
+        const registration = createControlRegistration({ registry, driver, registrationPolicy, registrationReleaseCoordination, registrationPublicationCoordination, prepare: async ({ permit, generations: ids }) => {
           // Status transition belongs only to the existing RG1 helper.
           const backend = await attachPrototypeBackend({ configPath: path.join(registry.directory, 'prototype.json'),
             socketPath: path.join(registry.directory, 'worker.sock'), expectedRuntimeInstanceId: context.workerRuntimeInstanceId, until: context.deadline });

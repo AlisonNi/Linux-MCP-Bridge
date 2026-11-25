@@ -47,6 +47,7 @@ scripts/release-check.sh --with-desktop gedit   # 另加 desktop-check（需要�
 - [ ] **公开仓库前置条件（用户 2026-11-19 裁定，未完成）**：**暂不公开仓库**。必须依次满足：① 生产入口 Worker 服务功能开发完毕；② 经 ChatGPT 插件接入自定义 MCP 服务完成测试；③ 确认功能一切正常；④ 由用户单独点名授权公开。四者缺一不可，**不得**由本清单、提交成功、审计变绿或任何只读工具推导。门槛链 `R6-public-repository-preconditions` 恒定 `blocking`，审计第 29 项 `public-repository-preconditions` 机器固化 `private: true`、版本正式化、前置条件记录与排除清单。
   - **第 ②③ 项的可执行方案**：[ChatGPT 网页版自定义 MCP 基线验收提示词](CHATGPT_MCP_BASELINE_TEST_PROMPT.md)。第 2 节可整段复制，A–L 共 12 组场景覆盖连接与身份、**默认普通 Jobs 基线**、权限矩阵、只读与路径边界、写入乐观锁、命令与作业生命周期、沙箱与凭据隔离、错误契约、`accessWindow` 语义、最小权限拒绝、收尾复核与基线快照冻结；用途是在启用 Worker 之前冻结普通 Jobs 路径的可对照基线，**不测试 Worker opt-in 本身**。该报告只是人工复核输入，通过也不会把 R6 变绿或构成公开授权。
   - **2026-11-20 首轮结果：验收未完成，第 ②③ 项仍未满足。** 网页版首轮在 G 组中止（结论 FAIL、33 次调用、H–L 五组 `NOT_TESTED`）。只读复核确认报告中 A–F 的身份、权限、16 项工具、乐观锁、分页与错误码均与源码一致；G 组的 `.ssh VISIBLE` 是 bwrap `--tmpfs` 遮蔽后的**空目录节点**（本机实测 `EXISTS entries=0`），属提示词 G2 判据误用而非隔离缺陷，判据已修正为「目录内容是否为空」并新增 G5 解释 `commandSandbox.scope`（详见提示词文档 3.7）。**但不得据此把验收改判为通过**：G 组需按修正判据重新实测，H–L 与未覆盖子项仍需补测，网页未提供独立原始 `tools/list` 与部分 `requestId`。报告原文留在业务工作区 `.localbridge-baseline/BASELINE_REPORT.md`，按排除清单**不纳入发布范围**。
+  - **2026-11-20 第二轮续测：G 组按修正判据实测 PASS，但完整基线验收仍未完成。** 0 FAIL、3 REFUSED、10 NOT_TESTED，报告归档于 `docs/CHATGPT_MCP_BASELINE_REPORT_ROUND2.md`；身份/权限/默认 Jobs 快照保持一致。第二轮报告标题的「FAIL」与正文「本轮无 FAIL」不一致，按判定标准应为 `INCOMPLETE`，原始报告未改写。剩余可补项：A1 原始 `tools/list`、H2/H3 封装层（由 `scripts/baseline-evidence-capture.cjs --capture` 在 owner 私有终端取证）、J1 最小权限拒绝（需隔离只读工作区）；传输中断、桌面、Worker、systemd、公网窗口生命周期、C1–C6 属明确禁止或不适用，不得冒充已补。服务端审计日志已独立佐证 24 个成功/错误 `requestId` 真实生成，但不能替代协议响应体。**第 ②③ 项仍未满足**，R6 恒定 `blocking`。
 - [ ] **用户点名授权**：以下 6 项缺一不可，必须由用户明确点名，不得由本清单或任何只读工具推导：
   - [x] D1 解除 `M-P2-NATIVE-PRODUCT-PAIR-PREP-01` 的 BLOCKED 裁定并授权 C1–C4 真实产品组合取证（真实 unit、隔离边界、失败回退）——2026-11-19 已授权执行。
   - [x] D2 批准生产入口接 Worker 后端——2026-11-19 已授权执行，实施为**显式 opt-in**（默认仍普通 Jobs），未改 51 秒窗口 / `allowStop` / 准入字段；只读复核确认这些并非接线的技术前提。
@@ -56,6 +57,8 @@ scripts/release-check.sh --with-desktop gedit   # 另加 desktop-check（需要�
   - [ ] D6 公开仓库——须等 Worker 服务功能开发完毕、ChatGPT 插件接入自定义 MCP 服务测试通过、确认功能一切正常后，由用户单独点名授权；本批**未执行**，`private: true` 不变。
 
 任何一项未完成前，**不得**默认切换后端、推送到 `origin`、重启公网入口、公开仓库或宣称部署就绪；`deploymentReady=false`、普通 Jobs 默认不变、`admitted=false`。
+
+**2026-11-21 进度复核**：local-only Worker opt-in 已接线并通过真实本机 Worker 经生产 start 的集成回归；C1–C4 指定历史运行只读复核 19/19，但仍不是完整原生验收，C5/C6 与异常矩阵未闭合。W3 改为要求默认 Jobs 保留，W4 检查实际装配链而非强制入口调用 native session 工厂；当前门槛仍 blocked、D5/D6 未授权、部署/准入字段不变。全仓临时目录规范迁移和干净全量验证未完成；历史 AUTO-RESULT 不更新为未经执行的当前结果。详见 PROJECT_PLAN 的 M-P2-PROGRESS-CONSISTENCY-01。
 
 ## 最近一次结果
 

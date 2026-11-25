@@ -1,16 +1,16 @@
 'use strict';
+const { mkTempDir } = require('../scripts/lb-temp-root.cjs');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs/promises');
 const path = require('node:path');
-const os = require('node:os');
 const crypto = require('node:crypto');
 const { openInstanceRegistry, createInstanceManager, ROLES } = require('../src/worker-instances.cjs');
 const { createSystemdInstanceDriver } = require('../src/worker-systemd.cjs');
 const { processIdentity } = require('../src/worker-prototype.cjs');
 const missing = () => { throw Object.assign(new Error('fixture missing'), { code: 'ENOENT' }); };
 async function fixture(t, hierarchy = 'systemd-v1', selfRole = null) {
-  const base = await fs.mkdtemp(path.join(os.tmpdir(), '.lb-systemd-check-'));
+  const base = await mkTempDir('.lb-systemd-check-');
   t.after(() => fs.rm(base, { recursive: true, force: true }));
   const directory = path.join(base, 'state'), root = path.join(base, 'project');
   await fs.mkdir(directory, { mode: 0o700 }); await fs.mkdir(root, { mode: 0o700 });
@@ -478,5 +478,86 @@ test('DEV-COLLECT: collected and retained terminal branches both demand original
         assert.ok(f.calls.every(c => c.args[1] === 'show'), 'terminal inspection never submits a stop');
       });
     }
+  }
+});
+
+// NS1: a controlled exit after the first positive stat is an unstable sample,
+// never proof of exit. The next independent inspection still checks manager,
+// original process identity and every descendant cgroup before reporting gone.
+for (const hierarchy of ['systemd-v1', 'unified-v2']) for (const point of ['status', 'cgroup', 'final-stat', 'final-zombie'])
+  test('NS1: ' + hierarchy + ' exit during ' + point + ' is a read-only snapshot transition', async t => {
+    const f = await fixture(t, hierarchy), expected = f.entries.worker.observed, state = f.state.get(expected.unit);
+    const base = '/proc/' + expected.processIdentity.pid; let stats = 0, injected = false;
+    f.readHook = file => {
+      if (file === base + '/stat') stats++;
+      if (injected || !(file === base + '/' + point || point.startsWith('final-') && file === base + '/stat' && stats === 2)) return;
+      injected = true; state.alive = false; state.props.MainPID = '0'; state.props.ActiveState = 'inactive';
+      if (point === 'final-zombie') return f.stat(expected.processIdentity.pid, expected.processIdentity.startTime).replace(') S ', ') Z ');
+      return missing();
+    };
+    const driver = f.driver();
+    await assert.rejects(driver.inspect(expected), { code: 'WORKER_SYSTEMD_SNAPSHOT_CHANGED' });
+    assert.equal(injected, true); assert.equal(stats, point.startsWith('final-') ? 2 : 1, 'no internal retry');
+    state.residual = true;
+    const residual = await driver.inspect(expected);
+    assert.equal(residual.residual, true); assert.equal(residual.groupEmpty, false, 'a proc transition never proves group exit');
+    state.residual = false;
+    const gone = await driver.inspect(expected); assert.equal(gone.unit, null); assert.equal(gone.groupEmpty, true);
+    assert.equal(gone.lastInvocationId, expected.invocationId);
+    state.props.InvocationID = 'f'.repeat(32);
+    await assert.rejects(driver.inspect(expected), /GENERATION_CHANGED/);
+    assert.ok(f.calls.every(c => c.args[1] === 'show'), 'observation cannot submit a stop');
+  });
+for (const point of ['status', 'cgroup', 'stat']) for (const code of ['EACCES', 'EIO'])
+  test('NS1: ' + point + '/' + code + ' remains fatal after a positive stat', async t => {
+    const f = await fixture(t), expected = f.entries.worker.observed, base = '/proc/' + expected.processIdentity.pid; let stats = 0;
+    f.readHook = file => {
+      if (file === base + '/stat') stats++;
+      if (file === base + '/' + point && (point !== 'stat' || stats === 2)) throw Object.assign(new Error('private fixture exception'), { code });
+    };
+    await assert.rejects(f.driver().inspect(expected), { code: 'WORKER_SYSTEMD_UNVERIFIED' });
+    assert.ok(f.calls.every(c => c.args[1] === 'show'));
+  });
+test('NS1: PID reuse and malformed final stat remain fatal rather than becoming an exit transition', async t => {
+  for (const change of ['reuse', 'malformed']) {
+    const f = await fixture(t), expected = f.entries.worker.observed; let stats = 0;
+    f.readHook = file => {
+      if (file === '/proc/' + expected.processIdentity.pid + '/stat' && ++stats === 2)
+        return change === 'reuse' ? f.stat(expected.processIdentity.pid, '999').replace(') S ', ') Z ') : 'invalid proc snapshot';
+    };
+    await assert.rejects(f.driver().inspect(expected), { code: 'WORKER_SYSTEMD_PROCESS_CHANGED' });
+  }
+});
+
+test('NS1: a rejected UID cannot be hidden by a later disappearing cgroup file', async t => {
+  const f = await fixture(t), expected = f.entries.worker.observed, base = '/proc/' + expected.processIdentity.pid;
+  f.readHook = file => {
+    if (file === base + '/status') return 'Uid: 0 0 0 0\n';
+    if (file === base + '/cgroup') return missing();
+  };
+  await assert.rejects(f.driver().inspect(expected), { code: 'WORKER_SYSTEMD_PROCESS_CHANGED' });
+});
+
+test('NS9: ESRCH on initial /stat reports exited when group empty, and ESRCH after positive /stat classifies as SNAPSHOT_CHANGED', async t => {
+  const esrch = () => { const e = new Error('ESRCH'); e.code = 'ESRCH'; throw e; };
+  {
+    const f = await fixture(t), expected = f.entries.worker.observed, state = f.state.get(expected.unit);
+    state.alive = false; state.props.MainPID = '0'; state.props.ActiveState = 'inactive';
+    f.readHook = file => { if (file === '/proc/' + expected.processIdentity.pid + '/stat') return esrch(); };
+    const res = await f.driver().inspect(expected);
+    assert.equal(res.unit, null); assert.equal(res.groupEmpty, true);
+  }
+  for (const point of ['status', 'cgroup', 'final-stat']) {
+    const f = await fixture(t), expected = f.entries.worker.observed, state = f.state.get(expected.unit);
+    const base = '/proc/' + expected.processIdentity.pid; let stats = 0, injected = false;
+    f.readHook = file => {
+      if (file === base + '/stat') stats++;
+      if (injected || !(file === base + '/' + point || point === 'final-stat' && file === base + '/stat' && stats === 2)) return;
+      injected = true; state.alive = false; state.props.MainPID = '0'; state.props.ActiveState = 'inactive';
+      return esrch();
+    };
+    await assert.rejects(f.driver().inspect(expected), { code: 'WORKER_SYSTEMD_SNAPSHOT_CHANGED' });
+    assert.equal(injected, true);
+    assert.equal(stats, point === 'final-stat' ? 2 : 1);
   }
 });

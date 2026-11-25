@@ -1,10 +1,11 @@
 'use strict';
+const { mkTempDir } = require('../scripts/lb-temp-root.cjs');
 const test = require('node:test'), assert = require('node:assert/strict');
 const fs = require('node:fs/promises'), os = require('node:os'), path = require('node:path'), http = require('node:http'), crypto = require('node:crypto');
 const { readPrivate, writePrivate, MISSING, operationBudget } = require('../src/worker-product-scope.cjs');
 const { productRpc, socketIdentity } = require('../src/worker-product-wire.cjs');
 async function directory(t) {
-  const dir = await fs.mkdtemp(path.join(os.tmpdir(), '.lb-product-')); await fs.chmod(dir, 0o700);
+  const dir = await mkTempDir('.lb-product-'); await fs.chmod(dir, 0o700);
   t.after(() => fs.rm(dir, { recursive: true, force: true })); return dir;
 }
 test('product private evidence distinguishes absence from JSON null and rejects links, unsafe modes and excessive data', async t => {

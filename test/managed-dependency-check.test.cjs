@@ -1,15 +1,15 @@
 'use strict';
+const { mkTempDir } = require('../scripts/lb-temp-root.cjs');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs/promises');
 const path = require('node:path');
-const os = require('node:os');
 const { execFile } = require('node:child_process');
 const { promisify } = require('node:util');
 const { ACK, digest, managedPolicy, validateWindow, createManagedLifecycle, runManagedDependencyCheck } = require('../scripts/managed-dependency-check.cjs');
 const UNIT = 'localbridge-tailscaled.service';
 async function fixture(t) {
-  const base = await fs.mkdtemp(path.join(os.tmpdir(), 'lb-managed-check-'));
+  const base = await mkTempDir('.lb-managed-check-');
   t.after(() => fs.rm(base, { recursive: true, force: true }));
   const f = { base, clock: Date.UTC(2026, 9, 21), mono: 0, stops: 0, starts: 0, refreshed: false, commands: [],
     unit: { DropInPaths: '', Restart: 'no', KillMode: 'control-group', NoNewPrivileges: 'yes', UnitFileState: 'static', LoadState: 'loaded', ActiveState: 'active', SubState: 'running', MainPID: '222', InvocationID: 'a'.repeat(32), ControlGroup: '/fixture/' + UNIT, FragmentPath: path.join(base, UNIT) },

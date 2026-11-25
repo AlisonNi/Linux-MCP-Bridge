@@ -13,7 +13,7 @@ const { processIdentity } = require('./worker-prototype.cjs');
 const { sampleClock } = require('./worker-activation.cjs');
 const { stagedUnitProperties } = require('./worker-systemd-policy.cjs');
 const { createRegistrationGate } = require('./worker-registration-gate.cjs');
-const { REGISTRATION_POLICY, IR1_REGISTRATION_POLICY, LIR1_REGISTRATION_POLICY, RELEASE_COORDINATION, policyMode, registrationMode } = require('./worker-registration-policy.cjs');
+const { REGISTRATION_POLICY, IR1_REGISTRATION_POLICY, LIR1_REGISTRATION_POLICY, RELEASE_COORDINATION, PUBLICATION_COORDINATION, policyMode, registrationMode } = require('./worker-registration-policy.cjs');
 const { createRegistrationTiming } = require('./worker-registration-timing.cjs');
 const BINDING_POLICY = 'pinned-readonly-v1';
 const ENTRY = __filename, ROLES = ['controller', 'guard'], RESERVE = 1505;
@@ -28,9 +28,10 @@ async function once(registry, file, value) {
   const dir = await fs.open(registry.directory, constants.O_RDONLY | constants.O_DIRECTORY);
   try { await dir.sync(); } finally { await dir.close(); }
 }
-function createNativeControlSubmitter({ registry, role, command, clock = sampleClock, bindingPolicy = null, registrationPolicy = null, registrationReleaseCoordination = false, nativeProductPermit } = {}) {
+function createNativeControlSubmitter({ registry, role, command, clock = sampleClock, bindingPolicy = null, registrationPolicy = null, registrationReleaseCoordination = false, registrationPublicationCoordination = false, nativeProductPermit } = {}) {
   if (process.platform !== 'linux' || process.getuid() === 0 || !isInstanceRegistry(registry) || !ROLES.includes(role) || typeof command !== 'function' || typeof clock !== 'function' || ![null, BINDING_POLICY].includes(bindingPolicy)) fail('OPTIONS_INVALID');
   if (typeof registrationReleaseCoordination !== 'boolean' || registrationReleaseCoordination && registrationPolicy !== LIR1_REGISTRATION_POLICY) fail('OPTIONS_INVALID');
+  if (typeof registrationPublicationCoordination !== 'boolean' || registrationPublicationCoordination && (!registrationReleaseCoordination || registrationPolicy !== LIR1_REGISTRATION_POLICY)) fail('OPTIONS_INVALID');
   if (registrationPolicy !== null && (!policyMode(registrationPolicy) || bindingPolicy !== BINDING_POLICY)) fail('OPTIONS_INVALID');
   if (![registry.directory, process.execPath, ENTRY].every(cleanPath)) fail('PATH_INVALID');
   let used = false;
@@ -56,7 +57,7 @@ function createNativeControlSubmitter({ registry, role, command, clock = sampleC
       const startupUs = (Math.floor(budget.remainingMs) - RESERVE) * 1000;
       if (startupUs <= 0) fail('START_BUDGET_EXHAUSTED');
       const runtimeUs = role === 'guard' ? 60000000 : product ? startupUs + policy.cleanupMs * 1000 : Math.min(startupUs, plan.properties.RuntimeMaxUSec);
-      const spec = { version: registrationPolicy ? policyMode(registrationPolicy).requestVersion : bindingPolicy ? 2 : 1, ...(bindingPolicy ? { bindingPolicy } : {}), ...(registrationPolicy ? { registrationPolicy } : {}), ...(registrationReleaseCoordination ? { releaseCoordination: RELEASE_COORDINATION } : {}), role, launchId: original.owner.launchId, generationId: original.entry.generationId, unit: original.entry.unit,
+      const spec = { version: registrationPolicy ? policyMode(registrationPolicy).requestVersion : bindingPolicy ? 2 : 1, ...(bindingPolicy ? { bindingPolicy } : {}), ...(registrationPolicy ? { registrationPolicy } : {}), ...(registrationReleaseCoordination ? { releaseCoordination: RELEASE_COORDINATION } : {}), ...(registrationPublicationCoordination ? { publicationCoordination: PUBLICATION_COORDINATION } : {}), role, launchId: original.owner.launchId, generationId: original.entry.generationId, unit: original.entry.unit,
         context: registry.context, owner: original.owner, dispatch: now, runtimeUs,
         startupUs: role === 'guard' ? product ? startupUs + policy.guardStartupSlackMs * 1000 : Math.min(startupUs, plan.properties.TimeoutStartUSec) : 1500000 };
       await once(registry, name(role, 'request'), spec);
@@ -95,8 +96,9 @@ function createNativeControlSubmitter({ registry, role, command, clock = sampleC
   });
 }
 function validateControlRequest(spec, initial, registry, role, product = null) {
-  if (!spec || Object.keys(spec).sort().join(',') !== (spec.version >= 2 ? 'bindingPolicy,' : '') + 'context,dispatch,generationId,launchId,owner,' + ([3, 4, 5].includes(spec.version) ? 'registrationPolicy,' : '') + (Object.hasOwn(spec, 'releaseCoordination') ? 'releaseCoordination,' : '') + 'role,runtimeUs,startupUs,unit,version' ||
+  if (!spec || Object.keys(spec).sort().join(',') !== (spec.version >= 2 ? 'bindingPolicy,' : '') + 'context,dispatch,generationId,launchId,owner,' + (Object.hasOwn(spec, 'publicationCoordination') ? 'publicationCoordination,' : '') + ([3, 4, 5].includes(spec.version) ? 'registrationPolicy,' : '') + (Object.hasOwn(spec, 'releaseCoordination') ? 'releaseCoordination,' : '') + 'role,runtimeUs,startupUs,unit,version' ||
       Object.hasOwn(spec, 'releaseCoordination') && (!registrationMode(spec) || spec.releaseCoordination !== RELEASE_COORDINATION) ||
+      Object.hasOwn(spec, 'publicationCoordination') && (!registrationMode(spec) || spec.releaseCoordination !== RELEASE_COORDINATION || spec.publicationCoordination !== PUBLICATION_COORDINATION) ||
       ![1, 2, 3, 4, 5].includes(spec.version) || [3, 4, 5].includes(spec.version) && !registrationMode(spec) || spec.version >= 2 && spec.bindingPolicy !== BINDING_POLICY || spec.role !== role || !same(spec.owner, initial.owner) || !same(spec.context, registry.context) ||
       spec.launchId !== initial.owner.launchId || spec.generationId !== initial.entry.generationId || spec.unit !== initial.entry.unit) fail('ENTRY_INVALID');
   const policy = product ? require('./worker-native-product-scope.cjs').nativeProductPolicy(product) : null;
@@ -193,7 +195,7 @@ async function startNativeControl(role, directory, { nativeProduct = false } = {
       if (closing || req.headers.origin || req.headers['transfer-encoding']) return res.writeHead(404).end();
       const token = req.headers.authorization?.match(/^Bearer ([a-f0-9]{64})$/)?.[1];
       if (!token || !crypto.timingSafeEqual(Buffer.from(token), Buffer.from(initial.workspace.token))) return res.writeHead(404).end();
-      const isRegistration = !!registrationMode(spec) && req.method === 'POST' && ['/prepare-registration', '/finish-registration', ...(spec.releaseCoordination === RELEASE_COORDINATION ? ['/prepare-registration-release', '/finish-registration-release'] : [])].includes(req.url);
+      const isRegistration = !!registrationMode(spec) && req.method === 'POST' && ['/prepare-registration', '/finish-registration', ...(spec.releaseCoordination === RELEASE_COORDINATION ? ['/prepare-registration-release', '/finish-registration-release'] : []), ...(spec.publicationCoordination === PUBLICATION_COORDINATION ? ['/prepare-registration-publication', '/finish-registration-publication'] : [])].includes(req.url);
       isBarrier = isRegistration || spec.version >= 2 && req.method === 'POST' && ['/prepare-binding', '/finish-binding'].includes(req.url);
       if (isBarrier) {
         requestStage = isRegistration ? 'registration-request' : 'binding-request';

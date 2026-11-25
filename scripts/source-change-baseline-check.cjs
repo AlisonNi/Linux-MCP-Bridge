@@ -44,7 +44,9 @@ const LATER_BATCHES = Object.freeze([
   Object.freeze({ file: 'src/worker-systemd.cjs', batch: 'M-P2-NATIVE-STARTUP-ADAPTER-01',
     note: 'operation() error-code normalization regex' }),
   Object.freeze({ file: 'src/worker-systemd.cjs', batch: 'M-P2-NATIVE-REAL-UNIT-01',
-    note: 'ALLOWED_REQUIRES allows the cgroup root slice on systemd v245' })
+    note: 'ALLOWED_REQUIRES allows the cgroup root slice on systemd v245' }),
+  Object.freeze({ file: 'src/worker-systemd.cjs', batch: 'M-P2-NATIVE-STABILITY-01',
+    note: 'classify disappearance after a positive proc stat as an incomplete read-only snapshot; no action retry or new budget' })
 ]);
 // The standing ruling was lifted by the user on 2026-11-19. Every mark below must
 // appear verbatim in PROJECT_PLAN.md; dropping any one makes the baseline refuse

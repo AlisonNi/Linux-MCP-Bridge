@@ -170,6 +170,15 @@ async function startTerminalRole({ registry, role, relinquish, notify, onClosed,
   const own = original.binding[role].processIdentity; await live(own); await live(original.owner.owner); budget.before();
   const file = rolePath(registry, role); if (Buffer.byteLength(file) > 100) fail('SOCKET_LIMIT');
   let server, socket, closing = false, busy = false, armed = false, notified = false, event, watchdog, poisoned = false, claimHash, notifyWall, notifyMono, publication, publicationTimer, activePoll, stopping;
+  async function readTerminalLedger(full) {
+    try { return await registry.ledger(); }
+    catch (error) {
+      if (!notified || full || error?.code !== 'WORKER_V2_PRIVATE_STATE_INVALID' ||
+          error.privateState?.kind !== 'LEDGER' || error.privateState?.check !== 'LINKS') throw error;
+      await registry.check(); await live(own); await live(original.owner.owner);
+      return registry.ledger();
+    }
+  }
   async function check(full = false) {
     // An owner-side prepare deadline cancels the role's own watchdog, so a
     // half-prepared terminal/controller cannot outlive its bounded handshake.
@@ -192,7 +201,7 @@ async function startTerminalRole({ registry, role, relinquish, notify, onClosed,
       if (hash(claim) !== claimHash) fail('SCOPE_CHANGED');
       budget.left(notifyWall, notifyMono);
     }
-    const ledger = await registry.ledger(), lease = await readLease(registry);
+    const ledger = await readTerminalLedger(full), lease = await readLease(registry);
     if (publication && (!publication.paused || full)) {
       const p = publication.value; budget.left(p.until, BigInt(p.untilMonotonicUs));
       const claim = await read(registry, CLAIM);

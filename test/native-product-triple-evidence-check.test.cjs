@@ -1,11 +1,11 @@
 'use strict';
+const { mkTempDir } = require('../scripts/lb-temp-root.cjs');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { execFile } = require('node:child_process');
 const { promisify } = require('node:util');
 const path = require('node:path');
 const fs = require('node:fs/promises');
-const os = require('node:os');
 const execute = promisify(execFile);
 const ROOT = path.join(__dirname, '..');
 const CLI = path.join(ROOT, 'scripts/native-product-triple-evidence-check.cjs');
@@ -89,7 +89,7 @@ function buildDocuments(dir) {
 }
 
 async function fixture(t, { mutateReport, mutateDocs, afterWrite } = {}) {
-  const dir = await fs.mkdtemp(path.join(os.tmpdir(), '.lb-evidence-'));
+  const dir = await mkTempDir('.lb-evidence-');
   t.after(async () => { await fs.rm(dir, { recursive: true, force: true }); });
   await fs.mkdir(path.join(dir, 'r'), { mode: 0o700 });
   const built = buildDocuments(dir);

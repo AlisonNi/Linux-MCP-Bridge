@@ -1,16 +1,16 @@
 'use strict';
+const { mkTempDir } = require('../scripts/lb-temp-root.cjs');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs/promises');
 const path = require('node:path');
-const os = require('node:os');
 const http = require('node:http');
 const { WorkerClient } = require('../src/worker-prototype.cjs');
 const { createFixture } = require('../scripts/worker-check.cjs');
 const { outputSchema } = require('../src/tool-schemas.cjs');
 
 async function endpoint(t, handler) {
-  const base = await fs.mkdtemp(path.join(os.tmpdir(), 'lb-worker-rpc-'));
+  const base = await mkTempDir('.lb-worker-rpc-');
   await fs.chmod(base, 0o700);
   const socketPath = path.join(base, 'rpc.sock');
   const server = http.createServer(handler);

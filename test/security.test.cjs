@@ -1,15 +1,15 @@
 'use strict';
+const { mkTempDir } = require('../scripts/lb-temp-root.cjs');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs/promises');
 const path = require('node:path');
-const os = require('node:os');
 const { init, modifyWorkspace, showUrl } = require('../src/setup.cjs');
 const { loadConfig } = require('../src/config.cjs');
 const { AuditLog } = require('../src/audit.cjs');
 
 test('local token rotation, disable/enable and explicit write permission leave credential-free audit', async t => {
-  const base = await fs.mkdtemp(path.join(os.tmpdir(), 'lb-security-'));
+  const base = await mkTempDir('.lb-security-');
   t.after(async () => fs.rm(base, { recursive: true, force: true }));
   const root = path.join(base, 'project'), config = path.join(base, 'private', 'workspaces.json');
   const auditFile = path.join(base, 'state', 'audit.jsonl');
@@ -38,7 +38,7 @@ test('local token rotation, disable/enable and explicit write permission leave c
 });
 
 test('audit path inside shared project is rejected before creating log', async t => {
-  const base = await fs.mkdtemp(path.join(os.tmpdir(), 'lb-audit-deny-'));
+  const base = await mkTempDir('.lb-audit-deny-');
   t.after(async () => fs.rm(base, { recursive: true, force: true }));
   const root = path.join(base, 'workspace');
   await fs.mkdir(root);

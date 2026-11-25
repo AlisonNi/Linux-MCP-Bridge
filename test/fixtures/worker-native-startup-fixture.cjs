@@ -1,7 +1,7 @@
 'use strict';
+const { mkTempDir, ensureTempRoot } = require('../../scripts/lb-temp-root.cjs');
 // Actual fixed entry children, injected manager and cgroup observations only.
 const fs = require('node:fs/promises');
-const os = require('node:os');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const { spawn } = require('node:child_process');
@@ -14,7 +14,7 @@ const { createNativeStartup } = require('../../src/worker-native-startup.cjs');
 const { readControlInfo } = require('../../src/worker-control-observation.cjs');
 const { stopFixtureProcess } = require('./worker-fixture-process.cjs');
 async function startupFixture(t, hierarchy = 'unified-v2', duration = 45000, { eventGuard = false, terminalRoles = false, productRoles = false, nativeProduct = false, startupAbortAdapter = false } = {}) {
-  const base = await fs.mkdtemp(path.join(os.tmpdir(), '.lb-native-startup-'));
+  const base = await mkTempDir('.lb-ns-');
   const root = path.join(base, 'p'), directory = path.join(base, 's'), children = {}, props = {}, calls = [], queries = [];
   const trace = [], origin = process.hrtime.bigint(); let droppedTrace = 0;
   const record = (kind, role, detail) => {
@@ -90,7 +90,7 @@ async function startupFixture(t, hierarchy = 'unified-v2', duration = 45000, { e
       ActiveState: 'inactive', MainPID: '0', InvocationID: '', ControlGroup: '' } : props[entry.role];
     return { stdout: Object.entries(snapshot).map(([k, v]) => k + '=' + v).join('\n') + '\n', stderr: '' };
   };
-  const readText = async file => {
+  const rawReadText = async file => {
     if (nativeProduct && f.nativeRead) { const value = await f.nativeRead(file); if (value !== undefined) return value; }
     if (file === '/proc/self/cgroup') return groups(own);
     if (file === '/proc/self/mountinfo') return hierarchy === 'unified-v2' ? '32 20 0:24 / /sys/fs/cgroup rw - cgroup2 cgroup rw\n' : '32 20 0:24 / /sys/fs/cgroup/systemd rw - cgroup cgroup rw,name=systemd\n';
@@ -104,6 +104,21 @@ async function startupFixture(t, hierarchy = 'unified-v2', duration = 45000, { e
         return stopped && !f.startupResidual.has(role) ? '' : c.child.pid + '\n';
     }
     return fs.readFile(file, 'utf8');
+  };
+  const readText = async file => {
+    try { return await rawReadText(file); }
+    catch (error) {
+      // Fixture diagnostics only: retain fixed read kinds/roles and bounded OS
+      // codes, never private paths, credentials or arbitrary thrown messages.
+      const proc = /^\/proc\/(\d+)\/(stat|status|cgroup)$/.exec(file);
+      const role = proc && Object.entries(children).find(([, c]) => String(c.child.pid) === proc[1])?.[0];
+      const kind = proc ? 'proc-' + proc[2] : file.startsWith('/sys/fs/cgroup') ? 'cgroup' : 'other';
+      const code = typeof error.code === 'string' && /^[A-Z0-9_]{1,48}$/.test(error.code) ? error.code : 'UNKNOWN';
+      f.readFailures ||= [];
+      f.readFailures.push({ kind, code, ...(role ? { role } : {}) });
+      if (f.readFailures.length > 8) f.readFailures.shift();
+      throw error;
+    }
   };
   const readdir = async file => { if (Object.values(props).some(p => file === mount + p.ControlGroup)) return []; throw new Error('FIXTURE_PATH_REFUSED'); };
   f.readText = readText; f.readdir = readdir; f.query = query;
@@ -127,4 +142,17 @@ async function startupFixture(t, hierarchy = 'unified-v2', duration = 45000, { e
   f.info = role => role === 'worker' ? new WorkerClient(path.join(directory, 'worker.sock'), workspace.token).call('info') : readControlInfo(path.join(directory, role + '-control.sock'), workspace.token);
   return f;
 }
-module.exports = { startupFixture };
+// Validate IPC-reported roots before parent-side cleanup after killing an owner.
+// An old /tmp prefix silently skipped cleanup after the fixed-root migration.
+async function reportedFixtureBase(directory) {
+  if (typeof directory !== 'string' || directory !== path.resolve(directory) || path.basename(directory) !== 's')
+    throw new Error('FIXTURE_PATH_REFUSED');
+  const base = path.dirname(directory);
+  if (path.dirname(base) !== await ensureTempRoot() || !/^\.lb-ns-[A-Za-z0-9]{6}$/.test(path.basename(base)))
+    throw new Error('FIXTURE_PATH_REFUSED');
+  const st = await fs.lstat(base);
+  if (!st.isDirectory() || st.isSymbolicLink() || st.uid !== process.getuid() || (st.mode & 0o777) !== 0o700)
+    throw new Error('FIXTURE_PATH_REFUSED');
+  return base;
+}
+module.exports = { startupFixture, reportedFixtureBase };

@@ -1,16 +1,16 @@
 'use strict';
+const { mkTempDir } = require('../scripts/lb-temp-root.cjs');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs/promises');
 const path = require('node:path');
-const os = require('node:os');
 const crypto = require('node:crypto');
 const { execFile } = require('node:child_process');
 const { promisify } = require('node:util');
 const { openInstanceRegistry, createInstanceManager, ROLES, MAX_BYTES } = require('../src/worker-instances.cjs');
 const execute = promisify(execFile), copy = v => JSON.parse(JSON.stringify(v));
 async function fixture(t) {
-  const base = await fs.mkdtemp(path.join(os.tmpdir(), '.lb-instances-check-'));
+  const base = await mkTempDir('.lb-instances-check-');
   t.after(() => fs.rm(base, { recursive: true, force: true }));
   const directory = path.join(base, 'state'), root = path.join(base, 'project');
   await fs.mkdir(directory, { mode: 0o700 }); await fs.mkdir(root, { mode: 0o700 });

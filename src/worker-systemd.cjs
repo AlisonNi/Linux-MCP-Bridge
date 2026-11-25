@@ -121,17 +121,29 @@ function createSystemdInstanceDriver({ registry, allowStop = false, guardSelfObs
   async function processAlive(expected, check) {
     const id = expected.processIdentity, base = '/proc/' + id.pid; let value;
     try { value = text(await readText(base + '/stat')); }
-    catch (e) { if (e.code === 'ENOENT') { check(); return false; } throw e; }
+    catch (e) { if (['ENOENT', 'ESRCH'].includes(e.code)) { check(); return false; } throw e; }
     const end = value.lastIndexOf(')'), fields = value.slice(end + 2).trim().split(/\s+/);
     if (!value.startsWith(id.pid + ' (') || end < 3 || fields[19] !== id.startTime) fail('WORKER_SYSTEMD_PROCESS_CHANGED');
     if (['Z', 'X'].includes(fields[0])) { check(); return false; }
-    const status = text(await readText(base + '/status')).match(/^Uid:\s+(\d+)\s+(\d+)\s+(\d+)\s+(\d+)\s*$/m);
-    const groups = parseGroups(text(await readText(base + '/cgroup')));
-    if (!status || status.slice(1).some(v => Number(v) !== uid) || groups.managerHierarchy !== expected.managerHierarchy ||
+    // A positive stat followed by disappearance is an incomplete observation,
+    // not a changed identity or proof of exit. Only the existing bounded terminal
+    // read-only poll may resample SNAPSHOT_CHANGED; never retry an action here.
+    const liveText = async suffix => {
+      try { return text(await readText(base + suffix)); }
+      catch (error) {
+        if (['ENOENT', 'ESRCH'].includes(error.code)) { check(); fail('WORKER_SYSTEMD_SNAPSHOT_CHANGED'); }
+        throw error;
+      }
+    };
+    const status = (await liveText('/status')).match(/^Uid:\s+(\d+)\s+(\d+)\s+(\d+)\s+(\d+)\s*$/m);
+    if (!status || status.slice(1).some(v => Number(v) !== uid)) fail('WORKER_SYSTEMD_PROCESS_CHANGED');
+    const groups = parseGroups(await liveText('/cgroup'));
+    if (groups.managerHierarchy !== expected.managerHierarchy ||
         !groups.managerPath || !inside(expected.controlGroup, groups.managerPath)) fail('WORKER_SYSTEMD_PROCESS_CHANGED');
-    const again = text(await readText(base + '/stat')), next = again.slice(again.lastIndexOf(')') + 2).trim().split(/\s+/);
-    if (!again.startsWith(id.pid + ' (') || next[19] !== id.startTime || ['Z', 'X'].includes(next[0]))
+    const again = await liveText('/stat'), nextEnd = again.lastIndexOf(')'), next = again.slice(nextEnd + 2).trim().split(/\s+/);
+    if (!again.startsWith(id.pid + ' (') || nextEnd < 3 || next[19] !== id.startTime)
       fail('WORKER_SYSTEMD_PROCESS_CHANGED');
+    if (['Z', 'X'].includes(next[0])) { check(); fail('WORKER_SYSTEMD_SNAPSHOT_CHANGED'); }
     check(); return true;
   }
   async function groupEmpty(expected, check) {

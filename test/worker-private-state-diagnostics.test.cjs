@@ -1,10 +1,11 @@
 'use strict';
+const { mkTempDir } = require('../scripts/lb-temp-root.cjs');
 const test = require('node:test'), assert = require('node:assert/strict');
 const fs = require('node:fs/promises'), path = require('node:path'), os = require('node:os'), crypto = require('node:crypto');
 const { openInstanceRegistry } = require('../src/worker-instances.cjs');
 const { createControlRefusalReporter, parseControlRefusal } = require('../src/worker-control-diagnostics.cjs');
 async function fixture(t) {
-  const base = await fs.mkdtemp(path.join(os.tmpdir(), '.lb-diag2-check-'));
+  const base = await mkTempDir('.lb-diag2-check-');
   t.after(() => fs.rm(base, { recursive: true, force: true }));
   const root = path.join(base, 'p'), directory = path.join(base, 's');
   await fs.mkdir(root, { mode: 0o700 }); await fs.mkdir(directory, { mode: 0o700 });

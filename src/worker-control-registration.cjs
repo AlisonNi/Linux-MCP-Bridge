@@ -7,7 +7,7 @@ const { isDeepStrictEqual: same } = require('node:util');
 const { isInstanceRegistry } = require('./worker-instances.cjs');
 const { isNativeProductDriver, isSystemdInstanceDriver } = require('./worker-systemd.cjs');
 const { inspectNativeControlStart, REGISTRATION_POLICY } = require('./worker-native-control.cjs');
-const { policyMode, registrationMode, matchesRequests, commitRecord } = require('./worker-registration-policy.cjs');
+const { policyMode, registrationMode, matchesRequests, commitRecord, PUBLICATION_COORDINATION } = require('./worker-registration-policy.cjs');
 const { sampleClock } = require('./worker-activation.cjs');
 const { nativeLaunchBudget, inspectNativeWorkerStart } = require('./worker-submission.cjs');
 const { createBootstrapScope } = require('./worker-bootstrap.cjs');
@@ -33,16 +33,18 @@ async function publish(registry, file, value, replace = false) {
     const dir = await fs.open(registry.directory, 'r'); try { await dir.sync(); } finally { await dir.close(); }
   } finally { await handle?.close(); await fs.unlink(tmp).catch(e => { if (e.code !== 'ENOENT') throw e; }); }
 }
-function createControlRegistration({ registry, driver, prepare, barrierRequest = controlBarrierRequest, registrationPolicy = REGISTRATION_POLICY, registrationReleaseCoordination = false } = {}) {
+function createControlRegistration({ registry, driver, prepare, barrierRequest = controlBarrierRequest, registrationPolicy = REGISTRATION_POLICY, registrationReleaseCoordination = false, registrationPublicationCoordination = false } = {}) {
   if (!isInstanceRegistry(registry) || !isSystemdInstanceDriver(driver) || typeof prepare !== 'function' || typeof barrierRequest !== 'function' || !policyMode(registrationPolicy) || typeof registrationReleaseCoordination !== 'boolean' ||
-      registrationReleaseCoordination && policyMode(registrationPolicy).requestVersion !== 5)
+      registrationReleaseCoordination && policyMode(registrationPolicy).requestVersion !== 5 ||
+      typeof registrationPublicationCoordination !== 'boolean' ||
+      registrationPublicationCoordination && (!registrationReleaseCoordination || policyMode(registrationPolicy).requestVersion !== 5))
     throw new Error('WORKER_CONTROL_REGISTRATION_OPTIONS_INVALID');
   let used = false;
   return Object.freeze({ deploymentReady: false,
     async register() {
       if (used) throw new Error('WORKER_CONTROL_REGISTRATION_ALREADY_USED'); used = true;
       const roles = ['controller', 'guard'], states = {}, sockets = {}, pauses = {}, prepared = { controller: false, guard: false }, finished = { controller: false, guard: false };
-      const abort = new AbortController(); let stage = 'scope', record, scope, proofHash, claimed = false, localClaim = false;
+      const abort = new AbortController(); let stage = 'scope', record, scope, proofHash, claimed = false, localClaim = false, publicationFailure = null, publicationCoordinator = null;
       const failures = new WeakMap(); let step = 'control-scope', activeRole = null, operation = 'operation';
       const refusal = reason => { const e = new Error('WORKER_CONTROL_REGISTRATION_UNVERIFIED'); failures.set(e, reason); return e; };
       const origin = sampleClock(); let last = origin; let wallUntil = origin.wallMs + 15000, monoUntil = BigInt(origin.monotonicUs) + 15000000n;
@@ -87,7 +89,8 @@ function createControlRegistration({ registry, driver, prepare, barrierRequest =
           states[role] = await bounded(() => inspectNativeControlStart(registry, role, { allowBound: true, nativeProduct: isNativeProductDriver(driver, registry) }));
           const s = states[role];
           if (registrationMode(s.spec) !== policyMode(registrationPolicy) || s.entry.state !== 'bound' ||
-              (s.spec.releaseCoordination === require('./worker-registration-policy.cjs').RELEASE_COORDINATION) !== registrationReleaseCoordination) fail();
+              (s.spec.releaseCoordination === require('./worker-registration-policy.cjs').RELEASE_COORDINATION) !== registrationReleaseCoordination ||
+              (s.spec.publicationCoordination === PUBLICATION_COORDINATION) !== registrationPublicationCoordination) fail();
           step = 'control-socket'; sockets[role] = await socket(role);
           step = 'control-info'; const info = await bounded(() => readControlInfo(socketPath(role), s.workspace.token));
           if (info.registrationPolicy !== registrationPolicy || info.registrationState !== 'unregistered' ||
@@ -138,11 +141,33 @@ function createControlRegistration({ registry, driver, prepare, barrierRequest =
         }
         activeRole = null; step = 'publish-registering'; stage = 'registering';
         if (!same(await registry.read('launch-status.json'), status)) fail();
-        await bounded(() => publish(registry, 'launch-status.json', { ...status, phase: 'registering' }, true));
+        const nextStatus = { ...status, phase: 'registering' };
+        if (registrationPublicationCoordination) {
+          const publicationStages = ['capability', 'scope', 'prepare-controller', 'prepare-guard', 'before-publish', 'publish', 'after-publish', 'finish-controller', 'finish-guard', 'final-scope'];
+          publicationCoordinator = require('./worker-registration-publication.cjs').createPublicationCoordinator({
+            registry, record, states, pauses, sockets, barrierRequest });
+          try {
+            await bounded(() => require('./worker-registration-publication.cjs').runPublicationBarrier(
+              publicationCoordinator, registry, 'state-registering', {
+                mutate: () => publish(registry, 'launch-status.json', nextStatus, true),
+                readExpected: () => registry.read('launch-status.json'),
+                validate: async () => {
+                  check();
+                  const curStatus = await registry.read('launch-status.json');
+                  if (!curStatus || curStatus.launchId !== status.launchId || !['starting', 'registering'].includes(curStatus.phase)) fail();
+                }
+              }), 6000);
+          } catch (error) {
+            publicationFailure = publicationStages.includes(error?.publicationStage) ? error.publicationStage : 'scope';
+            throw error;
+          }
+        } else {
+          await bounded(() => publish(registry, 'launch-status.json', nextStatus, true));
+        }
         const releaseCoordinator = registrationReleaseCoordination ? require('./worker-registration-release.cjs').createReleaseCoordinator({
           registry, record, states, pauses, sockets, barrierRequest }) : null;
         scope = await bounded(() => createBootstrapScope({ registry, generations: status.generations, launchId: status.launchId,
-          registrationId: record.registrationId, releaseCoordinator }));
+          registrationId: record.registrationId, releaseCoordinator, publicationCoordinator }));
         step = 'bootstrap-prepare'; stage = 'registration';
         const receipt = await bounded(() => prepare({ permit: scope.permit, generations: status.generations, signal: abort.signal }), 15000);
         check(); step = 'bootstrap-complete'; await bounded(() => scope.complete(receipt));
@@ -179,6 +204,7 @@ function createControlRegistration({ registry, driver, prepare, barrierRequest =
         const result = { version: 1, status: 'unverified', ...(record ? { registrationId: record.registrationId } : {}), prepared, finished,
           failureStage: stage, diagnostic: { step, role: activeRole, operation, reason: failures.get(error) || 'VERIFICATION_OR_OPERATION_REJECTED',
             ...registrationFailureDiagnostic(error), ...(scope?.releaseFailure ? { releaseStage: scope.releaseFailure } : {}),
+            ...(scope?.publicationFailure || publicationFailure ? { publicationStage: scope?.publicationFailure || publicationFailure } : {}),
             elapsedMs: Math.max(0, Math.floor(Number(process.hrtime.bigint() / 1000n - BigInt(origin.monotonicUs)) / 1000)) }, registrationVerified: false, readyNotificationSent: false, controllerAdmitted: false, deploymentReady: false };
         if (claimed) await publish(registry, 'native-registration-result.json', result).catch(() => {});
         return Object.freeze(result);

@@ -141,7 +141,12 @@ test('registration: genuine preparation lease carries a scoped association, deni
   const f = await fixture(t), paused = await pause(f), scope = await paused.bootstrap();
   await assert.rejects(f.registry.lock('execution', {}), /PERMIT_INVALID/);
   await assert.rejects(f.manager.acquire(f.generations, { bootstrapPermit: JSON.parse(JSON.stringify(scope.permit)) }), /PERMIT_INVALID/);
-  const lease = await f.manager.acquire(f.generations, { bootstrapPermit: scope.permit });
+  const lease = await f.manager.acquire(f.generations, { bootstrapPermit: scope.permit }).catch(error => {
+    f.traceRequested = true;
+    t.diagnostic(JSON.stringify({ setup: 'genuine-lease-acquire',
+      diagnostic: require('../src/worker-control-diagnostics.cjs').registrationFailureDiagnostic(error) }));
+    throw error;
+  });
   const saved = await f.registry.read('lease.json'), issued = await f.registry.read('bootstrap-issued.json');
   assert.equal(saved.bootstrap.registrationId, paused.record.registrationId); assert.equal(saved.bootstrap.permitId, issued.permitId);
   for (const role of ['controller', 'guard']) await assert.rejects(f.controls[role].info());

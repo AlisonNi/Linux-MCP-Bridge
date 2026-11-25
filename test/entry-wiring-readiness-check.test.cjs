@@ -72,12 +72,12 @@ test('parseSourceChanges extracts src paths from modified, untracked and renamed
   assert.deepEqual(check.parseSrcChanges(''), []);
 });
 
-test('the committed tree is wired but not selected, and stays blocked on eight gates', async () => {
+test('the committed tree is wired but not selected, and stays blocked on six acceptance/release gates', async () => {
   const result = await verifyWith();
   assert.equal(result.status, 'blocked');
   assert.equal(result.gateCount, 12);
-  assert.equal(result.blockingCount, 8);
-  assert.equal(result.technicalBlockingCount, 6);
+  assert.equal(result.blockingCount, 6);
+  assert.equal(result.technicalBlockingCount, 4);
   assert.equal(state(result, 'R1-worktree-clean'), 'cleared');
   assert.equal(state(result, 'R2-audit-red'), 'cleared');
   assert.equal(state(result, 'R4-p2-release-gates-recorded'), 'cleared');
@@ -88,10 +88,12 @@ test('the committed tree is wired but not selected, and stays blocked on eight g
   // Wired is derived from the real sources; selected stays false: default is Jobs.
   assert.equal(result.productionEntryWired, true);
   assert.equal(result.productionEntrySelected, false);
-  assert.equal(state(result, 'W3-default-jobs-backend'), 'blocking');
+  assert.equal(state(result, 'W3-default-jobs-backend'), 'cleared');
   assert.equal(result.releaseAuthorized, false);
   assert.equal(result.requiresExplicitUserAuthorization, true);
   assert.equal(result.decisionPoints.length, 6);
+  assert.equal(result.decisionPoints.find(d => d.id === 'D1').granted, true);
+  assert.equal(result.decisionPoints.find(d => d.id === 'D1').reusableAuthorization, false);
   assert.equal(result.gaps.length, 7);
   assert.equal(result.sideEffects.gitMutations, 0);
 });
@@ -106,6 +108,7 @@ test('productionEntryWired is derived from the sources and collapses when the op
   const noBridge = await verifyWith({ overrides: { 'src/bridge.cjs':
     bridge.split('resolveWorkerBackend').join('removedResolver') } });
   assert.equal(noBridge.productionEntryWired, false);
+  assert.equal(state(noBridge, 'W4-native-factory-unwired'), 'blocking');
   // Removing the wiring never flips the default-selection or authorization flags.
   for (const result of [noResolver, noBridge]) {
     assert.equal(result.productionEntrySelected, false);
@@ -152,11 +155,12 @@ test('wiring gates react to real source facts rather than a hard-coded verdict',
   const backend = await verifyWith({ overrides: {
     'src/server.cjs': server.split('commandBackend || new Jobs(').join('new Jobs(')
   } });
-  assert.equal(state(backend, 'W3-default-jobs-backend'), 'cleared');
-  const wired = await verifyWith({ overrides: {
-    'src/bridge.cjs': bridge.replace('const instance = await start(', 'createNativeProduct(); const instance = await start(')
+  assert.equal(state(backend, 'W3-default-jobs-backend'), 'blocking');
+  const missingWiring = await verifyWith({ overrides: {
+    'src/bridge.cjs': bridge.split('resolveWorkerBackend').join('removedResolver')
   } });
-  assert.equal(state(wired, 'W4-native-factory-unwired'), 'cleared');
+  assert.equal(state(missingWiring, 'W4-native-factory-unwired'), 'blocking');
+  assert.equal(state(await verifyWith(), 'W4-native-factory-unwired'), 'cleared');
   const decision = await verifyWith({ overrides: { 'scripts/rollout-design-review.cjs':
     rollout.split('backendSwitched: false').join('backendSwitched: true') } });
   assert.equal(state(decision, 'W5-rollout-decision-record'), 'cleared');
@@ -193,7 +197,6 @@ test('even every technical gate cleared cannot grant a release or backend switch
   const result = await verifyWith({ porcelain: '', overrides: {
     'scripts/rollout-design-review.cjs': rollout.split("id: 'M-P2-NATIVE-01'")
       .join("id: 'M-P2-NATIVE-01-DONE'").split('backendSwitched: false').join('backendSwitched: true'),
-    'src/server.cjs': server.split('commandBackend || new Jobs(').join('new Jobs('),
     'src/worker-terminal.cjs': terminal.split('admitted: false, deploymentReady: false').join('admitted: true'),
     'src/worker-terminal-review.cjs': review.split('admitted: z.literal(false)').join('admitted: z.boolean()'),
     'src/worker-native-product.cjs': product.split('deploymentReady: false, experimental: true')

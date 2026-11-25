@@ -1,15 +1,15 @@
 'use strict';
+const { mkTempDir } = require('../scripts/lb-temp-root.cjs');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs/promises');
-const os = require('node:os');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const { openInstanceRegistry } = require('../src/worker-instances.cjs');
 const { createPausedReadBudget, claimPausedReopen, createPausedStateReader, isPausedStateReader } = require('../src/worker-registration-state.cjs');
 const { createPausedLedgerReader } = require('../src/worker-registration-ledger.cjs');
 async function fixture(t) {
-  const base = await fs.mkdtemp(path.join(os.tmpdir(), '.lb-slr1-check-'));
+  const base = await mkTempDir('.lb-slr1-check-');
   t.after(() => fs.rm(base, { recursive: true, force: true }));
   const root = path.join(base, 'p'), directory = path.join(base, 's');
   await fs.mkdir(root, { mode: 0o700 }); await fs.mkdir(directory, { mode: 0o700 });
@@ -426,3 +426,32 @@ test('IR1: failed close after a verified recheck never reopens or retries close'
     assert.equal(opens(), 1); assert.equal(closes, 1); assert.equal(claimPausedReopen(f.budget, f.registry, 'state'), null);
   });
 });
+
+// NS1: model a pathname lookup resolving the old inode just before rename,
+// then fetching its metadata after unlink. All metadata comes from real files;
+// this controlled split models the kernel window, not a claim of reproducing
+// its exact VFS scheduling with an unmodified lstat syscall.
+for (const policy of ['registration-readonly-v1', 'registration-readonly-ir1-v1', 'registration-readonly-lir1-v1'])
+  for (const [point, index] of [['NAMED', 1], ['CURRENT', 2]])
+    test('NS1: ' + policy + ' refuses a real unlinked inode at ' + point + ' without spending recovery', async t => {
+      const f = await fixture(t), mode = require('../src/worker-registration-policy.cjs').policyMode(policy);
+      const reader = createPausedStateReader({ registry: f.registry, budget: f.budget, validate: f.validate,
+        status: f.status, identityRecheck: mode.identityRecheck });
+      const original = fs.lstat; let names = 0, observed;
+      fs.lstat = async function(file, ...args) {
+        const named = await original(file, ...args);
+        if (file !== f.file || ++names !== index) return named;
+        const pin = await fs.open(file, 'r');
+        try {
+          assert.equal((await pin.stat()).ino, named.ino);
+          await f.replace(f.file, { ...f.status, phase: 'registering' });
+          observed = await pin.stat(); assert.equal(observed.ino, named.ino); assert.equal(observed.nlink, 0);
+          return observed;
+        } finally { await pin.close(); }
+      };
+      try {
+        await assert.rejects(reader.read(), e => expectFilePoint(e, point, 'LINKS'));
+        assert.equal(observed.nlink, 0); assert.equal(reader.latest, null);
+        assert.equal(claimPausedReopen(f.budget, f.registry, 'state'), null, 'the links refusal must not consume or gain recovery');
+      } finally { fs.lstat = original; }
+    });

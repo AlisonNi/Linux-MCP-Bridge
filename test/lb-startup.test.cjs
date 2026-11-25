@@ -1,4 +1,5 @@
 'use strict';
+const { mkTempDir } = require('../scripts/lb-temp-root.cjs');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs/promises');
@@ -11,7 +12,7 @@ const execute = promisify(execFile);
 const lb = path.resolve(__dirname, '../scripts/lb');
 
 async function fixture(t, ready) {
-  const base = await fs.mkdtemp(path.join(os.tmpdir(), 'lb-cli-start-'));
+  const base = await mkTempDir('.lb-cli-start-');
   t.after(() => fs.rm(base, { recursive: true, force: true }));
   const config = path.join(base, 'config'), state = path.join(base, 'state'), bin = path.join(base, 'bin');
   const root = path.join(base, 'workspace');
@@ -58,7 +59,8 @@ test('lb public start selects HTTP/2 and proxy-aware health before reporting rea
 async function privateFunnel(t, f) {
   const parent = path.join(os.homedir(), '.local/state/localbridge-linux');
   await fs.mkdir(parent, { recursive: true, mode: 0o700 });
-  const dir = await fs.mkdtemp(path.join(parent, 'funnel-cli-test-'));
+  // LB_TEMP_EXCEPTION: credentials/socket fixture must remain in the masked LocalBridge state root; t.after cleans it.
+  const dir = await mkTempDir('.lb-state-fixture-', { location: 'credential-state' });
   const socket = net.createServer(), socketPath = path.join(dir, 'private 100%.sock');
   await new Promise(resolve => socket.listen(socketPath, resolve)); await fs.chmod(socketPath, 0o600);
   t.after(async () => { await new Promise(resolve => socket.close(resolve)); await fs.rm(dir, { recursive: true, force: true }); });

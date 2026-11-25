@@ -1,11 +1,12 @@
 'use strict';
+const { mkTempDir } = require('../scripts/lb-temp-root.cjs');
 const test = require('node:test'), assert = require('node:assert/strict');
 const fs = require('node:fs/promises'), path = require('node:path'), os = require('node:os'), crypto = require('node:crypto');
 const { spawn } = require('node:child_process');
 const { buildReadyTransport, loadReadyTransport, verifyReadyTransportArtifacts } = require('../src/ready-transport.cjs');
 let base, built;
 test.before(async () => {
-  base = await fs.mkdtemp(path.join(os.tmpdir(), '.lb-ready-'));
+  base = await mkTempDir('.lb-ready-');
   built = path.join(base, 'build'); await fs.mkdir(built, { mode: 0o700 });
   assert.equal((await buildReadyTransport({ directory: built })).serviceActivated, false);
 });

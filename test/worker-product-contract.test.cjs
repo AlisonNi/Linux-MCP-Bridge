@@ -1,4 +1,5 @@
 'use strict';
+const { mkTempDir } = require('../scripts/lb-temp-root.cjs');
 // Product integration evidence; only own temporary workspaces and loopback MCP.
 // No product backend selection, unit manager, tunnel or native READY sender.
 const test = require('node:test'), assert = require('node:assert/strict');
@@ -11,7 +12,7 @@ const { mcpClient } = require('../scripts/worker-mcp-check.cjs');
 const { outputSchema } = require('../src/tool-schemas.cjs');
 
 async function ordinary(t, seed) {
-  const base = await fs.mkdtemp(path.join(os.tmpdir(), 'lb-product-contract-'));
+  const base = await mkTempDir('.lb-product-contract-');
   const root = path.join(base, 'project'), state = path.join(base, 'private');
   const configPath = path.join(state, 'config.json'), auditPath = path.join(state, 'audit.jsonl');
   const bridges = []; let seedCleanup;

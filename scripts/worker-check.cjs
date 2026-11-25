@@ -2,7 +2,7 @@
 // Local prototype acceptance only; no live configuration, endpoint or system service.
 const fs = require('node:fs/promises');
 const path = require('node:path');
-const { ensureTempRoot } = require('./lb-temp-root.cjs');
+const { ensureTempRoot, mkTempDir } = require('./lb-temp-root.cjs');
 const crypto = require('node:crypto');
 const assert = require('node:assert/strict');
 const { spawn, execFile } = require('node:child_process');
@@ -11,7 +11,8 @@ const { WorkerClient, MARKER } = require('../src/worker-prototype.cjs');
 const execute = promisify(execFile);
 const workerModule = path.resolve(__dirname, '../src/worker-prototype.cjs');
 async function createFixture({ deadlineMs = 30000, parent = null } = {}) {
-  const base = await fs.mkdtemp(path.join(parent || await ensureTempRoot(), '.lb-worker-check-'));
+  if (parent !== null && path.resolve(parent) !== await ensureTempRoot()) throw new Error('WORKER_FIXTURE_PARENT_OVERRIDE_REFUSED');
+  const base = await mkTempDir('.lb-worker-check-');
   const root = path.join(base, 'project'), state = path.join(base, 'state');
   await fs.mkdir(root, { mode: 0o700 }); await fs.mkdir(state, { mode: 0o700 });
   const configPath = path.join(state, 'prototype.json'), socketPath = path.join(state, 'worker.sock');

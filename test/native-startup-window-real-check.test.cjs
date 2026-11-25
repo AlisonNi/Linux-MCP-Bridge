@@ -1,4 +1,5 @@
 'use strict';
+const { mkTempDir } = require('../scripts/lb-temp-root.cjs');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { execFile, spawn } = require('node:child_process');
@@ -95,7 +96,7 @@ test('the CLI is plan-only by default and refuses unacknowledged --run', async (
 // unregistered argv; no real systemd unit is created by any test below. The
 // only real process is one idle Node child supplying a genuine /proc identity.
 async function injectedRun(t) {
-  const stateRoot = await fs.mkdtemp(path.join(os.tmpdir(), '.lb-window-inject-'));
+  const stateRoot = await mkTempDir('.lb-wi-');
   const child = spawn(process.execPath, ['-e',
     'process.stdin.resume(); process.stdin.on("end", () => process.exit(0)); setInterval(() => {}, 2147483647)'],
   { stdio: ['pipe', 'ignore', 'ignore'] });

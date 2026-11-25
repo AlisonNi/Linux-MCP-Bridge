@@ -1,22 +1,23 @@
 'use strict';
+const { mkTempDir } = require('../scripts/lb-temp-root.cjs');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
-const os = require('node:os');
 const path = require('node:path');
 const { execFileSync } = require('node:child_process');
 const { JobArchive } = require('../src/job-archive.cjs');
 
-function fixture(t, options = {}) {
-  const base = fs.mkdtempSync(path.join(os.tmpdir(), 'lb-archive-'));
+async function fixture(t, options = {}) {
+  const base = await mkTempDir('.lb-archive-');
+  let archive;
+  t.after(() => { try { archive?.close(); } finally { fs.rmSync(base, { recursive: true, force: true }); } });
   const workspace = { id: 'w1', root: path.join(base, 'project') }; fs.mkdirSync(workspace.root);
-  const archive = new JobArchive(path.join(base, 'private/jobs'), options);
+  archive = new JobArchive(path.join(base, 'private/jobs'), options);
   archive.initialize([workspace.root]);
-  t.after(() => { archive.close(); fs.rmSync(base, { recursive: true, force: true }); });
   return { archive, workspace, base };
 }
-test('archive: UTF-8 byte paging, private permissions, restart and root/workspace ownership', t => {
-  const { archive, workspace } = fixture(t);
+test('archive: UTF-8 byte paging, private permissions, restart and root/workspace ownership', async t => {
+  const { archive, workspace } = await fixture(t);
   const output = '开始\n' + '中文😀abc\n'.repeat(9000) + '结束\n';
   const session = archive.open(workspace, 'one', 'runtime-one'); session.append(output);
   assert.equal(session.finish({ jobId: 'one', completed: true }), 'complete');
@@ -38,8 +39,8 @@ test('archive: UTF-8 byte paging, private permissions, restart and root/workspac
   assert.equal(restored.read(workspace, 'one', 0, 100).sourceRuntimeInstanceId, 'runtime-one');
   assert.equal(restored.matching(workspace)[0].snapshot.completed, true); restored.close();
 });
-test('archive: bounded contiguous prefix, active quota reservations, eviction and retention', t => {
-  const { archive, workspace } = fixture(t, { perJobBytes: 4096, totalBytes: 8192, retentionMs: 1000 });
+test('archive: bounded contiguous prefix, active quota reservations, eviction and retention', async t => {
+  const { archive, workspace } = await fixture(t, { perJobBytes: 4096, totalBytes: 8192, retentionMs: 1000 });
   const first = archive.open(workspace, 'a', 'r'), second = archive.open(workspace, 'b', 'r');
   assert.throws(() => archive.open(workspace, 'c', 'r'), /JOB_ARCHIVE_FULL/);
   const prefix = 'a'.repeat(3071);
@@ -54,8 +55,8 @@ test('archive: bounded contiguous prefix, active quota reservations, eviction an
   for (const record of archive.records.values()) record.createdAt -= 2000;
   archive.cleanup(); assert.equal(archive.records.size, 0); assert.equal(archive.budget(), 0);
 });
-test('archive: invalid paths, multiple owners and abandoned/corrupt artifacts fail conservatively', t => {
-  const { archive, workspace, base } = fixture(t);
+test('archive: invalid paths, multiple owners and abandoned/corrupt artifacts fail conservatively', async t => {
+  const { archive, workspace, base } = await fixture(t);
   assert.throws(() => new JobArchive(archive.directory).initialize([workspace.root]), /JOB_ARCHIVE_LOCKED/);
   assert.throws(() => archive.open({ ...workspace, root: base }, 'a', 'r'), /JOB_ARCHIVE_UNAVAILABLE/);
   const link = path.join(base, 'linked'); fs.symlinkSync(archive.directory, link);
@@ -72,15 +73,15 @@ test('archive: invalid paths, multiple owners and abandoned/corrupt artifacts fa
   assert.equal(page.content, 'partial log'); assert.equal(page.completedResultAvailable, false); assert.equal(page.totalBytesKnown, false);
   assert.ok(restored.budget() >= Buffer.byteLength('partial log') + 1); restored.close();
 });
-test('archive: write failure never creates a completed result or escapes the event callback', t => {
-  const { archive, workspace } = fixture(t);
+test('archive: write failure never creates a completed result or escapes the event callback', async t => {
+  const { archive, workspace } = await fixture(t);
   const session = archive.open(workspace, 'bad', 'r'); session.append('data');
   fs.unlinkSync(archive.file('bad', '.json')); fs.mkdirSync(archive.file('bad', '.json'));
   assert.equal(session.finish({ completed: true }), 'failed');
   assert.equal(archive.records.get('bad').snapshot, null); assert.equal(archive.active.size, 0);
 });
-test('archive: a dead PID lock can be reclaimed; a failed claimant never releases another owner', t => {
-  const { archive, workspace } = fixture(t);
+test('archive: a dead PID lock can be reclaimed; a failed claimant never releases another owner', async t => {
+  const { archive, workspace } = await fixture(t);
   const second = new JobArchive(archive.directory);
   assert.throws(() => second.initialize([workspace.root]), /JOB_ARCHIVE_LOCKED/);
   second.close(); assert.equal(fs.existsSync(path.join(archive.directory, '.lock')), true);
@@ -94,8 +95,8 @@ test('archive: a dead PID lock can be reclaimed; a failed claimant never release
   assert.throws(() => invalid.initialize([workspace.root])); invalid.close();
   assert.equal(fs.readFileSync(path.join(archive.directory, '.lock'), 'utf8'), '{');
 });
-test('archive: previous boot and reused PID locks do not block results or signal an unrelated live process', t => {
-  const { archive, workspace } = fixture(t); archive.close();
+test('archive: previous boot and reused PID locks do not block results or signal an unrelated live process', async t => {
+  const { archive, workspace } = await fixture(t); archive.close();
   const bootId = fs.readFileSync('/proc/sys/kernel/random/boot_id', 'utf8').trim();
   for (const identity of [{ bootId: '00000000-0000-0000-0000-000000000000', startTime: '0' }, { bootId, startTime: '0' }]) {
     fs.writeFileSync(path.join(archive.directory, '.lock'), JSON.stringify({ pid: process.pid, id: 'stale', ...identity }), { mode: 0o600 });

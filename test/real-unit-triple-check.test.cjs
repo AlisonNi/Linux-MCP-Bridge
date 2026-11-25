@@ -1,11 +1,11 @@
 'use strict';
+const { mkTempDir } = require('../scripts/lb-temp-root.cjs');
 // Three-unit acceptance regressions. All systemd calls, artifacts, cgroup
 // probes and role records are injected; no real unit is touched.
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs/promises');
 const path = require('node:path');
-const os = require('node:os');
 const { execFile } = require('node:child_process');
 const { promisify } = require('node:util');
 const execute = promisify(execFile);
@@ -34,7 +34,7 @@ function stateFor(unit, role) {
     Type: role === 'guard' ? 'notify' : 'exec', NotifyAccess: role === 'guard' ? 'main' : 'none' };
 }
 async function fixture(t) {
-  const base = await fs.mkdtemp(path.join(os.tmpdir(), 'lb-realtriple-'));
+  const base = await mkTempDir('.lb-realtriple-');
   t.after(() => fs.rm(base, { recursive: true, force: true }));
   return base;
 }

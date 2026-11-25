@@ -128,7 +128,10 @@ test('native startup: root replacement after controller dispatch prevents every 
   assert.equal(result.cleanupVerified, false); assert.equal(await f.registry.read('bootstrap-complete.json'), null);
 });
 test('native startup: competing composers have one owner and dispatch each fixed role at most once', async t => {
-  const f = await startupFixture(t), results = await Promise.all([f.startup().start(), f.startup().start()]);
+  const f = await startupFixture(t), results = await Promise.all([
+    f.startup({ registrationPublicationCoordination: true }).start(),
+    f.startup({ registrationPublicationCoordination: true }).start()
+  ]);
   assert.equal(results.filter(r => r.status === 'verified').length, 1, JSON.stringify(results));
   assert.deepEqual(f.calls, ['worker', 'controller', 'guard']);
   const original = await f.registry.read('launch-owner.json'), replay = await f.startup().start();

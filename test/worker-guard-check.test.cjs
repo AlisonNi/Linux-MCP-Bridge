@@ -1,9 +1,9 @@
 'use strict';
+const { mkTempDir } = require('../scripts/lb-temp-root.cjs');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs/promises');
 const path = require('node:path');
-const os = require('node:os');
 const crypto = require('node:crypto');
 const { execFile } = require('node:child_process');
 const { promisify } = require('node:util');
@@ -18,7 +18,7 @@ const bootId = '12345678-1234-1234-1234-123456789abc';
 const raw = object => Object.entries(object).map(([key, value]) => key + '=' + value).join('\n');
 const pidKey = p => ({ pid: p.pid, bootId: p.bootId, startTime: p.startTime });
 async function fixture(t) {
-  const base = await fs.mkdtemp(path.join(os.tmpdir(), '.lb-guard-check-'));
+  const base = await mkTempDir('.lb-guard-check-');
   t.after(() => fs.rm(base, { recursive: true, force: true }));
   const root = path.join(base, 'project'), stateDirectory = path.join(base, 'state'), directory = path.join(stateDirectory, 'lifecycle');
   for (const d of [root, stateDirectory, directory]) await fs.mkdir(d, { mode: 0o700 });

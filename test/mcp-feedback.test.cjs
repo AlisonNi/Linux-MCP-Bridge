@@ -1,4 +1,5 @@
 'use strict';
+const { mkTempDir } = require('../scripts/lb-temp-root.cjs');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs/promises');
@@ -9,8 +10,13 @@ const { execFileSync, spawn } = require('node:child_process');
 const { createApp } = require('../src/server.cjs');
 const { AuditLog } = require('../src/audit.cjs');
 
-async function fixture(t, clientName = 'ChatGPT-Arena-feedback') {
-  const base = await fs.mkdtemp(path.join(os.tmpdir(), 'lb-feedback-'));
+async function fixture(t, clientName = 'ChatGPT-Arena-feedback', { tmpWorkspace = false } = {}) {
+  // LB_TEMP_EXCEPTION: this dedicated workspace must live under /tmp to verify
+  // bwrap --tmpfs /tmp plus the selected workspace bind; ordinary fixtures use
+  // the fixed root. The existing after hook removes this private fixture.
+  const base = tmpWorkspace
+    ? await mkTempDir('.lb-sbx-', { location: 'system-tmp' })
+    : await mkTempDir('.lb-feedback-');
   const root = path.join(base, 'ws');
   await fs.mkdir(path.join(root, '.skills', 'feedback'), { recursive: true });
   await fs.writeFile(path.join(root, '.skills', 'feedback', 'SKILL.md'), '---\nname: feedback-test\n---\nRead before editing.\n');
@@ -154,7 +160,7 @@ test('MCP R6 multi-file development survives Agent handoff, expected failures an
 });
 
 test('MCP R5 dedicated /tmp workspace shares files with sandbox jobs while other /tmp stays private', async t => {
-  const f = await fixture(t, 'R5-isolated-tmp-workspace');
+  const f = await fixture(t, 'R5-isolated-tmp-workspace', { tmpWorkspace: true });
   assert.ok(f.root.startsWith(os.tmpdir() + path.sep));
   const run = async command => {
     const result = await f.ok('run_command', { command, waitMs: 2000 });

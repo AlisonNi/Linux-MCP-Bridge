@@ -1,4 +1,5 @@
 'use strict';
+const { mkTempDir } = require('../scripts/lb-temp-root.cjs');
 // M-P2-NATIVE-STARTUP-ABSENT-TARGET-EVIDENCE-01 regressions. Every fixture is a
 // private temporary directory with injected evidence; no real systemd unit is
 // touched. The command double hard-refuses every argv except the readonly show.
@@ -8,7 +9,6 @@ const { execFile } = require('node:child_process');
 const { promisify } = require('node:util');
 const path = require('node:path');
 const fs = require('node:fs/promises');
-const os = require('node:os');
 const execute = promisify(execFile);
 const ROOT = path.join(__dirname, '..');
 const CLI = path.join(ROOT, 'scripts/native-startup-absent-target-evidence-check.cjs');
@@ -92,7 +92,7 @@ function buildDocuments() {
 }
 
 async function fixture(t, { mutateReport, mutateResult, afterWrite } = {}) {
-  const dir = await fs.mkdtemp(path.join(os.tmpdir(), '.lb-absent-evidence-'));
+  const dir = await mkTempDir('.lb-absent-evidence-');
   t.after(async () => { await fs.rm(dir, { recursive: true, force: true }); });
   await fs.mkdir(path.join(dir, 'r'), { mode: 0o700 });
   const built = buildDocuments();

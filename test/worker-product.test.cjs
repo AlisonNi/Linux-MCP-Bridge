@@ -1,4 +1,5 @@
 'use strict';
+const { reportedFixtureBase } = require('./fixtures/worker-native-startup-fixture.cjs');
 const test = require('node:test'), assert = require('node:assert/strict'), fs = require('node:fs/promises'), path = require('node:path');
 const http = require('node:http'), net = require('node:net'), crypto = require('node:crypto');
 const { createLocalProductSession } = require('../src/worker-product.cjs');
@@ -136,9 +137,7 @@ test('product: owner death closes its own descendants without inventing an E2 cl
     for (const identity of report?.identities || []) {
       try { await live({ pid: identity.pid, bootId: identity.bootId, startTime: identity.startTime }); process.kill(identity.pid, 'SIGTERM'); } catch {}
     }
-    if (report?.directory?.startsWith('/tmp/.lb-native-startup-') && path.basename(report.directory) === 's') {
-      await fs.rm(path.dirname(report.directory), { recursive: true, force: true });
-    }
+    if (report) await fs.rm(await reportedFixtureBase(report.directory), { recursive: true, force: true });
   });
   report = await new Promise((resolve, reject) => {
     const timer = setTimeout(() => reject(new Error('PRODUCT_OWNER_FIXTURE_TIMEOUT')), 18000);
@@ -266,4 +265,28 @@ test('product: a background status already in flight cannot terminate an authori
     assert.deepEqual(f.calls.filter(x => x.startsWith('stop-')), [], 'the watchdog must not convert a maintenance overlap into a terminal event');
     assert.equal((await session.stop()).phase, 'closed');
   } finally { clearTimeout(timer); mock.mock.restore(); }
+});
+
+
+test('product fixture: failed setup still closes its spawned worker and removes its private base', async t => {
+  const { stopFixtureProcess } = require('./fixtures/worker-fixture-process.cjs');
+  const cleanups = []; let observed;
+  // The fallback also cleans a failing regression of the fixture helper itself.
+  t.after(async () => {
+    if (!observed) return;
+    try {
+      for (const child of Object.values(observed.children)) await stopFixtureProcess(child.child, child.exited);
+    } finally { await fs.rm(path.dirname(observed.directory), { recursive: true, force: true }); }
+  });
+  await assert.rejects(productFixture({ after: fn => cleanups.push(fn), diagnostic: message => t.diagnostic(message) }, {
+    configureStartup: f => {
+      observed = f;
+      f.afterSubmit = role => { if (role === 'worker') throw new Error('FIXTURE_EXPECTED_SETUP_REFUSAL'); };
+    }
+  }), { code: 'ERR_ASSERTION' });
+  assert.ok(observed.children.worker, 'the failed setup actually spawned its own worker');
+  assert.equal(cleanups.length, 1, 'parent teardown exists even though fixture setup rejected');
+  for (const clean of cleanups) await clean();
+  assert.ok(observed.children.worker.child.exitCode !== null || observed.children.worker.child.signalCode !== null);
+  await assert.rejects(fs.lstat(path.dirname(observed.directory)), { code: 'ENOENT' });
 });

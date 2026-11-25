@@ -1,8 +1,8 @@
 'use strict';
+const { mkTempDir } = require('../scripts/lb-temp-root.cjs');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs/promises');
-const os = require('node:os');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const { createApp } = require('../src/server.cjs');
@@ -23,7 +23,7 @@ async function client(url) {
   };
 }
 async function fixture(t, { invalidArchive = false, archiveOptions } = {}) {
-  const base = await fs.mkdtemp(path.join(os.tmpdir(), 'lb-history-mcp-'));
+  const base = await mkTempDir('.lb-history-mcp-');
   const root = path.join(base, 'project'), state = path.join(base, 'state');
   await fs.mkdir(root, { mode: 0o700 }); await fs.mkdir(state, { mode: 0o700 });
   const configPath = path.join(state, 'workspaces.json'), archiveDirectory = path.join(state, 'jobs');

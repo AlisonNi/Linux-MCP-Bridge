@@ -1,8 +1,8 @@
 'use strict';
+const { mkTempDir } = require('../scripts/lb-temp-root.cjs');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs/promises');
-const os = require('node:os');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const { createApp } = require('../src/server.cjs');
@@ -40,7 +40,7 @@ test('access window: invalid internal deadlines do not silently become unlimited
 });
 
 async function fixture(t, { serviceDeadline = null, codingDeadline = null, readOnlyDeadline = null } = {}) {
-  const base = await fs.mkdtemp(path.join(os.tmpdir(), 'lb-access-window-'));
+  const base = await mkTempDir('.lb-access-window-');
   const root = path.join(base, 'project'), archiveDirectory = path.join(base, 'jobs');
   await fs.mkdir(root, { mode: 0o700 });
   const token = crypto.randomBytes(32).toString('hex'), configPath = path.join(base, 'config.json');

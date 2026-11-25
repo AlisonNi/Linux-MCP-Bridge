@@ -1,4 +1,5 @@
 'use strict';
+const { mkTempDir } = require('../scripts/lb-temp-root.cjs');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { EventEmitter } = require('node:events');
@@ -136,7 +137,7 @@ test('startup diagnoses distinguish API, DNS, edge TCP and TLS without raw logs'
 
 test('named tunnel reconnect keeps the fixed HTTPS host and never requests a Quick URL', async t => {
   const fs = require('node:fs/promises'), os = require('node:os'), path = require('node:path');
-  const base = await fs.mkdtemp(path.join(os.tmpdir(), 'lb-named-tunnel-'));
+  const base = await mkTempDir('.lb-named-tunnel-');
   const config = path.join(base, 'named.json'); await fs.writeFile(config, '{}', { mode: 0o600 });
   const f = fakeSpawner();
   const tunnel = new Tunnel(() => {}, { spawn: f.spawn, fetch: healthy, healthIntervalMs: 0, retryDelays: [5],

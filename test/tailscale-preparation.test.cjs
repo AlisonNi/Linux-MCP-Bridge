@@ -1,15 +1,15 @@
 'use strict';
+const { mkTempDir } = require('../scripts/lb-temp-root.cjs');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs/promises');
-const os = require('node:os');
 const path = require('node:path');
 const net = require('node:net');
 const { inspectTailscale, summarizeFunnelConfig } = require('../scripts/tailscale-check.cjs');
 const { startProbe } = require('../scripts/funnel-probe.cjs');
 
 async function socketFixture(t) {
-  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'lb-ts-check-'));
+  const dir = await mkTempDir('.lb-ts-check-');
   const socketPath = path.join(dir, 'lab.sock'), server = net.createServer();
   await new Promise((resolve, reject) => { server.once('error', reject); server.listen(socketPath, resolve); });
   await fs.chmod(socketPath, 0o600);

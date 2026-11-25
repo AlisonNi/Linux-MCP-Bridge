@@ -1,9 +1,9 @@
 'use strict';
+const { mkTempDir } = require('../../scripts/lb-temp-root.cjs');
 // Local-only, fully injected fixture for the Native Startup Abort contract.
 // No systemd unit, no systemctl command, no process kill: every stop action is
 // a recorded JS substitute. Registry files are real private 0600 artifacts.
 const fs = require('node:fs/promises');
-const os = require('node:os');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const { openInstanceRegistry } = require('../../src/worker-instances.cjs');
@@ -19,7 +19,7 @@ async function writeState(directory, name, value) {
 }
 
 async function abortFixture(t, { duration = 45000 } = {}) {
-  const base = await fs.mkdtemp(path.join(os.tmpdir(), '.lb-startup-abort-'));
+  const base = await mkTempDir('.lb-startup-abort-');
   const root = path.join(base, 'p'), directory = path.join(base, 's');
   t.after(() => fs.rm(base, { recursive: true, force: true }));
   await fs.mkdir(root, { mode: 0o700 });

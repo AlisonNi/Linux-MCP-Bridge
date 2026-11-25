@@ -419,21 +419,40 @@ async function start({ configPath = process.env.LOCALBRIDGE_CONFIG_PATH, auditPa
   const publicWorkspace = workspaces.find(w => w.publicReadOnly) || null;
   const bridge = createApp(appOptions({ configPath: effectiveConfig, audit, auditPath,
     getServiceDeadline, publicWorkspace, commandBackend }));
-  const http = await new Promise((resolve, reject) => {
-    const server = bridge.app.listen(port, '127.0.0.1', () => resolve(server));
-    server.once('error', reject);
-  });
+  let http;
+  try {
+    http = await new Promise((resolve, reject) => {
+      const server = bridge.app.listen(port, '127.0.0.1', () => resolve(server));
+      server.once('error', reject);
+    });
+  } catch (error) {
+    // Release timers, sessions and the authorized backend when binding fails.
+    try { await bridge.close(); } catch (cleanupError) { error.cause = cleanupError; }
+    throw error;
+  }
+  if (commandBackend) {
+    const lifecycle = require('./worker-entry-lifecycle.cjs').workerEntryLifecycle({ backend: commandBackend, bridge, http });
+    // Do not expose createApp's raw detach: an entry handoff must also close its
+    // listener. This is service quiesce/detach, not owner-child replacement.
+    return { ...bridge, http, port: http.address().port, ...lifecycle,
+      handoffForMaintenance: lifecycle.maintenanceHandoff, panicPrototype: lifecycle.panic };
+  }
   return { ...bridge, http, port: http.address().port, stop: async () => {
-    await bridge.close();
-    http.closeAllConnections();
-    await new Promise(resolve => http.close(resolve));
+    try { await bridge.close(); }
+    finally {
+      http.closeAllConnections();
+      await new Promise(resolve => http.close(resolve));
+    }
     await audit.record({ event: 'bridge.stopped' }).catch(() => {});
   } };
 }
 if (require.main === module) {
-  start().then(instance => {
+  require('./worker-backend-optin.cjs').resolveWorkerBackend().then(commandBackend => start({ commandBackend })).then(instance => {
     console.log('LocalBridge Linux development MCP listening on 127.0.0.1:' + instance.port + ' (loopback only; token not printed)');
-    for (const signal of ['SIGTERM', 'SIGINT']) process.once(signal, () => instance.stop().finally(() => process.exit(0)));
+    const finish = action => instance[action]().then(() => process.exit(0), () => process.exit(1));
+    for (const signal of ['SIGTERM', 'SIGINT']) process.once(signal, () => finish('stop'));
+    if (instance.panic) process.once('SIGUSR1', () => finish('panic'));
+    instance.completion?.then(() => process.exit(0), () => process.exit(1));
   }).catch(e => { console.error('Startup refused: ' + e.message); process.exitCode = 1; });
 }
 module.exports = { createApp, start };

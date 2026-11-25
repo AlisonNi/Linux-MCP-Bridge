@@ -1,4 +1,5 @@
 'use strict';
+const { mkTempDir } = require('../scripts/lb-temp-root.cjs');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs/promises');
@@ -23,7 +24,8 @@ async function fixture(t, overrides = {}) {
   // Separate private socket in the already masked state subtree; never query the actual daemon.
   const parent = path.join(os.homedir(), '.local/state/localbridge-linux');
   await fs.mkdir(parent, { recursive: true, mode: 0o700 });
-  const dir = await fs.mkdtemp(path.join(parent, 'funnel-test-'));
+  // LB_TEMP_EXCEPTION: credentials/socket fixture must remain in the masked LocalBridge state root; t.after cleans it.
+  const dir = await mkTempDir('.lb-state-fixture-', { location: 'credential-state' });
   const socketPath = path.join(dir, 'fixture.sock'), socket = net.createServer();
   await new Promise(resolve => socket.listen(socketPath, resolve)); await fs.chmod(socketPath, 0o600);
   const f = { dir, socketPath, config: {}, calls: [], children: [], beforeCleanup: [], online: true, dns: host, health: true, queryFailure: false, keepRule: false };
@@ -201,7 +203,7 @@ else{
   const lease = JSON.parse(await fs.readFile(path.join(f.dir, 'localbridge-funnel.lock'), 'utf8'));
   assert.equal(lease.owner.pid, process.pid); assert.equal(lease.child.pid, a.child.pid); assert.match(lease.child.startTicks, /^\d+$/);
   assert.equal(lease.foregroundId, 'owned');
-  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'lb-managed-restart-'));
+  const root = await mkTempDir('.lb-managed-restart-');
   f.beforeCleanup.push(() => fs.rm(root, { recursive: true, force: true }));
   const config = path.join(f.dir, 'workspaces.json'), status = path.join(f.dir, 'status.json');
   await require('../src/setup.cjs').init(root, 'managed restart', config, path.join(f.dir, 'audit.jsonl'));
@@ -221,7 +223,7 @@ else{
 });
 
 async function bridgeFixture(t, extra = {}) {
-  const f = await fixture(t), root = await fs.mkdtemp(path.join(os.tmpdir(), 'lb-funnel-workspace-'));
+  const f = await fixture(t), root = await mkTempDir('.lb-funnel-workspace-');
   const configPath = path.join(f.dir, 'workspaces.json'), auditPath = path.join(f.dir, 'audit.jsonl'), statusPath = path.join(f.dir, 'status.json');
   const setup = require('../src/setup.cjs');
   await setup.init(root, 'isolated funnel integration', configPath, auditPath);
@@ -301,7 +303,7 @@ test('bridge Funnel startup timeout stops the temporary listener instead of sile
 });
 
 test('bridge Funnel rechecks the original deadline after preflight before opening a listener', async t => {
-  const f = await fixture(t), root = await fs.mkdtemp(path.join(os.tmpdir(), 'lb-funnel-deadline-'));
+  const f = await fixture(t), root = await mkTempDir('.lb-funnel-deadline-');
   const configPath = path.join(f.dir, 'workspaces.json'), auditPath = path.join(f.dir, 'audit.jsonl');
   await require('../src/setup.cjs').init(root, 'deadline fixture', configPath, auditPath);
   const pub = require('../src/public.cjs'), original = pub.assertPublicReady;

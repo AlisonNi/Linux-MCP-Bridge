@@ -1,9 +1,9 @@
 'use strict';
+const { mkTempDir } = require('../scripts/lb-temp-root.cjs');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs/promises');
 const path = require('node:path');
-const os = require('node:os');
 const { spawnSync } = require('node:child_process');
 const { gitStatus, gitDiff } = require('../src/git.cjs');
 function git(root, ...args) {
@@ -11,7 +11,7 @@ function git(root, ...args) {
   assert.equal(p.status, 0, p.stderr);
 }
 test('git_diff treats metacharacters as literal paths in working tree, index and subdirectories', async t => {
-  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'lb-git-literal-'));
+  const root = await mkTempDir('.lb-git-literal-');
   t.after(() => fs.rm(root, { recursive: true, force: true }));
   git(root, 'init', '-q'); git(root, 'config', 'user.name', 'Local Test'); git(root, 'config', 'user.email', 'test@example.invalid');
   await fs.mkdir(path.join(root, 'sub'));
@@ -42,7 +42,7 @@ test('git_diff treats metacharacters as literal paths in working tree, index and
   }
 });
 test('read-only git status/diff, staged selection and path restriction', async t => {
-  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'lb-git-test-'));
+  const root = await mkTempDir('.lb-git-test-');
   t.after(async () => fs.rm(root, { recursive: true, force: true }));
   git(root, 'init', '-q');
   git(root, 'config', 'user.name', 'Local Test');
@@ -62,7 +62,7 @@ test('read-only git status/diff, staged selection and path restriction', async t
   await assert.rejects(gitDiff(root, { file: '../outside' }), /PATH_DENIED/);
 });
 test('reject a Git repository whose root lies outside selected workspace', async t => {
-  const parent = await fs.mkdtemp(path.join(os.tmpdir(), 'lb-git-parent-'));
+  const parent = await mkTempDir('.lb-git-parent-');
   t.after(async () => fs.rm(parent, { recursive: true, force: true }));
   git(parent, 'init', '-q');
   const inner = path.join(parent, 'workspace');
@@ -71,7 +71,7 @@ test('reject a Git repository whose root lies outside selected workspace', async
 });
 
 test('an empty selected diff does not imply a repository without untracked files', async t => {
-  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'lb-git-empty-diff-'));
+  const root = await mkTempDir('.lb-git-empty-diff-');
   t.after(() => fs.rm(root, { recursive: true, force: true }));
   git(root, 'init', '-q'); git(root, 'config', 'user.name', 'Local Test'); git(root, 'config', 'user.email', 'test@example.invalid');
   await fs.writeFile(path.join(root, 'tracked.txt'), 'baseline\n');

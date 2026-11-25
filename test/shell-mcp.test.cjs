@@ -1,15 +1,24 @@
 'use strict';
+const { mkTempDir } = require('../scripts/lb-temp-root.cjs');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs/promises');
-const os = require('node:os');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const { createApp } = require('../src/server.cjs');
 const { AuditLog } = require('../src/audit.cjs');
 
-async function setup({ shell = true, version = 1, commands = true } = {}) {
-  const base = await fs.mkdtemp(path.join(os.tmpdir(), 'lb-shell-'));
+async function setup(testContext, { shell = true, version = 1, commands = true } = {}) {
+  const base = await mkTempDir('.lb-shell-');
+  let bridge, http, stopping;
+  const stop = () => stopping ||= (async () => {
+    try { await bridge?.close(); }
+    finally { if (http) { http.closeAllConnections(); await new Promise(resolve => http.close(resolve)); } }
+  })();
+  testContext.after(async () => {
+    try { await stop(); }
+    finally { await fs.rm(base, { recursive: true, force: true }); }
+  });
   const root = path.join(base, 'ws'); await fs.mkdir(root, { mode: 0o700 });
   const cfgDir = path.join(base, 'cfg'); await fs.mkdir(cfgDir, { mode: 0o700 });
   const stateDir = path.join(base, 'state'); await fs.mkdir(stateDir, { mode: 0o700 });
@@ -23,10 +32,9 @@ async function setup({ shell = true, version = 1, commands = true } = {}) {
   };
   await writeConfig({});
   const auditPath = path.join(stateDir, 'audit.jsonl');
-  const bridge = createApp({ configPath, audit: new AuditLog(auditPath) });
-  const http = await new Promise(r => { const s = bridge.app.listen(0, '127.0.0.1', () => r(s)); });
+  bridge = createApp({ configPath, audit: new AuditLog(auditPath) });
+  http = await new Promise(r => { const s = bridge.app.listen(0, '127.0.0.1', () => r(s)); });
   const url = 'http://127.0.0.1:' + http.address().port + '/mcp/' + token;
-  const stop = async () => { await bridge.close(); http.closeAllConnections(); await new Promise(r => http.close(r)); };
   return { url, root, writeConfig, auditPath, bridge, stop };
 }
 const H = { 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream' };
@@ -59,8 +67,8 @@ async function poll(s, jobId, ms = 15000) {
   }
 }
 
-test('MCP: command tools listed; run + output; permissions reported', async () => {
-  const env = await setup();
+test('MCP: command tools listed; run + output; permissions reported', async t => {
+  const env = await setup(t);
   try {
     const s = await session(env.url);
     const tools = await s.list();
@@ -87,8 +95,8 @@ test('MCP: command tools listed; run + output; permissions reported', async () =
   } finally { await env.stop(); }
 });
 
-test('MCP: shell disabled -> command tools refused', async () => {
-  const env = await setup({ shell: false });
+test('MCP: shell disabled -> command tools refused', async t => {
+  const env = await setup(t, { shell: false });
   try {
     const s = await session(env.url);
     assert.equal((await s.call('workspace_info')).shell, false);
@@ -99,8 +107,8 @@ test('MCP: shell disabled -> command tools refused', async () => {
   } finally { await env.stop(); }
 });
 
-test('MCP: local revocation (set shell off) stops a running command', async () => {
-  const env = await setup();
+test('MCP: local revocation (set shell off) stops a running command', async t => {
+  const env = await setup(t);
   try {
     const s = await session(env.url);
     const r = await s.call('run_command', { command: 'sleep 60', timeoutSeconds: 120 });
@@ -113,8 +121,8 @@ test('MCP: local revocation (set shell off) stops a running command', async () =
   } finally { await env.stop(); }
 });
 
-test('MCP: commands outlive their session; a new session can poll, list and cancel; bridge close stops all', async () => {
-  const env = await setup();
+test('MCP: commands outlive their session; a new session can poll, list and cancel; bridge close stops all', async t => {
+  const env = await setup(t);
   try {
     const s = await session(env.url);
     const r = await s.call('run_command', { command: 'sleep 60', timeoutSeconds: 120 });
@@ -138,8 +146,8 @@ test('MCP: commands outlive their session; a new session can poll, list and canc
   } finally { await env.stop(); }
 });
 
-test('MCP: ChatGPT and Arena use the same sandbox tools and workspace-scoped jobs', async () => {
-  const env = await setup({ version: 2, commands: true, shell: false });
+test('MCP: ChatGPT and Arena use the same sandbox tools and workspace-scoped jobs', async t => {
+  const env = await setup(t, { version: 2, commands: true, shell: false });
   try {
     const chatgpt = await session(env.url, 'ChatGPT');
     const info = await chatgpt.call('workspace_info');
@@ -159,8 +167,8 @@ test('MCP: ChatGPT and Arena use the same sandbox tools and workspace-scoped job
   } finally { await env.stop(); }
 });
 
-test('MCP: changing host mode to sandbox terminates old host jobs and permits new sandbox jobs', async () => {
-  const env = await setup({ version: 2, commands: true, shell: true });
+test('MCP: changing host mode to sandbox terminates old host jobs and permits new sandbox jobs', async t => {
+  const env = await setup(t, { version: 2, commands: true, shell: true });
   try {
     const s = await session(env.url);
     const old = await s.call('run_command', { command: 'sleep 60', timeoutSeconds: 120 });
