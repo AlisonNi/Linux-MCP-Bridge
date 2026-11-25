@@ -3,15 +3,11 @@
 > [!NOTE]
 > 本文档已精简，仅保留近期开发所需的当前状态、活跃里程碑、后续路线与审计锚点。**如需查询较久远的开发记录，请查阅 [docs/project_plan_backup.md](docs/project_plan_backup.md)**。
 
-**2026-11-25 当前：已完成阶段 B/C 桥接批次（C6 异常矩阵补齐 + 报告 5 类 diff 点端到端契约对比 + NS10 唯一失败项独立复核）；`M-P2-NATIVE-STABILITY-01` 暂维持未完全全绿收口，待用户裁定遗留显式 v3 边界与本地提交授权。** 本批未改 `src/`：
-1. 独立复核 NS10 唯一失败项 [worker-event-readiness.test.cjs](file:///home/cat/mcp/LocalBridge-Linux-RK3588/test/worker-event-readiness.test.cjs) **14/14（exit 0，98.269 秒）**（含 `#985` 显式 v3 `unified-v2` 均通过，确认为长串行下显式 v3 无发布协调的偶发竞争，仍未放宽 v3 边界）。
-2. 在 [worker-native-product.test.cjs](file:///home/cat/mcp/LocalBridge-Linux-RK3588/test/worker-native-product.test.cjs) 补齐 `WPC-ACC-C6` 维护交接异常矩阵 3 项（写权限变更拒绝 handoff 并保留原清理权、deadline `T` 篡改拒绝 handoff 且触发 `WORKER_TERMINAL_SCOPE_CHANGED` 零 stop 失败关闭、`worker` 替换 `InvocationID` 永不 stop/接管），**3/3 新增用例及既有 11/11 用例均通过**。
-3. 新增 [worker-baseline-diff.test.cjs](file:///home/cat/mcp/LocalBridge-Linux-RK3588/test/worker-baseline-diff.test.cjs)，在生产 `start()` 入口对普通 `Jobs` 基线与显式 local-only `Worker opt-in`（含 `maintenanceHandoff` 换代重连）完成 [CHATGPT_MCP_BASELINE_REPORT_ROUND2.md](file:///home/cat/mcp/LocalBridge-Linux-RK3588/docs/CHATGPT_MCP_BASELINE_REPORT_ROUND2.md) 第 2 节全部 **5 类 diff 点**与权限/沙箱不变性端到端核验（**1/1，exit 0，1.501 秒**）。
-4. 集中验证：`npm run --silent check`、`git diff --check`、只读 `npm run --silent temp:clean`（`legacy-1=0`/`legacy-2=0`）均 exit 0。默认普通 `Jobs`、`admitted=false` / `deploymentReady=false` / `c1c4EvidenceClaimed=false`、`M-P2-NATIVE-01` 未完成、`P3` 与 `ROLLOUT` 不提前。唯一下一步：由用户裁定遗留显式 v3 边界处置（确认收口 `M-P2-NATIVE-STABILITY-01`）及已验证变更的本地提交授权，随后进入阶段 C（Worker opt-in 实机/ChatGPT 自定义 MCP A–L 对比测试）。
+**2026-11-25 当前：`M-P2-NATIVE-STABILITY-01` 已按用户裁定有条件收口（保留 NS10 1986/1987、`#985` 失败及独立复测 14/14 原始记录，确认 `#985` 属旧 v3 失败关闭竞争、不破坏权限/所有权/截止/发布协调安全不变量，不宣称 NS10 零失败），已在独立分支 `codex/worker-stage-c` 建立本地检查点并完成阶段 C 验收准备；默认仍为普通 Jobs、`admitted=false`、`deploymentReady=false`、`c1c4EvidenceClaimed=false`、`M-P2-NATIVE-01` 未完成、`P3` 与 `ROLLOUT` 不提前，本批不构成 C2 准入结论。** 详情见第 1.5 节与 [CHATGPT_MCP_WORKER_OPTIN_TEST_PROMPT.md](file:///home/cat/mcp/LocalBridge-Linux-RK3588/docs/CHATGPT_MCP_WORKER_OPTIN_TEST_PROMPT.md)。唯一下一步：由 owner 按阶段 C 方案在本地启动独立 Worker opt-in 测试实例并交给 ChatGPT 网页独立验收 Agent 执行 A–L 对比验收。
 
 ---
 
-## 1. 当前活跃 Milestone：`M-P2-NATIVE-STABILITY-01`（未收口）
+## 1. 当前活跃 Milestone：`M-P2-NATIVE-STABILITY-01`（有条件收口）
 
 ### 1.1 已落地实现与近期验证
 
@@ -50,6 +46,12 @@
 - **实际结果**：共 **1987 项，1986 通过 / 1 失败，exit 1，4159.811 秒**（`cancelled=0`、`skipped=0`、`todo=0`）。NS8 的全部 7 项失败及全仓全部 v5、`worker-systemd`、`worker-terminal`、`worker-native-product`、`worker-lifecycle-check`、`worker-native-startup` 与 `registration-publication-v1` 用例均已通过。
 - **唯一失败用例**：`#985` `event review explicit v3: unified-v2 registered live snapshot remains denied for events, leases, READY and admission`（[worker-event-readiness.test.cjs](file:///home/cat/mcp/LocalBridge-Linux-RK3588/test/worker-event-readiness.test.cjs#L33)），于显式旧 v3 策略（`registration-readonly-v1`，不支持发布协调）启动阶段由 guard 报 `STATE_FILE / NAMED / IDENTITY` 拒绝（`cause='ACQUIRE_UNVERIFIED'`）。
 - **剩余问题与唯一下一步**：因未放宽 v3 边界且 `fail=1`，按规则暂维持 `M-P2-NATIVE-STABILITY-01` 未完全全绿收口状态，`ROLLOUT`/`P3` 不提前。唯一下一步：由用户裁定遗留显式 v3 边界处置（确认保持 v3 严格拒绝并收口 `M-P2-NATIVE-STABILITY-01` 转入阶段 B 剩余子项与阶段 C，或单独处理 v3 测试期望）及已验证 `src/` 变更的本地提交授权评估。
+
+### 1.5 有条件收口、本地检查点与阶段 C 准备（2026-11-25）
+
+- **显式 v3 边界与安全不变量确认**：保留 NS10 `1986/1987`（`#985` 失败）及独立复测 [worker-event-readiness.test.cjs](file:///home/cat/mcp/LocalBridge-Linux-RK3588/test/worker-event-readiness.test.cjs) `14/14`（98.269 秒）原始记录，未放宽 v3 校验。`#985` 触发时 guard 在旧 v3（无发布协调）下以 `ACQUIRE_UNVERIFIED` 失败关闭，不授予权限、不获取租约、不延长截止 `T`、不绕过发布协调，不破坏关键安全不变量；按用户裁定将其记为已知稳定性风险并**有条件收口** `M-P2-NATIVE-STABILITY-01`（不宣称 NS10 零失败）。
+- **C6 异常矩阵与 5 类 diff 点本机契约**：[worker-native-product.test.cjs](file:///home/cat/mcp/LocalBridge-Linux-RK3588/test/worker-native-product.test.cjs) 已补齐 3 项 C6 异常矩阵（写权限变更、deadline 篡改 `WORKER_TERMINAL_SCOPE_CHANGED` 零 stop 失败关闭、`worker` 替换 `InvocationID` 永不 stop/接管）；[worker-baseline-diff.test.cjs](file:///home/cat/mcp/LocalBridge-Linux-RK3588/test/worker-baseline-diff.test.cjs) 已完成生产 `start()` 入口普通 `Jobs` 与 `Worker opt-in` 5 类 diff 点本机契约对比（仅本机证据，不冒充真实 ChatGPT 网页验收）。
+- **本地检查点与阶段 C 准备**：基础 18 个 `src/` 与测试/文档变更已落盘于 `c839ebd`（`codex/tailscale-funnel-readiness`）；已在独立开发分支 `codex/worker-stage-c` 建立本地检查点（不 push、不合并 `main`、不发布），并交付阶段 C 独立验收方案、owner 操作/回退步骤与可复制 ChatGPT 提示词 [CHATGPT_MCP_WORKER_OPTIN_TEST_PROMPT.md](file:///home/cat/mcp/LocalBridge-Linux-RK3588/docs/CHATGPT_MCP_WORKER_OPTIN_TEST_PROMPT.md)。
 
 ---
 
