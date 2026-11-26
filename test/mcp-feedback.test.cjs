@@ -161,7 +161,9 @@ test('MCP R6 multi-file development survives Agent handoff, expected failures an
 
 test('MCP R5 dedicated /tmp workspace shares files with sandbox jobs while other /tmp stays private', async t => {
   const f = await fixture(t, 'R5-isolated-tmp-workspace', { tmpWorkspace: true });
-  assert.ok(f.root.startsWith(os.tmpdir() + path.sep));
+  // system-tmp is pinned to literal /tmp for bwrap --tmpfs /tmp semantics,
+  // regardless of any custom TMPDIR in the caller environment.
+  assert.ok(f.root.startsWith('/tmp' + path.sep));
   const run = async command => {
     const result = await f.ok('run_command', { command, waitMs: 2000 });
     assert.equal(result.completed, true); return result;

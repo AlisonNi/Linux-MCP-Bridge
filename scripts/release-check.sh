@@ -33,7 +33,7 @@ step() {  # step NAME COMMAND...
     note "FAIL  $name   (log: $log)"
     FAILS=$((FAILS + 1))
   fi
-  tail -n 12 "$log" | sed 's/^/      /' >> "$REPORT"
+  tail -n 12 "$log" | sed -E 's/[[:space:]]+$//; s/^./      &/' >> "$REPORT"
 }
 : > "$REPORT"
 note "LocalBridge release check $STAMP"
