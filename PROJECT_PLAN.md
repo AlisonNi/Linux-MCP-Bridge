@@ -3,7 +3,7 @@
 > [!NOTE]
 > 本文档已精简，仅保留近期开发所需的当前状态、活跃里程碑、后续路线与审计锚点。**如需查询较久远的开发记录，请查阅 [docs/project_plan_backup.md](docs/project_plan_backup.md)**。
 
-**2026-11-25 当前：`M-P2-NATIVE-STABILITY-01` 已按用户裁定有条件收口（保留 NS10 1986/1987、`#985` 失败及独立复测 14/14 原始记录，确认 `#985` 属旧 v3 失败关闭竞争、不破坏权限/所有权/截止/发布协调安全不变量，不宣称 NS10 零失败），已在独立分支 `codex/worker-stage-c` 建立本地检查点并完成阶段 C 验收准备；默认仍为普通 Jobs、`admitted=false`、`deploymentReady=false`、`c1c4EvidenceClaimed=false`、`M-P2-NATIVE-01` 未完成、`P3` 与 `ROLLOUT` 不提前，本批不构成 C2 准入结论。** 详情见第 1.5 节与 [CHATGPT_MCP_WORKER_OPTIN_TEST_PROMPT.md](file:///home/cat/mcp/LocalBridge-Linux-RK3588/docs/CHATGPT_MCP_WORKER_OPTIN_TEST_PROMPT.md)。唯一下一步：由 owner 按阶段 C 方案在本地启动独立 Worker opt-in 测试实例并交给 ChatGPT 网页独立验收 Agent 执行 A–L 对比验收。
+**2026-11-26 当前：阶段 C（Worker opt-in 真实 ChatGPT 网页版 MCP 独立验收）已完成第三轮续测并归档（35 次真实调用：29 PASS / 6 REFUSED / 0 FAIL），核心功能（后端身份、5 类 diff 点、E1–E4 乐观锁与补丁、F1–F4 真实 Worker 作业与归档日志、G1 凭据隔离、H1 错误契约、K2 报告落盘）全部通过，保留项为 G2 `/tmp` 跨调用写入隔离实测、F5 显式维护交接及非 Git 工作区限制；默认仍为普通 Jobs、`admitted=false`、`deploymentReady=false`、`c1c4EvidenceClaimed=false`、`M-P2-NATIVE-01` 未完成、`P3` 与 `ROLLOUT` 不提前，本批不构成 C2 准入结论或公开仓库授权。** 归档报告见 [CHATGPT_MCP_WORKER_OPTIN_REPORT.md](file:///home/cat/mcp/LocalBridge-Linux-RK3588/docs/CHATGPT_MCP_WORKER_OPTIN_REPORT.md)（SHA-256 `cdf9ca7d...`），详情见第 1.5 节。唯一下一步：由 owner 评估是否补测 G2 临时目录写入隔离与 F5 显式维护交接，或按阶段 D 推进 `RELEASE_CHECKLIST.md` 复核与独立分支变更提交授权。
 
 ---
 
@@ -52,6 +52,11 @@
 - **显式 v3 边界与安全不变量确认**：保留 NS10 `1986/1987`（`#985` 失败）及独立复测 [worker-event-readiness.test.cjs](file:///home/cat/mcp/LocalBridge-Linux-RK3588/test/worker-event-readiness.test.cjs) `14/14`（98.269 秒）原始记录，未放宽 v3 校验。`#985` 触发时 guard 在旧 v3（无发布协调）下以 `ACQUIRE_UNVERIFIED` 失败关闭，不授予权限、不获取租约、不延长截止 `T`、不绕过发布协调，不破坏关键安全不变量；按用户裁定将其记为已知稳定性风险并**有条件收口** `M-P2-NATIVE-STABILITY-01`（不宣称 NS10 零失败）。
 - **C6 异常矩阵与 5 类 diff 点本机契约**：[worker-native-product.test.cjs](file:///home/cat/mcp/LocalBridge-Linux-RK3588/test/worker-native-product.test.cjs) 已补齐 3 项 C6 异常矩阵（写权限变更、deadline 篡改 `WORKER_TERMINAL_SCOPE_CHANGED` 零 stop 失败关闭、`worker` 替换 `InvocationID` 永不 stop/接管）；[worker-baseline-diff.test.cjs](file:///home/cat/mcp/LocalBridge-Linux-RK3588/test/worker-baseline-diff.test.cjs) 已完成生产 `start()` 入口普通 `Jobs` 与 `Worker opt-in` 5 类 diff 点本机契约对比（仅本机证据，不冒充真实 ChatGPT 网页验收）。
 - **本地检查点与阶段 C 准备**：基础 18 个 `src/` 与测试/文档变更已落盘于 `c839ebd`（`codex/tailscale-funnel-readiness`）；已在独立开发分支 `codex/worker-stage-c` 建立本地检查点（不 push、不合并 `main`、不发布），并交付阶段 C 独立验收方案、owner 操作/回退步骤与可复制 ChatGPT 提示词 [CHATGPT_MCP_WORKER_OPTIN_TEST_PROMPT.md](file:///home/cat/mcp/LocalBridge-Linux-RK3588/docs/CHATGPT_MCP_WORKER_OPTIN_TEST_PROMPT.md)。
+
+### 1.6 阶段 C 真实网页验收归档与阶段 D 清单复核（2026-11-26）
+
+- **阶段 C 第三轮真实 ChatGPT 网页版 MCP 验收归档**：已将远程落盘报告归档至 [CHATGPT_MCP_WORKER_OPTIN_REPORT.md](file:///home/cat/mcp/LocalBridge-Linux-RK3588/docs/CHATGPT_MCP_WORKER_OPTIN_REPORT.md)（22,689 字节，SHA-256 `cdf9ca7d2bbab98e43fffb125be716bae561f89c4271b9efbcaeb7a1abbb0408`）。本轮 35 次真实调用 **29 PASS / 6 REFUSED / 0 FAIL**：5 类 diff 点（`worker-prototype`、`isolated-worker-mcp-v1`、`worker-process`、`acrossExplicitMaintenanceHandoff=true`、`archiveState=complete` + `archivedLog`、`sourceRuntimeInstanceId == workerRuntimeInstanceId`）、E1–E4 乐观锁与补丁、F1–F4 真实 Worker 作业、G1 凭据隔离、H1 错误契约与 K2 报告落盘全部通过；保留项为 G2 `/tmp` 跨调用写入隔离实测（本轮仅做只读探针，本机 `test/sandbox.test.cjs` 已有覆盖）、F5 显式维护交接（未授权，`NOT_TESTED`）与非 Git 测试目录限制。
+- **阶段 D `RELEASE_CHECKLIST.md` 复核**：只读执行 `node scripts/entry-wiring-readiness-check.cjs --check`（12 项门槛中 `W3`/`W4`/`W6`/`R2`/`R4` 已 `cleared`；`R1` 随本次提交清零；剩余阻塞项为 `R3-release-result-current` 历史 `2026-10-08` `AUTO-RESULT`、`W1`/`W2`/`W5` 原生准入与 ROLLOUT 决策、`R5`/`R6` 恒定授权门禁）与 `npm run --silent temp:clean`（`legacy-1=0`、`legacy-2=0`）。按用户明确授权在 `codex/worker-stage-c` 执行本地提交并推送至 `origin`（不合并 `main`、`private: true` 不变、不提前 `ROLLOUT`/`P3`）。
 
 ---
 
