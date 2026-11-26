@@ -304,3 +304,71 @@ test('a populated cgroup after cleanup is never verified', async t => {
   assert.equal(report.status, 'unverified');
   assert.equal(report.verification.groupsEmpty, false);
 });
+
+test('emergency cleanup refuses to stop a generation-replaced unit with mismatched InvocationID', async t => {
+  const h = await injectedRun(t);
+  h.state.stopFails = true;
+  let replaced = false;
+  h.state.onShow = ({ props, role, index }) => {
+    // After the initial 6 identity shows (2 per role) and 3 terminal-observation shows,
+    // simulate a same-name generation replacement on guard during finally emergencyCleanup.
+    if (role === 'guard' && index >= 9) {
+      replaced = true;
+      return { ...props, InvocationID: 'f'.repeat(32) };
+    }
+    return props;
+  };
+  const report = await h.run();
+  assert.equal(replaced, true);
+  assert.equal(report.status, 'unverified');
+  assert.deepEqual(report.emergencyCleanup, ['worker', 'controller']);
+  assert.equal(report.emergencyCleanupRefused.length, 1);
+  assert.equal(report.emergencyCleanupRefused[0].role, 'guard');
+  assert.equal(report.emergencyCleanupRefused[0].reason, 'invocation-id-mismatch');
+  assert.equal(h.calls.some(c => c.argv.includes('stop') && c.argv.includes(h.state.units.guard)), false);
+});
+
+test('emergency cleanup refuses to stop when original identity was never verified', async t => {
+  const h = await injectedRun(t);
+  h.state.guardType = 'exec'; // causes three-role-identity to fail before report.identity is set
+  h.state.stopFails = true;
+  const report = await h.run();
+  assert.equal(report.status, 'unverified');
+  assert.equal(report.emergencyCleanup, undefined);
+  assert.equal(report.emergencyCleanupRefused.length, 3);
+  assert.equal(report.emergencyCleanupRefused.every(r => r.reason === 'missing-original-identity'), true);
+  assert.equal(h.calls.some(c => c.argv.includes('stop')), false);
+});
+
+test('emergency cleanup refuses to stop once the 51-second startup cleanup window has elapsed', async t => {
+  const h = await injectedRun(t);
+  h.state.stopFails = true;
+  let calls = 0;
+  const baseNow = Date.now();
+  // Advance wallNow() past 51000ms (but still before the 180000ms common deadline T)
+  // when finally's emergencyCleanup checks the window.
+  const report = await h.run({
+    wallNow: () => (++calls === 1 ? baseNow : baseNow + 52000)
+  });
+  assert.equal(report.status, 'unverified');
+  assert.equal(report.emergencyCleanup, undefined);
+  assert.equal(report.emergencyCleanupRefused.length, 3);
+  assert.equal(report.emergencyCleanupRefused.every(r => r.reason === 'startup-cleanup-window-expired'), true);
+  assert.equal(h.calls.some(c => c.argv.includes('stop')), false);
+});
+
+test('emergency cleanup refuses to stop once common deadline T has expired', async t => {
+  const h = await injectedRun(t);
+  h.state.stopFails = true;
+  let calls = 0;
+  const baseNow = Date.now();
+  // Advance wallNow() past the 180000ms common deadline T.
+  const report = await h.run({
+    wallNow: () => (++calls === 1 ? baseNow : baseNow + 200000)
+  });
+  assert.equal(report.status, 'unverified');
+  assert.equal(report.emergencyCleanup, undefined);
+  assert.equal(report.emergencyCleanupRefused.length, 3);
+  assert.equal(report.emergencyCleanupRefused.every(r => r.reason === 'authorization-expired'), true);
+  assert.equal(h.calls.some(c => c.argv.includes('stop')), false);
+});

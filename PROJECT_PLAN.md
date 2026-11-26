@@ -73,6 +73,10 @@
   - **F5（显式维护交接，`20261126-r5`）**：**核心结果通过，保留 2 项步骤证据缺口**。原作业 `64051434-c7c0-4726-9d77-4036e7aa8045`（`W1=65b7508e-151e-443e-9315-18759e03fe63`）完成返回 `exitCode=0`、`archiveState=complete`、`archivedLog.content="F5_DONE_20261126-r5\n"`、`f5_counter_20261126-r5` 严格 1 字节 `"x"`（无自动重放）；因接手时作业已结束，未截获交接前 `runtimeInstanceId_1` 对比与交接后释放前运行中间态快照，按实记录不夸大。
   - 已将通用 3 终端启动模板（自动读取 `worker-ready.json` 与 `prototype.json`）及 §3 G2/F5 最小化补测步骤整合至 [CHATGPT_MCP_WORKER_OPTIN_TEST_PROMPT.md](file:///home/cat/mcp/LocalBridge-Linux-RK3588/docs/CHATGPT_MCP_WORKER_OPTIN_TEST_PROMPT.md)。
   - 按用户授权执行 `npm run temp:prune`（`removed=414, failures=0`），复核 `npm run temp:clean` 全部归零（`fixed-root=0, legacy-1=0, legacy-2=0`）。当前本机非授权技术门禁已全部 `cleared`，后续仅余需用户明确决策/授权的门禁（`W1`/`W2`/`W5` 原生准入与 `ROLLOUT`、`R5`/`R6` 发布与公开授权）。
+- **分支集成与 `M-P2-NATIVE-01` 隔离实机取证（2026-11-26，集成主线 `codex/tailscale-funnel-readiness`）**：
+  - 按授权将 `codex/worker-stage-c`（`9e856c6`，6 提交/8 文件/0 `src/` 改动/0 敏感泄露）以 `--no-ff` 合并至 `codex/tailscale-funnel-readiness`（`6e4c0da`）并推送至 `origin`；`main`（`33fec0d`）保持未动。
+  - 加固 [native-product-triple-real-check.cjs](file:///home/cat/mcp/LocalBridge-Linux-RK3588/scripts/native-product-triple-real-check.cjs#L340-L370) `emergencyCleanup`：强制核验原 `InvocationID`、`MainPID`、`ControlGroup` 与共同截止 `T` 后方可执行单次 `stop`，任何缺失/换代/超时均拒绝停止并记录 `emergencyCleanupRefused`；同时显式记录 `timing`（45s 启动预算 / 51s 清理上限 / 共同截止 `T` / 实际耗时），新增 2 项确定性回归，[native-product-triple-real-check.test.cjs](file:///home/cat/mcp/LocalBridge-Linux-RK3588/test/native-product-triple-real-check.test.cjs) + [native-product-triple-evidence-check.test.cjs](file:///home/cat/mcp/LocalBridge-Linux-RK3588/test/native-product-triple-evidence-check.test.cjs) **30/30 PASS**。
+  - 执行已授权隔离实机取证（`allowStop=false`、0 残余 unit）：① 三角色组合 `ntr-3ee77cb0d004`（耗时 `17987ms`、`T=2026-11-26T14:10:30.761Z`、`admitted=false`）独立复核 **19/19 PASS**；② 缺失目标异常分支 `startup-absent-target-real-6dd47170c002e2c3dae5c5318d919146`（耗时 `622ms`、`noAbortStop=true`）独立复核 **20/20 PASS**。`outOfIsolationBoundary` 异常分支（`unit-retained`/`ActiveState=failed`/`generation-confusion`）、`admitted=true` 及真实 unit 版 C5/C6 专用执行器待专项授权后再实施。
 
 ---
 

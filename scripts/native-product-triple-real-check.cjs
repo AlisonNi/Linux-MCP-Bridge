@@ -339,21 +339,47 @@ async function runCheck({ ack, command = execute, stateRoot = STATE_ROOT, now = 
     report.status = Object.values(report.verification).every(Boolean) ? 'verified' : 'unverified';
   } finally {
     const units = report.units || {};
+    const deadlineMs = Date.parse(report.wiring?.deadline || '');
+    const startedAtMs = Date.parse(report.at);
+    const STARTUP_CLEANUP_WINDOW_MS = 51000;
     for (const role of ROLES) {
       const entry = units[role];
       if (!entry) continue;
       if (report.commands.some(c => c.argv.includes(entry.unit) && c.argv.includes('stop'))) continue;
       try {
         const values = await show(traced, entry.unit);
-        if (values.LoadState === 'loaded' && values.ActiveState === 'active' &&
-            (values.InvocationID || '') !== '') {
-          await runCommand(traced, SYSTEMCTL, ['--user', '--no-block', 'stop', entry.unit]);
-          report.emergencyCleanup = (report.emergencyCleanup || []).concat(role);
+        if (values.LoadState !== 'loaded' || values.ActiveState !== 'active') continue;
+        const expected = report.identity?.[role] || null;
+        const nowMs = wallNow();
+        let refuseReason = null;
+        if (!expected) refuseReason = 'missing-original-identity';
+        else if (!Number.isFinite(deadlineMs) || nowMs >= deadlineMs) refuseReason = 'authorization-expired';
+        else if (!Number.isFinite(startedAtMs) || nowMs - startedAtMs >= STARTUP_CLEANUP_WINDOW_MS) refuseReason = 'startup-cleanup-window-expired';
+        else if (report.wiring?.allowStop !== false) refuseReason = 'authorization-invalid';
+        else if ((values.InvocationID || '') !== expected.invocationId) refuseReason = 'invocation-id-mismatch';
+        else if (Number(values.MainPID) !== expected.mainPid || !(expected.mainPid > 0)) refuseReason = 'main-pid-mismatch';
+        else if ((values.ControlGroup || '') !== expected.controlGroup || !expected.controlGroup) refuseReason = 'control-group-mismatch';
+        if (refuseReason) {
+          report.emergencyCleanupRefused = (report.emergencyCleanupRefused || []).concat({
+            role, unit: entry.unit, reason: refuseReason,
+            observedInvocationId: values.InvocationID || '',
+            expectedInvocationId: expected?.invocationId || ''
+          });
+          if (report.status === 'verified') report.status = 'unverified';
+          continue;
         }
+        await runCommand(traced, SYSTEMCTL, ['--user', '--no-block', 'stop', entry.unit]);
+        report.emergencyCleanup = (report.emergencyCleanup || []).concat(role);
       } catch { /* an unverifiable cleanup stays unverified and is never assumed */ }
     }
     report.actionQuota = actionQuota(report.commands, Object.values(report.units || {}).map(u => u.unit));
     report.elapsedMs = wallNow() - Date.parse(report.at);
+    report.timing = {
+      nativeStartupBudgetMs: 45000,
+      startupCleanupWindowUpperBoundMs: 51000,
+      commonDeadlineT: report.wiring?.deadline ?? null,
+      elapsedMs: report.elapsedMs
+    };
     try {
       await writePrivate(path.join(root, 'report.json'), report);
       report.evidenceDirectory = root;
