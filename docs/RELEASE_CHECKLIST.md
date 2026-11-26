@@ -67,58 +67,237 @@ scripts/release-check.sh --with-desktop gedit   # 另加 desktop-check（需要�
 <!-- AUTO-RESULT -->
 
 ```text
-LocalBridge release check 20261008-155744
+LocalBridge release check 20261126-121258
 project: /home/cat/mcp/LocalBridge-Linux-RK3588
-PASS  npm test
-      ✔ missing executable is fatal (no retry loop); startup timeout retries (84.165193ms)
-      ✔ without bwrap, run_command refuses and asks for confirmation (SANDBOX_UNAVAILABLE_CONFIRM_REQUIRED) (12.506025ms)
-      ✔ without bwrap and with explicit allowUnsandboxed=true, the command runs and reports sandboxed=false (56.651181ms)
-      ✔ with bwrap present, run reports sandboxed=true and allowUnsandboxed is not needed (61.834193ms)
-      ℹ tests 69
-      ℹ suites 0
-      ℹ pass 69
-      ℹ fail 0
-      ℹ cancelled 0
-      ℹ skipped 0
-      ℹ todo 0
-      ℹ duration_ms 12915.895894
-PASS  npm run check
-      
-      > localbridge-linux-rk3588@0.5.2-dev check
-      > node --check src/files.cjs && node --check src/search.cjs && node --check src/config.cjs && node --check src/public.cjs && node --check src/audit.cjs && node --check src/setup.cjs && node --check src/git.cjs && node --check src/jobs.cjs && node --check src/server.cjs && node --check src/tunnel.cjs && node --check src/bridge.cjs && node --check src/desktop.cjs && node --check scripts/bridge-check.cjs && node --check scripts/desktop-check.cjs && bash -n scripts/lb
-      
+git: codex/worker-stage-c@95ac34d
+test_mode: serial (cmd: npm run test:serial; serial pass does NOT equal concurrent pass or fix runtime races)
+FAIL  npm run test:serial (exit 1, log: /home/cat/.local/state/localbridge-linux/release-checks/20261126-121258-npm_run_test_serial.log)
+        duration_ms: 13500.791584
+        type: 'test'
+        ...
+      1..1975
+      # tests 1991
+      # suites 0
+      # pass 1988
+      # fail 3
+      # cancelled 0
+      # skipped 0
+      # todo 0
+      # duration_ms 4266844.51458
+PASS  npm run check (exit 0)
+
+      > localbridge-linux-rk3588@0.5.2 check
+      > node --check src/access-window.cjs && node --check src/build-info.cjs && node --check src/command-policy.cjs && node --check src/command-recovery.cjs && node --check src/agent.cjs && node --check src/tool-calls.cjs && node --check src/tool-schemas.cjs && node --check src/skills.cjs && node --check src/files.cjs && node --check src/search.cjs && node --check src/config.cjs && node --check src/public.cjs && node --check src/audit.cjs && node --check src/setup.cjs && node --check src/git.cjs && node --check src/worker-proc.cjs && node --check src/worker-prototype.cjs && node --check src/worker-mcp.cjs && node --check src/worker-entry-lifecycle.cjs && node --check src/worker-backend-optin.cjs && node --check src/worker-lifecycle.cjs && node --check src/worker-guard.cjs && node --check src/worker-instances.cjs && node --check src/worker-instance-events.cjs && node --check src/worker-registration-release.cjs && node --check src/worker-registration-publication.cjs && node --check src/worker-registration-policy.cjs && node --check src/worker-registration-gate.cjs && node --check src/worker-registration-ledger.cjs && node --check src/worker-registration-state.cjs && node --check src/worker-event-readiness.cjs && node --check src/worker-event-scope.cjs && node --check src/worker-event-channel.cjs && node --check src/worker-terminal.cjs && node --check src/worker-native-product-scope.cjs && node --check src/worker-native-product.cjs && node --check src/worker-native-role.cjs && node --check src/ready-transport.cjs && node --check scripts/build-ready-transport.cjs && node --check src/worker-product.cjs && node --check src/worker-product-scope.cjs && node --check src/worker-product-wire.cjs && node --check src/worker-product-controller.cjs && node --check src/worker-product-mcp.cjs && node --check test/fixtures/worker-product-role.cjs && node --check test/fixtures/worker-product-fixture.cjs && node --check test/fixtures/worker-product-owner.cjs && node --check src/worker-terminal-diagnostics.cjs && node --check test/fixtures/worker-terminal-publication.cjs && node --check src/worker-terminal-review.cjs && node --check test/fixtures/worker-terminal-review-process.cjs && node --check test/fixtures/worker-terminal-review-records.cjs && node --check test/fixtures/worker-terminal-review-owner.cjs && node --check test/fixtures/worker-terminal-entry.cjs && node --check test/fixtures/worker-terminal-fixture.cjs && node --check test/fixtures/worker-terminal-owner.cjs && node --check scripts/worker-lifecycle-check.cjs && node --check test/fixtures/worker-lifecycle-check.cjs && node --check test/fixtures/worker-release-owner.cjs && node --check test/fixtures/worker-release-wire.cjs && node --check test/fixtures/worker-publication-wire.cjs && node --check test/fixtures/worker-registration-publications.cjs && node --check test/fixtures/worker-lease-race-preload.cjs && node --check scripts/registration-event-check.cjs && node --check test/fixtures/worker-registration-interleaving.cjs && node --check test/fixtures/worker-registration-event-check.cjs && node --check test/fixtures/worker-event-entry.cjs && node --check test/fixtures/worker-event-owner.cjs && node --check src/worker-native-startup.cjs && node --check src/worker-native-startup-abort.cjs && node --check src/worker-control-registration.cjs && node --check src/worker-control-pair.cjs && node --check src/worker-control-binding.cjs && node --check src/worker-control-observation.cjs && node --check src/worker-native-control.cjs && node --check src/worker-control-diagnostics.cjs && node --check src/worker-readiness.cjs && node --check src/worker-submission.cjs && node --check src/worker-native-worker.cjs && node --check src/worker-activation.cjs && node --check src/worker-systemd-policy.cjs && node --check src/worker-systemd.cjs && node --check src/worker-launch.cjs && node --check src/worker-bootstrap.cjs && node --check src/worker-staged.cjs && node --check scripts/worker-owner-review.cjs && node --check test/fixtures/worker-owner-review.cjs && node --check src/job-archive.cjs && node --check src/jobs.cjs && node --check src/server.cjs && node --check src/tunnel.cjs && node --check src/tailscale.cjs && node --check src/funnel.cjs && node --check src/bridge.cjs && node --check src/desktop.cjs && node --check scripts/coding-session.cjs && node --check scripts/coding-control.cjs && node --check scripts/coding-funnel-trial.cjs && node --check scripts/coding-trial.cjs && node --check scripts/managed-funnel-check.cjs && node --check scripts/managed-dependency-check.cjs && node --check scripts/dependency-check.cjs && node --check test/fixtures/dependency-service.cjs && node --check scripts/daemon-socket-ready.cjs && node --check scripts/daemon-owner-check.cjs && node --check scripts/tailscale-check.cjs && node --check scripts/funnel-check.cjs && node --check scripts/funnel-trial.cjs && node --check scripts/funnel-trial-check.cjs && node --check scripts/funnel-health-check.cjs && node --check scripts/mcp-readonly-check.cjs && node --check scripts/funnel-probe.cjs && node --check scripts/named-check.cjs && node --check scripts/maintenance-check.cjs && node --check scripts/proc-read-profile.cjs && node --check scripts/worker-check.cjs && node --check scripts/worker-mcp-check.cjs && node --check scripts/worker-deployment-check.cjs && node --check scripts/worker-guard-check.cjs && node --check scripts/worker-guard-run.cjs && node --check test/fixtures/worker-event-guard.cjs && node --check test/fixtures/worker-instance-event-guard.cjs && node --check test/fixtures/worker-launch-role.cjs && node --check test/fixtures/worker-staged-guard.cjs && node --check test/fixtures/worker-registration-child-probe.cjs && node --check test/fixtures/worker-registration-owner.cjs && node --check test/fixtures/worker-staged-owner.cjs && node --check test/fixtures/worker-mcp-controller.cjs && node --check scripts/qa-check.cjs && node --check scripts/bridge-check.cjs && node --check scripts/real-unit-check.cjs && node --check scripts/real-unit-pair-check.cjs && node --check scripts/c3b-window-plan.cjs && node --check scripts/real-unit-matrix-check.cjs && node --check scripts/real-unit-triple-check.cjs && node --check scripts/native-startup-adapter-real-unit-check.cjs && node --check scripts/native-startup-window-real-check.cjs && node --check scripts/native-startup-absent-target-real-check.cjs && node --check scripts/native-startup-absent-target-evidence-check.cjs && node --check scripts/native-evidence-inventory-check.cjs && node --check scripts/native-startup-window-evidence-check.cjs && node --check scripts/native-startup-adapter-evidence-check.cjs && node --check scripts/test-fluctuation-inventory-check.cjs && node --check scripts/source-change-baseline-check.cjs && node --check scripts/entry-wiring-readiness-check.cjs && node --check scripts/native-product-triple-real-check.cjs && node --check scripts/native-product-triple-evidence-check.cjs && node --check scripts/rollout-design-review.cjs && node --check scripts/p2-consistency-audit.cjs && node --check scripts/desktop-check.cjs && node --check src/device.cjs && node --check src/execution.cjs && node --check src/tasks.cjs && node --check src/worker-registration-timing.cjs && node --check scripts/registration-profile.cjs && node --check test/fixtures/worker-control-diagnostics.cjs && node --check test/fixtures/worker-control-fixture.cjs && node --check test/fixtures/worker-control-pair-fixture.cjs && node --check test/fixtures/worker-fixture-process.cjs && node --check test/fixtures/worker-native-product-fixture.cjs && node --check test/fixtures/worker-native-product-owner.cjs && node --check test/fixtures/worker-native-startup-fixture.cjs && node --check test/fixtures/worker-native-startup-abort-fixture.cjs && node --check test/fixtures/worker-native-startup-adapter-fixture.cjs && node --check test/fixtures/worker-readiness-fixture.cjs && node --check test/fixtures/worker-registration-benchmark.cjs && node --check test/fixtures/worker-registration-cost-preload.cjs && node --check test/fixtures/worker-registration-cost.cjs && node --check test/fixtures/worker-registration-profile.cjs && node --check scripts/lb-temp-root.cjs && node --check scripts/lb-temp-cleanup.cjs && node --check scripts/baseline-evidence-capture.cjs && python3 -c 'import ast,sys;ast.parse(sys.stdin.read())' < test/fixtures/ready-receiver.py && bash -n scripts/lb
+
 SKIP  bridge-check local   (--skip-service)
 SKIP  desktop-check        (add --with-desktop APP to run it)
 sha256 of key files:
-      6eba9853c8a8c037  src/audit.cjs
-      1f81f5044a980fff  src/bridge.cjs
-      cb3090c100fed198  src/config.cjs
+      eef4bb4adb47abd8  src/access-window.cjs
+      75b5215132a10944  src/agent.cjs
+      eff5b1202fa86624  src/audit.cjs
+      89e2b9d9350c40c1  src/bridge.cjs
+      6570e7c872a41f8b  src/build-info.cjs
+      ee53520605f37093  src/command-policy.cjs
+      4b4ff60653089699  src/command-recovery.cjs
+      fcd017860b99ccc8  src/config.cjs
       d35ed4bbdb3d36e9  src/desktop.cjs
-      5d113fb27c40fcc8  src/files.cjs
-      22fc2e86abe92a5b  src/git.cjs
-      dbd325a6b1f6ec87  src/jobs.cjs
-      1188e624e26c55c7  src/public.cjs
-      303a002c3f3fda97  src/search.cjs
-      8c2df845fccc38f5  src/server.cjs
-      0a20c9383584326a  src/setup.cjs
-      5c49c0c963b0635f  src/tunnel.cjs
-      73d79ab2ad5ddbed  test/bridge.test.cjs
-      5a629b2350ff05fe  test/desktop.test.cjs
-      fdd37f580368e4f1  test/files.test.cjs
-      9539d0b38e2a13ba  test/git.test.cjs
-      c85f4e6cf02fe875  test/gitignore-regex.test.cjs
-      2e44019001914add  test/hidden-files.test.cjs
-      c41bde5aedd148fa  test/jobs.test.cjs
-      a6c7e46b081d399d  test/public.test.cjs
-      fc941e03d49995fb  test/sandbox.test.cjs
-      660ce7014ac6aed7  test/search.test.cjs
-      17fbe7887a1a5bd0  test/security.test.cjs
-      6a648dc1a60cd8c0  test/server.test.cjs
-      e027275cb78a9fca  test/setup.test.cjs
-      fcdfd4ccc8ba33b9  test/shell-mcp.test.cjs
-      eaf84194f566a986  test/tunnel.test.cjs
-      f28a8ce2735e9a80  test/unsandboxed.test.cjs
-      3c48ced3b95ed758  scripts/lb
-RESULT: PASS
-report: /home/cat/.local/state/localbridge-linux/release-checks/release-20261008-155744.txt
+      19df4b7d1a847f3c  src/device.cjs
+      773a4c926e6795e7  src/execution.cjs
+      4d5d1aee4a26f0aa  src/files.cjs
+      0e8b6e1cc11d45c5  src/funnel.cjs
+      457dfd6a1fb7fac4  src/git.cjs
+      a1896f3390b01d0c  src/job-archive.cjs
+      4c9b6bfd59460a04  src/jobs.cjs
+      a1f59db387e0ce84  src/public.cjs
+      157bb6d8d3577352  src/ready-transport.cjs
+      d1981a450240b86d  src/search.cjs
+      45f53eb0faa240cb  src/server.cjs
+      720ef89aea412e6b  src/setup.cjs
+      f59cf12d099fc560  src/skills.cjs
+      63f208849168490d  src/tailscale.cjs
+      437a92a231d1bd7b  src/tasks.cjs
+      75be06e45ab8a236  src/tool-calls.cjs
+      c37dac183bdafe9e  src/tool-schemas.cjs
+      fc8e30b019c72edf  src/tunnel.cjs
+      2f95ef191d8782f1  src/worker-activation.cjs
+      4be9e90568968907  src/worker-backend-optin.cjs
+      4ecdea57a503a491  src/worker-bootstrap.cjs
+      e3b74c316e4f93b5  src/worker-control-binding.cjs
+      32b912cdfa5808e9  src/worker-control-diagnostics.cjs
+      519b01c56fc4a76d  src/worker-control-observation.cjs
+      9559f6c53e3fa2e8  src/worker-control-pair.cjs
+      6a400f4841f04787  src/worker-control-registration.cjs
+      7408c905570dd5c5  src/worker-entry-lifecycle.cjs
+      dee1037f4aa8f351  src/worker-event-channel.cjs
+      a42d8eec53c88b14  src/worker-event-readiness.cjs
+      5c5a74411f347657  src/worker-event-scope.cjs
+      6e5720c32c35d26b  src/worker-guard.cjs
+      8fb256d88b69105b  src/worker-instance-events.cjs
+      e66589bf85a7a1a0  src/worker-instances.cjs
+      6a066f9d87ffd7c9  src/worker-launch.cjs
+      6504b7961bb841ae  src/worker-lifecycle.cjs
+      c69ba9f860da843e  src/worker-mcp.cjs
+      06ee56f72e9e0067  src/worker-native-control.cjs
+      ea96d9d23966678a  src/worker-native-product-scope.cjs
+      cb1408f65c617294  src/worker-native-product.cjs
+      4daf0d8fe9afc622  src/worker-native-role.cjs
+      7bf8cfd9be91401d  src/worker-native-startup-abort.cjs
+      f6d470b769c2ae69  src/worker-native-startup.cjs
+      cf8a5f8b5fc5b7c1  src/worker-native-worker.cjs
+      113c55a539848e0c  src/worker-proc.cjs
+      2f09b5520415a93e  src/worker-product-controller.cjs
+      c1e92617fbbd6475  src/worker-product-mcp.cjs
+      1d262b2dc5197841  src/worker-product-scope.cjs
+      3c3878f2fbf447b3  src/worker-product-wire.cjs
+      60d13619ff8ce958  src/worker-product.cjs
+      388752359d122841  src/worker-prototype.cjs
+      af3b05ad7072b558  src/worker-readiness.cjs
+      339dec206cdd486d  src/worker-registration-gate.cjs
+      bdd4dacc8a0ba6d7  src/worker-registration-ledger.cjs
+      5006f7081f823e75  src/worker-registration-policy.cjs
+      db4133d19881dde4  src/worker-registration-publication.cjs
+      003aeaa555285734  src/worker-registration-release.cjs
+      c465f76511dc418e  src/worker-registration-state.cjs
+      94b30dd965b1ff5d  src/worker-registration-timing.cjs
+      c6ccc00506547ade  src/worker-staged.cjs
+      52dc92a839ada731  src/worker-submission.cjs
+      4f7e410a07ce3a5e  src/worker-systemd-policy.cjs
+      c003663ed5888b66  src/worker-systemd.cjs
+      d31773d13fc9c18e  src/worker-terminal-diagnostics.cjs
+      ce0a39b3b15689eb  src/worker-terminal-review.cjs
+      877e768d5c25f806  src/worker-terminal.cjs
+      511c87dede2a1a74  test/access-window.test.cjs
+      2b33157e9e0c1fea  test/archive-process.test.cjs
+      28b2db47ff9a4c51  test/arena-client.test.cjs
+      ed4711b1a003f488  test/baseline-evidence-capture.test.cjs
+      8086f14360908386  test/bridge.test.cjs
+      5f1d67f675ee9551  test/build-info.test.cjs
+      e6fa94a59ff9d96c  test/c3b-window-plan.test.cjs
+      16b9b91259d5aad7  test/chatgpt-contract.test.cjs
+      0997bed9710b2b1d  test/coding-funnel.test.cjs
+      d7b46a8e16299dec  test/coding-session.test.cjs
+      37d1696d526f9560  test/coding-trial.test.cjs
+      8a7abc4a3dce8de0  test/command-policy.test.cjs
+      af74115452900a57  test/command-recovery.test.cjs
+      70279a9a78efdda8  test/config-availability.test.cjs
+      bfbd5c6bb9003c81  test/daemon-owner-check.test.cjs
+      ce5c3fea044ccbfa  test/daemon-socket-ready.test.cjs
+      5cd366a4e69afcf2  test/dependency-check.test.cjs
+      85d8f46d8e8e2a1c  test/desktop.test.cjs
+      3807940c6d6bc497  test/entry-wiring-readiness-check.test.cjs
+      1239257939189088  test/files.test.cjs
+      6965de65774264ba  test/funnel-health-check.test.cjs
+      105790767b76b31e  test/funnel-trial-check.test.cjs
+      d0e19cc5992ff745  test/funnel-trial-journal.test.cjs
+      f7095b8d8008fce4  test/funnel-trial.test.cjs
+      d659c7af05fea21d  test/funnel.test.cjs
+      ab3e76e123d3deb1  test/git.test.cjs
+      dee2871153ad8fa0  test/gitignore-regex.test.cjs
+      82001d0bc2a615f5  test/hidden-files.test.cjs
+      6b4a043af632794f  test/job-archive.test.cjs
+      17ba52d23e3901ff  test/job-history-mcp.test.cjs
+      e0270b397d557913  test/jobs.test.cjs
+      6aa975beb7a9c94e  test/lb-startup.test.cjs
+      81ba0ff07e7c5b1e  test/lb-temp-root.test.cjs
+      7780b133b2385db2  test/lifecycle.test.cjs
+      42093eef5dc09c93  test/managed-dependency-check.test.cjs
+      de5ea149b62342a7  test/managed-funnel-check.test.cjs
+      2d51c323f556746b  test/mcp-feedback.test.cjs
+      6290aa34a8a72a60  test/mcp-readonly-check.test.cjs
+      ad97c69d439c8dbd  test/native-evidence-inventory-check.test.cjs
+      40127961a8f36ec7  test/native-product-triple-evidence-check.test.cjs
+      4c7318b98759561f  test/native-product-triple-real-check.test.cjs
+      04806f208d60d737  test/native-startup-absent-target-evidence-check.test.cjs
+      b5d5ab8482e7d2aa  test/native-startup-absent-target-real-check.test.cjs
+      ec8320a39199cd0f  test/native-startup-adapter-evidence-check.test.cjs
+      6065423bdc4f5d60  test/native-startup-adapter-real-unit-check.test.cjs
+      67c12c1c96d10648  test/native-startup-window-evidence-check.test.cjs
+      8af1db6f66dd1941  test/native-startup-window-real-check.test.cjs
+      e574e081db2a1519  test/p2-consistency-audit.test.cjs
+      4873a4f62c484e10  test/public.test.cjs
+      b305f97d97b85c0f  test/ready-transport.test.cjs
+      85c98145da3afbb7  test/real-unit-check.test.cjs
+      3bba849996e488d2  test/real-unit-matrix-check.test.cjs
+      5d01009554b93846  test/real-unit-pair-check.test.cjs
+      2e88306aa3017e56  test/real-unit-triple-check.test.cjs
+      797668eb492e5b33  test/rollout-design-review.test.cjs
+      41dfedae90cdbfbf  test/sandbox.test.cjs
+      b09c52006b8d7136  test/search.test.cjs
+      176fa683421202e4  test/security.test.cjs
+      ad03fde65a7e1e1c  test/server.test.cjs
+      1f672ee5c79d39e7  test/setup.test.cjs
+      6278829ea00bc4cf  test/shell-mcp.test.cjs
+      c14f03d00b64f367  test/skills.test.cjs
+      11b1d49969a9d9ee  test/source-change-baseline-check.test.cjs
+      b32839f6897c9b56  test/tailscale-preparation.test.cjs
+      42b568685c1daa6f  test/test-fluctuation-inventory-check.test.cjs
+      29104e8e55b99f94  test/tunnel.test.cjs
+      ca703d8ec5fe61be  test/unsandboxed.test.cjs
+      b228407122ab516f  test/worker-activation.test.cjs
+      661830c662db59c6  test/worker-backend-optin.test.cjs
+      b2b8bda87eff469f  test/worker-baseline-diff.test.cjs
+      e790528ab2ebf410  test/worker-contract.test.cjs
+      9510600c4d887f34  test/worker-control-binding-review.test.cjs
+      12c1c88689fcb3e4  test/worker-control-binding.test.cjs
+      683452ccdbb80f03  test/worker-control-diagnostics.test.cjs
+      0ca8ff540654b682  test/worker-control-observation.test.cjs
+      c6ed6babad4b1f9a  test/worker-control-pair.test.cjs
+      5a3940431cb4c7c2  test/worker-control-registration.test.cjs
+      5fc138852bd8b69f  test/worker-deployment.test.cjs
+      3d4cb2efec73f6da  test/worker-entry-lifecycle.test.cjs
+      fc9321403a13488b  test/worker-event-channel.test.cjs
+      13e6fb6d33d71642  test/worker-event-readiness.test.cjs
+      4efbb9d4bf1c7d32  test/worker-guard-check.test.cjs
+      840dc6db3d11ec67  test/worker-guard.test.cjs
+      37356ea4b065b9b7  test/worker-handoff-contract.test.cjs
+      5bdb9a4546443a32  test/worker-instance-events.test.cjs
+      215893f9db2e96c3  test/worker-instances.test.cjs
+      df95b0705cebe0ca  test/worker-launch.test.cjs
+      6bf843e91e9c2769  test/worker-lifecycle-check.test.cjs
+      544c4b92837988a1  test/worker-lifecycle.test.cjs
+      ff566e87dc410f0e  test/worker-mcp.test.cjs
+      cc56772054ba103e  test/worker-native-bound-window.test.cjs
+      cee821a87405911c  test/worker-native-control.test.cjs
+      b449b115b1528b9c  test/worker-native-product-adapter.test.cjs
+      83df3eb7345ea2b2  test/worker-native-product-policy.test.cjs
+      94bd14a16a18aa52  test/worker-native-product.test.cjs
+      bda3ebd15dc1a0a6  test/worker-native-startup-abort.test.cjs
+      1c924e1b425c63fd  test/worker-native-startup-adapter.test.cjs
+      15021b8ed0762d1f  test/worker-native-startup.test.cjs
+      eaac4b3f8260fa13  test/worker-owner-review.test.cjs
+      012083722fbbed1a  test/worker-private-state-diagnostics.test.cjs
+      3300da14014e5ba9  test/worker-proc.test.cjs
+      8fe7ee9f3a3b1ad7  test/worker-product-admission.test.cjs
+      45d38c6c133db7bc  test/worker-product-contract.test.cjs
+      64d868d667ccb381  test/worker-product-scope.test.cjs
+      37d608e8a9e77d15  test/worker-product.test.cjs
+      3e9c5c98a446a43e  test/worker-prototype.test.cjs
+      af50a51da32f272b  test/worker-readiness.test.cjs
+      88f93d991fb0f120  test/worker-registration-adoption.test.cjs
+      1d2d95ddbc6e5b66  test/worker-registration-boundary.test.cjs
+      e0100a56f21f1562  test/worker-registration-cost.test.cjs
+      d36008dca9bd0605  test/worker-registration-ledger.test.cjs
+      e4241fe4db895231  test/worker-registration-policy.test.cjs
+      894e39df35cc1b51  test/worker-registration-profile.test.cjs
+      744c1f334c27c2a4  test/worker-registration-publication-review.test.cjs
+      b7dde94ae4a423c7  test/worker-registration-publication.test.cjs
+      a2a8e68d23c04a73  test/worker-registration-release-integration.test.cjs
+      6b6ffd5ebedd4580  test/worker-registration-release-review.test.cjs
+      fb7fbfca560916ed  test/worker-registration-release.test.cjs
+      380397741128e740  test/worker-registration-stability.test.cjs
+      66c5a00c12e49a6f  test/worker-registration-state.test.cjs
+      380dd538a0e9db6b  test/worker-registration-timing.test.cjs
+      60662550da69d0a7  test/worker-registration-workflow.test.cjs
+      83608387f8235178  test/worker-staged.test.cjs
+      b203cc0f0b287475  test/worker-submission.test.cjs
+      843afb2a0af7cefd  test/worker-systemd-policy.test.cjs
+      46f8bdb38132ad35  test/worker-systemd.test.cjs
+      c8102dbb7f1ce185  test/worker-terminal-diagnostics.test.cjs
+      af8a3924976d8d97  test/worker-terminal-publication.test.cjs
+      bfb3b6cfbc097925  test/worker-terminal-review-native.test.cjs
+      b3903fbc76245045  test/worker-terminal-review.test.cjs
+      628c10f6355721b4  test/worker-terminal.test.cjs
+      5367dde898fd3a95  scripts/lb
+RESULT: FAIL (1 failed step(s))
+report: /home/cat/.local/state/localbridge-linux/release-checks/release-20261126-121258.txt
 ```

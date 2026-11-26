@@ -72,14 +72,15 @@ test('parseSourceChanges extracts src paths from modified, untracked and renamed
   assert.deepEqual(check.parseSrcChanges(''), []);
 });
 
-test('the committed tree is wired but not selected, and stays blocked on six acceptance/release gates', async () => {
+test('the committed tree is wired but not selected, and stays blocked on five acceptance/release gates', async () => {
   const result = await verifyWith();
   assert.equal(result.status, 'blocked');
   assert.equal(result.gateCount, 12);
-  assert.equal(result.blockingCount, 6);
-  assert.equal(result.technicalBlockingCount, 4);
+  assert.equal(result.blockingCount, 5);
+  assert.equal(result.technicalBlockingCount, 3);
   assert.equal(state(result, 'R1-worktree-clean'), 'cleared');
   assert.equal(state(result, 'R2-audit-red'), 'cleared');
+  assert.equal(state(result, 'R3-release-result-current'), 'cleared');
   assert.equal(state(result, 'R4-p2-release-gates-recorded'), 'cleared');
   assert.equal(state(result, 'W6-optin-safety-invariants'), 'cleared');
   assert.equal(state(result, 'R5-git-push-authorization'), 'blocking');
