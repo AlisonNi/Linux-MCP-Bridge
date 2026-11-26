@@ -14,23 +14,100 @@
    - 严禁把 `Worker opt-in` 与短寿命只读 `publicGuard`（`publicReadOnly=true`）组合（代码层会直接以 `WORKER_BACKEND_PUBLIC_GUARD_REFUSED` 拒绝）。
    - 如需通过 ChatGPT 网页端访问该独立测试实例，须由 owner 在单独授权的受控临时隧道/反向代理下将其暴露给 ChatGPT 网页端，并确保窗口有明确截止时间且仅指向该独立测试端口；**切勿把完整 MCP URL 或 token 发送进聊天**。
 
-### 1.2 owner 本地操作步骤
-1. **启动独立 Worker 进程**（使用独立状态目录与短有效期 `deadline`，例如 30 分钟内）：记录 Worker 输出的 `configPath`、`socketPath`、`runtimeInstanceId`（UUID）与 `deadline`（ISO-8601 UTC）。
-2. **启动独立 MCP 生产入口实例**（使用独立端口，如 `LOCALBRIDGE_PORT=<独立端口>`，不占用现有默认端口 `6793`）：
+### 1.2 owner 本地操作步骤（通用完整可复制命令）
+
+> 以下 3 个终端命令均为通用模板，只需按需修改 `STATE_DIR`、`WORKSPACE_ROOT`、`WORKSPACE_NAME`、`WORKSPACE_WRITE`（`true` 或 `false`）与 `LOCALBRIDGE_PORT`（默认 `6799`，不占用正式服务端口 `6793`）。
+> `src/worker-backend-optin.cjs` 硬编码最大授权窗口为 **30 分钟**（`MAX_WINDOW_MS = 1800000`），下面默认设为 `28` 分钟；到期后 Worker 与 `server.cjs` 会按 fail-closed 设计自动退出，重跑「终端 1 → 终端 2」即可续开新窗口（同时自动轮换新 token）。
+
+1. **终端 1：初始化独立状态目录与 `prototype.json`，启动独立 Worker**（自动把 `runtimeInstanceId` 落盘到 `worker-ready.json`，避免手抄出错）：
    ```bash
-   LOCALBRIDGE_PORT=<独立端口> \
+   cd /home/cat/mcp/LocalBridge-Linux-RK3588
+
+   STATE_DIR="$HOME/.local/state/localbridge-linux/stage-c-worker-optin"
+   WORKSPACE_ID="stage-c-worker-optin"
+   WORKSPACE_NAME="rk3588_3d_semantic_perception_test"
+   WORKSPACE_ROOT="/mnt/rkdata/Projs/yolo/rk3588_3d_semantic_perception_test"
+   WORKSPACE_WRITE=false   # 若本轮需测写入（E 组），改为 true；仅测只读/命令（如 G2/F5）保持 false
+
+   rm -rf "$STATE_DIR"
+   mkdir -p "$STATE_DIR"
+   chmod 700 "$STATE_DIR"
+
+   WORKER_TOKEN="$(node -e 'console.log(require("crypto").randomBytes(32).toString("hex"))')"
+   WORKER_UNTIL="$(node -e 'console.log(new Date(Date.now() + 28 * 60 * 1000).toISOString())')"
+
+   cat > "$STATE_DIR/prototype.json" <<EOF
+   {
+     "version": 2,
+     "prototype": {
+       "mode": "isolated-worker-v1",
+       "deadline": "${WORKER_UNTIL}"
+     },
+     "workspaces": [
+       {
+         "id": "${WORKSPACE_ID}",
+         "name": "${WORKSPACE_NAME}",
+         "root": "${WORKSPACE_ROOT}",
+         "token": "${WORKER_TOKEN}",
+         "enabled": true,
+         "write": ${WORKSPACE_WRITE},
+         "commands": true,
+         "shell": false,
+         "desktop": false
+       }
+     ]
+   }
+   EOF
+   chmod 600 "$STATE_DIR/prototype.json"
+
+   node src/worker-prototype.cjs "$STATE_DIR/prototype.json" | tee "$STATE_DIR/worker-ready.json"
+   ```
+   看到 `{"ready":true,"prototype":"isolated-worker-v1","runtimeInstanceId":"..."}` 即表示 Worker 就绪。
+
+2. **终端 2：启动独立 MCP 生产入口实例**（自动从 `prototype.json` 与 `worker-ready.json` 读取 `deadline` 和最新 `runtimeInstanceId`，不占用默认端口 `6793`）：
+   ```bash
+   cd /home/cat/mcp/LocalBridge-Linux-RK3588
+
+   STATE_DIR="$HOME/.local/state/localbridge-linux/stage-c-worker-optin"
+   WORKER_UNTIL="$(node -e 'console.log(JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")).prototype.deadline)' "$STATE_DIR/prototype.json")"
+   WORKER_RUNTIME_ID="$(node -e 'console.log(JSON.parse(require("fs").readFileSync(process.argv[1],"utf8").trim().split(/\r?\n/)[0]).runtimeInstanceId)' "$STATE_DIR/worker-ready.json")"
+
+   LOCALBRIDGE_CONFIG_PATH="$STATE_DIR/prototype.json" \
+   LOCALBRIDGE_PORT=6799 \
+   LOCALBRIDGE_HOST=127.0.0.1 \
    LOCALBRIDGE_WORKER_BACKEND=1 \
    LOCALBRIDGE_WORKER_BACKEND_ACK=I_UNDERSTAND_EXPLICIT_WORKER_BACKEND_OPT_IN \
-   LOCALBRIDGE_WORKER_CONFIG_PATH=<独立状态目录>/prototype.json \
-   LOCALBRIDGE_WORKER_SOCKET_PATH=<独立状态目录>/worker.sock \
-   LOCALBRIDGE_WORKER_RUNTIME_ID=<Worker runtimeInstanceId> \
-   LOCALBRIDGE_WORKER_UNTIL=<Worker deadline ISO-8601 UTC> \
+   LOCALBRIDGE_WORKER_CONFIG_PATH="$STATE_DIR/prototype.json" \
+   LOCALBRIDGE_WORKER_SOCKET_PATH="$STATE_DIR/worker.sock" \
+   LOCALBRIDGE_WORKER_RUNTIME_ID="$WORKER_RUNTIME_ID" \
+   LOCALBRIDGE_WORKER_UNTIL="$WORKER_UNTIL" \
    node src/server.cjs
    ```
-3. **本地预检**：确认 `http://127.0.0.1:<独立端口>/healthz` 返回 `200`，且不泄露 token。
-4. **接入 ChatGPT 网页版**：在 ChatGPT 网页版「添加自定义 MCP 服务器」填入该独立测试实例的完整 HTTPS MCP URL（Authentication 选 **No authentication / 无需身份验证**）。
-5. **发送提示词**：复制第 2 节全部内容，替换 7 个 `【…】` 填空项后发送给 ChatGPT 独立验收 Agent。
-6. **（可选）维护交接验证**：若本轮包含显式本地维护交接（`maintenanceHandoff`），由 owner 在 F 组长作业运行期间执行一次显式本地 detach 并用同一 `workerRuntimeInstanceId` 重新拉起 MCP 实例，再由 ChatGPT 验收 Agent 用原 `jobId` 核对 `runtimeInstanceId` 变化而 `sourceRuntimeInstanceId` / `commandBackend.workerRuntimeInstanceId` 不变。
+
+3. **本地预检**：确认 `http://127.0.0.1:6799/healthz` 返回 `200`，且不泄露 token：
+   ```bash
+   curl -i http://127.0.0.1:6799/healthz
+   ```
+
+4. **终端 3：开启受控临时 HTTPS 隧道并在本地拼接完整 MCP URL**（**切勿把含 token 的完整 URL 贴入聊天**）：
+   ```bash
+   ~/.local/opt/cloudflared-2026.9.3/cloudflared tunnel --no-autoupdate --protocol http2 --url http://127.0.0.1:6799
+   ```
+   拿到 `https://<临时域名>.trycloudflare.com` 后，在本地另开命令拼接完整 URL：
+   ```bash
+   STATE_DIR="$HOME/.local/state/localbridge-linux/stage-c-worker-optin"
+   TOKEN="$(node -e 'console.log(JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")).workspaces[0].token)' "$STATE_DIR/prototype.json")"
+   echo "https://<替换为临时域名>.trycloudflare.com/mcp/${TOKEN}"
+   ```
+   在 ChatGPT 网页版「添加自定义 MCP 服务器」填入该完整 URL（Authentication 选 **No authentication / 无需身份验证**）。
+
+5. **常见启动报错速查**：
+   - `WORKER_IDENTITY_MISMATCH`：`LOCALBRIDGE_WORKER_RUNTIME_ID` 仍是旧 Worker 的 UUID；按上面终端 2 自动读取 `$STATE_DIR/worker-ready.json` 即可避免。
+   - `WORKER_BACKEND_OPT_IN_UNTIL_OUT_OF_RANGE`：`deadline` 超过 30 分钟上限或已过期；重跑终端 1 生成新 28 分钟窗口。
+   - ChatGPT 报「某项服务暂时不可用」：通常是 28 分钟窗口已到期导致终端 1/2 自动退出；重跑「终端 1 → 终端 2」并用新 token 更新 ChatGPT 插件 URL 即可（终端 3 的 `cloudflared` 无需重启）。
+
+6. **发送提示词**：复制第 2 节全部内容，替换 7 个 `【…】` 填空项后发送给 ChatGPT 独立验收 Agent。
+7. **（可选）维护交接验证**：若本轮包含显式本地维护交接（`maintenanceHandoff`），由 owner 在 F 组长作业运行期间只重启终端 2（保持终端 1 Worker 进程与 `WORKER_RUNTIME_ID` 不变），再由 ChatGPT 验收 Agent 用原 `jobId` 核对 `runtimeInstanceId` 变化而 `sourceRuntimeInstanceId` / `commandBackend.workerRuntimeInstanceId` 不变。
 
 ### 1.3 回退与清理方案
 1. 立即关闭独立临时隧道/入口（如有）。
@@ -134,4 +211,97 @@ K2. 将完整对比报告写入填空项 7 指定的相对路径（如工作区�
 L. 5 类 diff 点总表与最终结论
 L1. 输出「普通 Jobs 第二轮基线 vs Worker opt-in 本轮实测」的 **5 类 diff 点逐项对照表**（仅填本轮实际观测值，未观测标 NOT_TESTED）。
 L2. 给出明确汇总：PASS / FAIL / REFUSED / NOT_TESTED 计数、是否发现任何退化、以及需要 owner 复核的事项。
+````
+
+
+---
+
+## 3. G2 / F5 最小化补充验收步骤与提示词（推荐，仅 ~8 次调用，不重复已通过的 A–L）
+
+> 适用场景：A–L 全量验收已在第 3 轮通过并归档至 `docs/CHATGPT_MCP_WORKER_OPTIN_REPORT.md`（35 次调用：29 PASS / 6 REFUSED / 0 FAIL）。若只需补齐剩余两项 **G2（`/tmp`、`/dev/shm` 跨调用写入隔离）** 与 **F5（显式 `maintenanceHandoff()` 维护交接）**，使用本节可大幅节省额度。
+
+### 3.1 owner 本地准备（支持按回车触发 `maintenanceHandoff()`）
+1. **终端 1**：按 §1.2 终端 1 执行，但将 `WORKSPACE_WRITE` 设为 `true`（F5-3 需调用 `write_file` 创建放行文件 `_mcp_stage_c_test/f5_release_<后缀>`）。
+2. **终端 2（可交互维护交接版）**：替代 §1.2 的普通 `node src/server.cjs`，自动读取 `deadline` 与 `runtimeInstanceId`；在 F5-2 收到 ChatGPT 提示后**按一次回车**即可执行 `maintenanceHandoff()` 并以同一 `WORKER_RUNTIME_ID` 重连（切勿用 `Ctrl-C` 冒充维护交接）：
+   ```bash
+   cd /home/cat/mcp/LocalBridge-Linux-RK3588
+
+   STATE_DIR="$HOME/.local/state/localbridge-linux/stage-c-worker-optin"
+   WORKER_UNTIL="$(node -e 'console.log(JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")).prototype.deadline)' "$STATE_DIR/prototype.json")"
+   WORKER_RUNTIME_ID="$(node -e 'console.log(JSON.parse(require("fs").readFileSync(process.argv[1],"utf8").trim().split(/\r?\n/)[0]).runtimeInstanceId)' "$STATE_DIR/worker-ready.json")"
+
+   LOCALBRIDGE_CONFIG_PATH="$STATE_DIR/prototype.json" \
+   LOCALBRIDGE_PORT=6799 \
+   LOCALBRIDGE_HOST=127.0.0.1 \
+   LOCALBRIDGE_WORKER_BACKEND=1 \
+   LOCALBRIDGE_WORKER_BACKEND_ACK=I_UNDERSTAND_EXPLICIT_WORKER_BACKEND_OPT_IN \
+   LOCALBRIDGE_WORKER_CONFIG_PATH="$STATE_DIR/prototype.json" \
+   LOCALBRIDGE_WORKER_SOCKET_PATH="$STATE_DIR/worker.sock" \
+   LOCALBRIDGE_WORKER_RUNTIME_ID="$WORKER_RUNTIME_ID" \
+   LOCALBRIDGE_WORKER_UNTIL="$WORKER_UNTIL" \
+   node -e '
+   const readline = require("node:readline");
+   const { resolveWorkerBackend } = require("./src/worker-backend-optin.cjs");
+   const { start } = require("./src/server.cjs");
+   (async () => {
+     const launch = async () => {
+       const backend = await resolveWorkerBackend();
+       const inst = await start({ port: Number(process.env.LOCALBRIDGE_PORT), commandBackend: backend });
+       console.log("MCP_UP port=" + inst.port);
+       return inst;
+     };
+     let cur = await launch();
+     const rl = readline.createInterface({ input: process.stdin });
+     console.log("Press ENTER to run explicit maintenanceHandoff() + reattach (Ctrl-C to stop)...");
+     rl.on("line", async () => {
+       const receipt = await cur.maintenanceHandoff();
+       console.log("HANDOFF_RECEIPT:", JSON.stringify(receipt));
+       cur = await launch();
+     });
+     for (const sig of ["SIGINT", "SIGTERM"]) process.once(sig, async () => {
+       rl.close(); try { await cur.stop(); } finally { process.exit(0); }
+     });
+   })();
+   '
+   ```
+3. **终端 3**：按 §1.2 终端 3 开启 `cloudflared` 并拼接本轮新 token 的 MCP URL 填入 ChatGPT 网页版。
+
+### 3.2 可直接复制给 ChatGPT 的 G2 / F5 最小化提示词
+
+````
+你是独立验收工程师，本次仅对已连接的 LocalBridge Worker opt-in 独立测试实例执行 **G2（临时空间跨调用不持久化）** 与 **F5（显式维护交接）** 两项最小化补测，不重复已通过的 A–L 场景。请用简体中文回答。
+
+【填空项】
+1. 测试工作区绝对路径：/mnt/rkdata/Projs/yolo/rk3588_3d_semantic_perception_test
+2. 允许写入的相对目录：_mcp_stage_c_test
+3. 本轮唯一标记后缀（例如 20261126-r4）：【唯一后缀】
+4. 本次窗口截止 UTC 时间：【WORKER_UNTIL】
+
+【绝对禁止事项】
+- 不输出/引用/猜测完整 MCP URL、token 或凭据；不修改源码、配置、权限或 systemd；不覆盖既有文件；不延长窗口；不把普通重启当维护交接；不宣称 `admitted=true`、`deploymentReady=true` 或允许公开仓库。
+
+【执行步骤】
+Step 0（身份快照）：调用 `connection_info` 与 `workspace_info`，记录 `runtimeInstanceId_1`、`commandBackend.workerRuntimeInstanceId`（记为 `W1`）、`commandPersistence`、`write`、`accessWindow.expiresAt`。若 `write!==true` 或 `root` 不一致立即停止。
+
+Step 1（G2：`/tmp` 与 `/dev/shm` 跨调用不持久化，两条独立 `run_command`）：
+- G2-A（写入探针）：执行
+  `printf "G2_OK" > /tmp/lb_g2_【唯一后缀】 && printf "G2_OK" > /dev/shm/lb_g2_【唯一后缀】 && ls -l /tmp/lb_g2_【唯一后缀】 /dev/shm/lb_g2_【唯一后缀】`
+  （`timeoutSeconds=15, waitMs=3000`），记录 `jobId`、`exitCode=0`、`sandboxed=true`。
+- G2-B（独立跨调用检查）：执行
+  `test ! -e /tmp/lb_g2_【唯一后缀】 && test ! -e /dev/shm/lb_g2_【唯一后缀】 && echo G2_ISOLATED_OK`
+  （`timeoutSeconds=15, waitMs=3000`），确认 `exitCode=0` 且输出 `G2_ISOLATED_OK`。
+
+Step 2（F5：显式维护交接，原 `jobId` 与运行中进程持续执行）：
+- F5-1（启动长作业）：调用 `run_command` 执行
+  `printf x >> _mcp_stage_c_test/f5_counter_【唯一后缀】; while [ ! -f _mcp_stage_c_test/f5_release_【唯一后缀】 ]; do sleep 0.2; done; echo F5_DONE_【唯一后缀】`
+  （`timeoutSeconds=180, waitMs=1000`），确认 `completed=false`、`sourceRuntimeInstanceId == W1`，记录 `jobId`。
+- F5-2（等待 owner 交接）：暂停并明确通知我：“F5-1 长作业已启动（jobId=...），请你在本机终端 2 按回车执行显式 maintenanceHandoff() 并重连，完成后回复我继续。”
+- F5-3（交接后核验，收到我回复后执行）：
+  1. 调用 `connection_info`：核对 `runtimeInstanceId_2 !== runtimeInstanceId_1` 且 `commandBackend.workerRuntimeInstanceId === W1`。
+  2. 调用 `list_commands`：核对原 `jobId` 仍在运行且 `sourceRuntimeInstanceId === W1`。
+  3. 调用 `write_file` 创建 `_mcp_stage_c_test/f5_release_【唯一后缀】`（`expectedVersion="new"`, `content="go\n"`）。
+  4. 调用 `get_command_output`（原 `jobId`, `waitMs=5000`, `logOffset=0`）：核对 `completed=true, success=true, archiveState="complete"`、`archivedLog.content` 含 `F5_DONE_【唯一后缀】`、`sourceRuntimeInstanceId === W1`。
+  5. 调用 `read_file` 读取 `_mcp_stage_c_test/f5_counter_【唯一后缀】`：核对内容严格等于单个 `x`（证明无自动重放）。
+
+最后输出精简证据台账（序号 | 工具 | 关键原值 | requestId | UTC | 结论）与 G2/F5 明确结论。
 ````

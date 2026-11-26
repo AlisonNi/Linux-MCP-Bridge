@@ -3,7 +3,7 @@
 > [!NOTE]
 > 本文档已精简，仅保留近期开发所需的当前状态、活跃里程碑、后续路线与审计锚点。**如需查询较久远的开发记录，请查阅 [docs/project_plan_backup.md](docs/project_plan_backup.md)**。
 
-**2026-11-26 当前：阶段 C（Worker opt-in 真实 ChatGPT 网页版 MCP 独立验收）已完成第三轮续测并归档（35 次真实调用：29 PASS / 6 REFUSED / 0 FAIL），核心功能（后端身份、5 类 diff 点、E1–E4 乐观锁与补丁、F1–F4 真实 Worker 作业与归档日志、G1 凭据隔离、H1 错误契约、K2 报告落盘）全部通过，保留项为 G2 `/tmp` 跨调用写入隔离实测、F5 显式维护交接及非 Git 工作区限制；默认仍为普通 Jobs、`admitted=false`、`deploymentReady=false`、`c1c4EvidenceClaimed=false`、`M-P2-NATIVE-01` 未完成、`P3` 与 `ROLLOUT` 不提前，本批不构成 C2 准入结论或公开仓库授权。** 归档报告见 [CHATGPT_MCP_WORKER_OPTIN_REPORT.md](file:///home/cat/mcp/LocalBridge-Linux-RK3588/docs/CHATGPT_MCP_WORKER_OPTIN_REPORT.md)（SHA-256 `cdf9ca7d...`），详情见第 1.5 节。唯一下一步：由 owner 评估是否补测 G2 临时目录写入隔离与 F5 显式维护交接，或按阶段 D 推进 `RELEASE_CHECKLIST.md` 复核与独立分支变更提交授权。
+**2026-11-26 当前：阶段 C（Worker opt-in 真实 ChatGPT 网页版 MCP 独立验收）已完成第三轮全量归档（35 次调用：29 PASS / 6 REFUSED / 0 FAIL）及 G2/F5 轻量补测（G2 `/tmp` 与 `/dev/shm` 跨调用写入隔离 **PASS**；F5 显式维护交接核心结果通过——原作业 `exitCode=0`、`W1` 不变、`archiveState=complete`、`counter=1B "x"` 无自动重放，如实保留交接前 `runtimeInstanceId_1` 与交接后释放前运行中间态两项步骤证据缺口）；默认仍为普通 Jobs、`admitted=false`、`deploymentReady=false`、`c1c4EvidenceClaimed=false`、`M-P2-NATIVE-01` 未完成、`P3` 与 `ROLLOUT` 不提前，本批不构成 C2 准入结论或公开仓库授权。** 归档报告见 [CHATGPT_MCP_WORKER_OPTIN_REPORT.md](file:///home/cat/mcp/LocalBridge-Linux-RK3588/docs/CHATGPT_MCP_WORKER_OPTIN_REPORT.md)（SHA-256 `cdf9ca7d...`），详情见第 1.6 节。唯一下一步：由 owner 授权提交当前文档更新、决定是否清理历史测试临时目录，以及评估 `M-P2-NATIVE-01` 实机准入或阶段 D 后续授权。
 
 ---
 
@@ -68,6 +68,11 @@
   - 按用户批准的双轨测试策略升级 [release-check.sh](file:///home/cat/mcp/LocalBridge-Linux-RK3588/scripts/release-check.sh)（默认 `npm run test:serial`，提供显式 `--concurrent` 跑 `npm test`，在 `AUTO-RESULT` 记录 `git`、测试模式/命令、退出码与统计汇总，不将串行通过冒充并发通过），于干净检查点 `95ac34d` 推送至 `origin/codex/worker-stage-c`（保留 `20261126-103212` 与 `20261126-112953` 历史报告与日志）。
   - 在干净工作区执行 `bash scripts/release-check.sh --skip-service`（报告 `20261126-121258`，`test_mode: serial`，exit 1，`RESULT: FAIL (1 failed step(s))`）：`npm run test:serial` **1991 项，1988 PASS / 3 FAIL / 0 SKIP / 0 CANCELLED，4266.845 秒**；`npm run check` **PASS**；`git diff --check` 干净。
   - 3 项失败定位：① `#168` [entry-wiring-readiness-check.test.cjs:75](file:///home/cat/mcp/LocalBridge-Linux-RK3588/test/entry-wiring-readiness-check.test.cjs#L75) 因 `R3-release-result-current` 已 `cleared` 使阻塞门禁数由 6 降为 5（已同步更新该断言并定向复测通过）；② `#801`（旧 v3）与 `#913`（旧 v4）为无发布协调历史路径的 `LEDGER_OBSERVATION` 失败关闭竞争（未放宽 v3/v4 边界，不破坏安全不变量）。全仓 v5、`worker-systemd`、`worker-terminal`、`worker-native-product`、`worker-baseline-diff`、`worker-entry-lifecycle`、`mcp-feedback` 全部通过。
+- **阶段 C 轻量补测记录（2026-11-26 晚，G2 / F5）**：
+  - **G2（`/tmp` 与 `/dev/shm` 跨调用写入隔离，`20261126-r4`）**：**PASS**。两条独立 `run_command`（`5ec51e3c-...` 写入 5 字节探针、`6f870103-...` 校验双路径均不存在并输出 `G2_ISOLATED_OK`），同属 `W1=048f3115-...` 且 `sandboxed=true`。
+  - **F5（显式维护交接，`20261126-r5`）**：**核心结果通过，保留 2 项步骤证据缺口**。原作业 `64051434-c7c0-4726-9d77-4036e7aa8045`（`W1=65b7508e-151e-443e-9315-18759e03fe63`）完成返回 `exitCode=0`、`archiveState=complete`、`archivedLog.content="F5_DONE_20261126-r5\n"`、`f5_counter_20261126-r5` 严格 1 字节 `"x"`（无自动重放）；因接手时作业已结束，未截获交接前 `runtimeInstanceId_1` 对比与交接后释放前运行中间态快照，按实记录不夸大。
+  - 已将通用 3 终端启动模板（自动读取 `worker-ready.json` 与 `prototype.json`）及 §3 G2/F5 最小化补测步骤整合至 [CHATGPT_MCP_WORKER_OPTIN_TEST_PROMPT.md](file:///home/cat/mcp/LocalBridge-Linux-RK3588/docs/CHATGPT_MCP_WORKER_OPTIN_TEST_PROMPT.md)。
+  - 按用户授权执行 `npm run temp:prune`（`removed=414, failures=0`），复核 `npm run temp:clean` 全部归零（`fixed-root=0, legacy-1=0, legacy-2=0`）。当前本机非授权技术门禁已全部 `cleared`，后续仅余需用户明确决策/授权的门禁（`W1`/`W2`/`W5` 原生准入与 `ROLLOUT`、`R5`/`R6` 发布与公开授权）。
 
 ---
 
