@@ -2,7 +2,7 @@
 
 > 本页保留开发断点、近期证据和实施顺序。如需查询较久远的开发记录，请查阅 [docs/project_plan_backup.md](docs/project_plan_backup.md)。[2026-11-30 精简前快照](docs/project_plan_backup.md#2026-11-30-计划精简前快照)包含原计划全文和原节号。
 
-**2026-11-30 当前：已完成工程收口（RK3588 硬件适配器显式 opt-in 接线、三大方向文档更新与 MIT `LICENSE`）并记录产品与发布裁定（§1.12，仅本地提交未推送）。** P2 一致性审计维持 **29/29 全绿**。下一步待补完 ChatGPT 网页端自定义 MCP 实测后，按用户裁定将原 `main` 重命名为 `basic`，并以“默认普通 Jobs + 实验性 opt-in Worker”形态推送公开至 `main`（不行则 `master`）。当前默认普通 Jobs，`admitted=false`、`deploymentReady=false`、`c1c4EvidenceClaimed=false`、`allowStop=false`、`private: true` 和 51 秒绝对窗口维持既有边界。`M-P2-NATIVE-01` 尚未完成，隔离实机验证不构成 C2 准入结论。ROLLOUT/P3 继续按现有门禁推进。
+**2026-11-30 当前：已完成 ChatGPT 网页端自定义 MCP 实测（0 FAIL，§1.13），并将按用户裁定把原 `main` 重命名为 `basic`、推送当前三大方向 + 默认普通 Jobs / 实验性 opt-in Worker 形态至 `main`（不行则 `master`）。** P2 一致性审计维持 **29/29 全绿**。当前默认普通 Jobs，`admitted=false`、`deploymentReady=false`、`c1c4EvidenceClaimed=false`、`allowStop=false`、`private: true` 和 51 秒绝对窗口维持既有边界。`M-P2-NATIVE-01` 尚未完成，隔离实机验证不构成 C2 准入结论。ROLLOUT/P3 继续按现有门禁推进。
 
 ## 1. 近期状态与证据
 
@@ -103,6 +103,11 @@ node --test --test-concurrency=1 test/{server,mcp-feedback,command-policy,files,
 - **三大方向文档与开源许可**：更新 [`README.md`](README.md) 与 [`docs/COMMANDS.md`](docs/COMMANDS.md)，完整覆盖基础 Coding MCP、通用 Linux 观察/诊断/构建 MCP 与 Embedded Linux（RK3588）硬件测试 MCP 三大方向及所有默认关闭/显式 opt-in 边界；仓库根目录新增 MIT [`LICENSE`](LICENSE)。
 - **产品与发布裁定记录**：用户于 2026-11-30 确认首版公开发布形态为**默认普通 Jobs + 实验性 opt-in Worker**；待补完 **ChatGPT 网页端自定义 MCP 实测**确认一切正常后，将原 `main` 分支重命名为 `basic`，再把当前三大方向 + 默认普通 Jobs/实验性 Worker 形态推送至 `main`（不行则 `master`）。本轮因网页端实测尚未执行，**暂未重命名分支、未改 `private: true`、未执行 `git push`**。
 - **验证**：[opt-in 用例](test/rk3588-hardware-optin.test.cjs)（3/3）与 `rk3588-unified-hardware`/`hardware-mcp`/`server` 合计 **11/11 通过**，`npm run check` 与 `git diff --check` 通过，本地提交后 `p2-consistency-audit --audit` 维持 **29/29 全绿**。
+
+### 1.13 ChatGPT 网页端自定义 MCP 实测与分支推送（2026-11-30）
+
+- **实测结果**：通过 Tailscale Funnel 临时窗口连接隔离工作区 `/home/cat/.local/share/localbridge-test/tmp/.lb-coding-check-n7Xb3v`，在 ChatGPT 网页版自定义 MCP（16 项工具）完成 A–G、I、K、L 实测，**0 FAIL**。服务端 `version=0.5.2`、`runtimeInstanceId=3a617492-cfc1-4409-b536-1c4b0c84a987`、`sourceId=sha256:09524cf1ffe808e87174092f63a62907d23a27601db8d9af66571a0e615c4aa6`（91 文件），确认默认普通 Jobs（`commandPersistence=memory`、`executionOwner=mcp-process`、无 `commandBackend`）、版本化写入与 `STALE_FILE`/`PATCH_CONFLICT`、`run_command`（`baseline-ok arm64`）、bwrap `/tmp` 隔离（`PRIVATE_PER_COMMAND`）及 `.ssh`/`.gnupg` 空目录遮蔽（`EXISTS entries=0`）全部通过。远端报告已核验落盘（`BASELINE_REPORT.md`、`18024` 字节、SHA-256 `c90b6c528d49fa4d9a2dbbef27b41053a753ed1c606a251abc2712a832446177`），公网服务已停止（`inactive`）。
+- **分支重命名与推送**：按用户 2026-11-30 裁定，将原 `main` 重命名为 `basic` 并推送 `origin/basic`，将当前三大方向 + 默认普通 Jobs / 实验性 opt-in Worker 形态推送至 `origin/main`（若受保护则推至 `origin/master`）。GitHub 仓库可见性由用户在 GitHub 网页端最终切换。
 
 ## 2. 三方向架构与实施顺序
 

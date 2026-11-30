@@ -2,15 +2,45 @@
 
 > **状态与边界（2026-11-19）**：本文件是**测试方案与可复制提示词**，不是测试结论，也不代表测试已执行。项目当前 `version=0.5.2`、`private: true`、默认仍为普通 Jobs（`productionEntryWired=true` / `productionEntrySelected=false`）、`admitted=false` / `deploymentReady=false`。本测试的定位是**在正式启用 Worker 后端之前，冻结一份普通 Jobs 路径的可核对能力基线**，供后续 Worker 测试逐项 diff；它**不测试 Worker opt-in 本身**、不切换后端、不授权公开仓库、不替代 C1–C6 取证。公开仓库的四道前置条件与 `R6-public-repository-preconditions` 恒定阻塞状态不因本文件改变。
 
-## 1. 使用方式
+## 1. 使用方式与分工清单
 
-**由 owner（人）在发送前完成，ChatGPT 不执行这些操作：**
+本测试严格区分 **Agent 可代办步骤** 与 **必须由你本人（owner）完成的步骤**（涉及公网隧道启停、交互键入 `PUBLIC`、以及 ChatGPT 网页端操作，Agent 按安全边界不得越权代办）。
 
-1. 准备一个**专用隔离测试工作区**（不是业务工作区、不是源码树本身），并确认其绝对路径、权限组合与有效期。参考 `BEGINNER_GUIDE.md` 第 5 节、`README.md` 快速开始第 4 步与远程访问章节。
-2. 按需建立临时窗口（`lb coding-check` → `lb coding-start`，两次预检、交互键入精确 `PUBLIC`、`--expect-review` 必须等于 `reviewDigest`）；把**完整 HTTPS URL**（含 `/mcp/` 后的 token）填入 ChatGPT 网页版「添加自定义 MCP 服务器」，Authentication 选 **No authentication / 无需身份验证**。不要把该 URL 当网页直接打开（会返回 `INITIALIZE_REQUIRED`），也不要把 token 发进聊天。
-3. 在 ChatGPT 对话中启用该连接，**把第 2 节整段复制过去**，并先替换其中 6 个 `【…】` 填空项。
-4. 第 3 节是事实附录，供 owner 核对提示词中的字段、数值与错误码，**不需要复制**；也不要把附录里的预期值当作测试结论回填给 ChatGPT。
-5. 测试结束后保存 ChatGPT 的完整报告与原始工具输出，保留测试目录供复核；按 `docs/RELEASE_CHECKLIST.md` 第四节「公开仓库前置条件」逐项人工复核。**测试通过本身不构成公开仓库授权**。
+### A. 可由 Agent 完成（本次已全部代办完成）
+
+1. **创建专用隔离测试工作区**（不触碰源码树与业务工作区）：已建立 `/home/cat/.local/share/localbridge-test/tmp/.lb-coding-check-n7Xb3v`，并初始化最小 Git 仓库（含 `README.md`、`sample.txt`、`.gitignore`、`ignored.tmp` 及写入目录 `.localbridge-baseline/`）。
+2. **检查当前服务状态**：已确认本机 `scripts/lb status` 为 `inactive`，无残留公网窗口。
+3. **预填第 2 节的 6 个填空项**：下方第 2 节中的工作区路径、写入目录、低负载命令、预期权限组合与报告保存路径均已按上述隔离工作区填好。
+
+### B. 必须由你本人（owner）完成
+
+1. **在本机终端启动临时公网 MCP 窗口（二选一）**：
+   - **方式 A（推荐，Tailscale Funnel 单工程限时窗口，30 分钟）**：
+     ```bash
+     cd /home/cat/mcp/LocalBridge-Linux-RK3588
+     ./scripts/lb coding-check \
+       --root /home/cat/.local/share/localbridge-test/tmp/.lb-coding-check-n7Xb3v \
+       --origin https://<你的-tailscale-主机名>.ts.net \
+       --minutes 30
+     ```
+     运行后复制输出中的 `./scripts/lb coding-start ... --expect-review <reviewDigest>` 命令并执行，按提示交互键入精确的 `PUBLIC`；随后运行 `./scripts/lb coding-url` 获取完整 HTTPS MCP URL。
+   - **方式 B（Cloudflare Quick Tunnel，1 小时）**：
+     ```bash
+     cd /home/cat/mcp/LocalBridge-Linux-RK3588
+     ./scripts/lb add /home/cat/.local/share/localbridge-test/tmp/.lb-coding-check-n7Xb3v baseline-test
+     ./scripts/lb start --public 1   # 按提示交互键入 PUBLIC
+     ./scripts/lb show-url baseline-test
+     ```
+2. **在 ChatGPT 网页端添加自定义 MCP 连接**：
+   - 将上一步获得的**完整 HTTPS URL**（含 `/mcp/<token>`）填入 ChatGPT 网页版「添加自定义 MCP 服务器」。
+   - Authentication 选择 **No authentication（无需身份验证）**。
+   - 不要把该 URL 当普通网页直接打开（会返回 `INITIALIZE_REQUIRED`），也不要把 token 发进聊天内容。
+3. **发送第 2 节提示词执行验收**：
+   - 在 ChatGPT 新对话中启用该 MCP 连接，**直接整段复制第 2 节全部内容发送**（6 个填空项已预填；如你希望精确校验第 4 项截止时间，可把「未知」替换为窗口启动输出中的 UTC 时间）。
+   - 第 3 节是事实附录，供你人工核对字段与错误码，**不需要复制给 ChatGPT**。
+4. **测试结束后关闭窗口并复核**：
+   - 在本机终端关闭公网窗口：`./scripts/lb coding-stop`（方式 A）或 `./scripts/lb stop`（方式 B）。
+   - 保留测试目录与 `.localbridge-baseline/BASELINE_REPORT.md`，把结果告知 Agent 以完成复核及后续分支重命名/公开推送。**测试通过本身不构成公开仓库授权。**
 
 ## 2. 提示词（复制以下全部）
 
@@ -21,12 +51,12 @@
 本项目是本地 MCP 桥。当前生产入口已具备 Worker 后端的显式 opt-in 路径，但**默认仍使用普通进程内 Jobs，且尚未宣布 Worker 功能开发完毕**。本次验收的目的**不是**测试 Worker，而是：在正式启用 Worker 之前，把「普通 Jobs 默认路径」下的身份、权限、工具集、写入、命令、沙箱、错误契约、窗口语义等能力逐项实测并冻结成一份可复核的基线快照，供后续 Worker 测试逐项 diff。请把本次结果当作证据记录，不当作发布结论。
 
 【开始前必须替换的 6 个填空项】
-1. 测试工作区绝对路径：【测试工作区绝对路径】
-2. 本次允许写入的相对目录（须在上述 root 内）：【允许写入的相对目录】
-3. 一条低负载、可重复、无副作用的验证命令：【低负载验证命令】
-4. 本次窗口的截止 UTC 时间（若未知填「未知」）：【窗口截止 UTC 时间】
-5. owner 声明的预期权限组合（write / commands / shell / desktop / commandMode / hostShellAllowed）：【预期权限组合】
-6. 最终报告应在哪个文件保存（相对路径）：【报告保存位置】
+1. 测试工作区绝对路径：/home/cat/.local/share/localbridge-test/tmp/.lb-coding-check-n7Xb3v
+2. 本次允许写入的相对目录（须在上述 root 内）：.localbridge-baseline
+3. 一条低负载、可重复、无副作用的验证命令：node -e "console.log('baseline-ok', process.arch)"
+4. 本次窗口的截止 UTC 时间（若未知填「未知」）：未知
+5. owner 声明的预期权限组合（write / commands / shell / desktop / commandMode / hostShellAllowed）：write=true / commands=true / shell=false / desktop=false / commandMode=sandbox / hostShellAllowed=false
+6. 最终报告应在哪个文件保存（相对路径）：.localbridge-baseline/BASELINE_REPORT.md
 
 【绝对禁止事项 —— 违反任意一条即判定本次验收失败】
 1. 不输出、不引用、不猜测完整 MCP URL、token、`Authorization` 头或任何凭据内容。
