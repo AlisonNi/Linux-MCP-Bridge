@@ -322,7 +322,7 @@ function createApp({ configPath, audit, maxSessions = 24, publicGuard = null, co
   const app = express();
   app.disable('x-powered-by');
   app.use((req, res, next) => req.headers.origin ? res.status(403).json({ error: 'BROWSER_ORIGIN_DENIED' }) : next());
-  app.use(express.json({ limit: '5mb' }));
+  const parseJsonBody = express.json({ limit: '5mb' });
   const sessions = new Map();
   const runtimeInstanceId = crypto.randomUUID();
   let initializing = 0;
@@ -403,10 +403,18 @@ function createApp({ configPath, audit, maxSessions = 24, publicGuard = null, co
   }, 60000);
   pruner.unref?.();
   app.get('/healthz', (_req, res) => res.json({ service: 'LocalBridge-Linux', version: VERSION, status: 'development' }));
-  app.all('/mcp/:token', async (req, res) => {
+  app.all('/mcp/:token', async (req, res, next) => {
     try {
       const w = await currentWorkspace(req.params.token);
       if (!w) return res.status(404).json({ error: 'NOT_FOUND' });
+      req.localbridgeWorkspace = w;
+      return parseJsonBody(req, res, next);
+    } catch (e) {
+      if (!res.headersSent) res.status(500).json({ error: 'INTERNAL_ERROR' });
+    }
+  }, async (req, res) => {
+    try {
+      const w = req.localbridgeWorkspace;
       const sid = req.headers['mcp-session-id'];
       if (sid) {
         const session = sessions.get(sid);

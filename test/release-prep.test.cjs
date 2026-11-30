@@ -27,9 +27,15 @@ test('toolInputElementCount matches boundary 1000 vs 1001 for arrays, objects, a
   obj1000.k1000 = 1000;
   assert.equal(toolInputElementCount(obj1000, 1000), 1001);
 
-  // Nested arrays and objects stop immediately past 1000
-  const nested = { outer: Array.from({ length: 50 }, () => ({ items: Array.from({ length: 25 }, (_, j) => j) })) };
-  assert.equal(toolInputElementCount(nested, 1000), 1001);
+  // Nested arrays and objects: exact 1000 passes, 1001 stops immediately
+  // 20 outer array items + 20 { items } keys + 20 * 48 = 1000 total? Wait:
+  // outer(1) + 20 objects(20) + 20 'items' keys(20) + 20 * 47 = 981; + 19 extra = 1000.
+  const nestedExact1000 = {
+    outer: Array.from({ length: 20 }, (_, i) => ({ items: Array.from({ length: i < 19 ? 48 : 47 }, (_, j) => j) }))
+  };
+  assert.equal(toolInputElementCount(nestedExact1000, 1000), 1000);
+  const nestedOver1000 = { outer: Array.from({ length: 50 }, () => ({ items: Array.from({ length: 25 }, (_, j) => j) })) };
+  assert.equal(toolInputElementCount(nestedOver1000, 1000), 1001);
 });
 
 test('custom CallToolRequestSchema handler rejects >1000 elements before Zod validation and tool execution, while 1000 enters Zod', async () => {
@@ -134,6 +140,16 @@ test('HTTP MCP endpoint rejects >1000 elements via custom CallToolRequestSchema 
   assert.equal(overBody.result?.isError, true);
   assert.equal(overBody.result?.structuredContent?.error?.code, 'INVALID_ARGUMENT');
   assert.match(overBody.result?.structuredContent?.error?.message || '', /maximum of 1000 elements/i);
+
+  // Invalid token must return 404 BEFORE JSON parsing (malformed JSON must NOT return 400).
+  const badTokenUrl = `http://127.0.0.1:${http.address().port}/mcp/${'0'.repeat(64)}`;
+  const invalidTokenRes = await fetch(badTokenUrl, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: '{not-valid-json'
+  });
+  assert.equal(invalidTokenRes.status, 404);
+  assert.deepEqual(await invalidTokenRes.json(), { error: 'NOT_FOUND' });
 
   // Normal request still succeeds
   const okRes = await fetch(url, {
