@@ -27,9 +27,9 @@
 
 ```bash
 ./scripts/lb start                         # 仅本机 127.0.0.1:6793 启动
-./scripts/lb start --public [hours]        # Cloudflare Quick Tunnel（1–72 小时，默认 12，需键入 PUBLIC）
-./scripts/lb start --named [hours]         # Cloudflare Named Tunnel（需预配 hostname/token）
-./scripts/lb start --funnel [hours]        # Tailscale Funnel（需设 LB_TAILSCALE 与 LB_TAILSCALE_SOCKET）
+./scripts/lb start --public [hours]        # Cloudflare Quick Tunnel（1–72 小时，默认 12，到期自动停止；需键入 PUBLIC）
+./scripts/lb start --named [hours]         # Cloudflare Named Tunnel（允许 0 或 1–72 小时，默认 0=持续运行直到手动 stop/panic；需键入 PUBLIC）
+./scripts/lb start --funnel [hours]        # Tailscale Funnel（1–72 小时，默认 12，到期自动停止；需设 LB_TAILSCALE 与 LB_TAILSCALE_SOCKET 并键入 PUBLIC）
 ./scripts/lb status                        # 查看服务、隧道、截止时间与工作区汇总
 ./scripts/lb logs                          # 查看 systemd --user 服务日志
 ./scripts/lb stop                          # 正常停止服务与隧道

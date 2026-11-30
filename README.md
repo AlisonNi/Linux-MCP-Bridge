@@ -64,7 +64,7 @@ Pick a specific project directory (absolute path; never `$HOME` or `/`):
   ./scripts/lb start
   ./scripts/lb status
   ```
-- **Temporary public HTTPS access** (required for ChatGPT Web / Arena; you will be prompted to type `PUBLIC`, and access automatically stops when the timer expires):
+- **Temporary public HTTPS access** (required for ChatGPT Web / Arena; all public modes require typing `PUBLIC`; `--public` and `--funnel` auto-stop after 1–72h, while `--named` defaults to `0` = runs until manual `stop`/`panic`):
   ```bash
   # Option A: Cloudflare Quick Tunnel (2 hours, no domain needed)
   ./scripts/lb start --public 2
@@ -170,7 +170,7 @@ npm ci --omit=dev
   ./scripts/lb start
   ./scripts/lb status
   ```
-- **临时公网 HTTPS 启动**（供 ChatGPT 网页版 / Arena 远程连接；需交互键入精确的 `PUBLIC`，到期自动停止）：
+- **临时公网 HTTPS 启动**（供 ChatGPT 网页版 / Arena 远程连接；所有公网模式均需交互键入 `PUBLIC`，`--public`/`--funnel` 为 1–72 小时自动停止，`--named` 默认 `0` 即持续运行直至手动 `stop`/`panic`）：
   ```bash
   # 方式 A：Cloudflare 临时隧道（2 小时，免域名）
   ./scripts/lb start --public 2

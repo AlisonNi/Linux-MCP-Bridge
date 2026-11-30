@@ -21,7 +21,7 @@ const agent = require('./agent.cjs');
 const { findBwrap } = require('./jobs.cjs');
 const { commandPolicy } = require('./command-policy.cjs');
 const { outputSchema, describeInputs } = require('./tool-schemas.cjs');
-const { installToolCalls } = require('./tool-calls.cjs');
+const { installToolCalls, MAX_TOOL_INPUT_ELEMENTS } = require('./tool-calls.cjs');
 const { buildInfo } = require('./build-info.cjs');
 const { appOptions, effectiveConfigPath } = require('./worker-backend-optin.cjs');
 const { accessWindow, ACCESS_WINDOW_TOOLS } = require('./access-window.cjs');
@@ -49,7 +49,7 @@ function makeServer(workspace, active, audit, jobs, owner, desktop, runtimeInsta
   };
   const server = new McpServer({ name: 'localbridge-linux', version: VERSION }, {
     instructions: agent.instructions(workspace, { workerPrototype: !!backend }),
-    maxToolInputElements: 1000
+    maxToolInputElements: MAX_TOOL_INPUT_ELEMENTS
   });
   const tools = new Map();
   function tool(name, description, inputSchema, action, permission = 'read') {

@@ -46,24 +46,30 @@ function validationResult(error, input) {
 
 const MAX_TOOL_INPUT_ELEMENTS = 1000;
 
-function exceedsInputElementLimit(root, limit) {
+// Matches @modelcontextprotocol/sdk 1.32.2 toolInputElementCount semantics:
+// counts array elements and own object members iteratively without allocating
+// intermediate key arrays, stopping immediately once count exceeds max.
+function toolInputElementCount(value, max) {
   let count = 0;
-  const stack = [root];
+  const stack = [value];
   while (stack.length > 0) {
-    const current = stack.pop();
-    if (!current || typeof current !== 'object') continue;
-    if (Array.isArray(current)) {
-      count += current.length;
-      if (count > limit) return true;
-      for (let i = 0; i < current.length; i++) stack.push(current[i]);
+    const node = stack.pop();
+    if (node === null || typeof node !== 'object') continue;
+    if (Array.isArray(node)) {
+      for (const child of node) {
+        if (++count > max) return count;
+        if (child !== null && typeof child === 'object') stack.push(child);
+      }
     } else {
-      const keys = Object.keys(current);
-      count += keys.length;
-      if (count > limit) return true;
-      for (let i = 0; i < keys.length; i++) stack.push(current[keys[i]]);
+      for (const key in node) {
+        if (!Object.prototype.hasOwnProperty.call(node, key)) continue;
+        if (++count > max) return count;
+        const child = node[key];
+        if (child !== null && typeof child === 'object') stack.push(child);
+      }
     }
   }
-  return false;
+  return count;
 }
 
 function installToolCalls(server, tools, { audit, workspaceId, runtimeInstanceId, maxToolInputElements = MAX_TOOL_INPUT_ELEMENTS } = {}) {
@@ -93,7 +99,7 @@ function installToolCalls(server, tools, { audit, workspaceId, runtimeInstanceId
     if (!tool || !tool.registered.enabled) return reject(agent.errorResult('TOOL_NOT_FOUND: discover available tools with tools/list', { actionMayHaveCompleted: false }));
     if (request.params.task) return reject(agent.errorResult('INVALID_ARGUMENT: task augmentation is unsupported; run_command already returns a jobId', { actionMayHaveCompleted: false }));
     const rawArgs = request.params.arguments ?? {};
-    if (exceedsInputElementLimit(rawArgs, maxToolInputElements)) {
+    if (toolInputElementCount(rawArgs, maxToolInputElements) > maxToolInputElements) {
       return reject(agent.errorResult(`INVALID_ARGUMENT: arguments exceed maximum of ${maxToolInputElements} elements`, { actionMayHaveCompleted: false }));
     }
     const parsed = await tool.input.safeParseAsync(rawArgs);
@@ -110,4 +116,4 @@ function installToolCalls(server, tools, { audit, workspaceId, runtimeInstanceId
     return attach(result);
   });
 }
-module.exports = { installToolCalls, advertisedOutput };
+module.exports = { installToolCalls, advertisedOutput, MAX_TOOL_INPUT_ELEMENTS, toolInputElementCount };

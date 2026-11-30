@@ -6,13 +6,79 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const { execFile } = require('node:child_process');
 const { promisify } = require('node:util');
+const { z } = require('zod');
 const { mkTempDir } = require('../scripts/lb-temp-root.cjs');
 const { createApp } = require('../src/server.cjs');
 const { AuditLog } = require('../src/audit.cjs');
+const { installToolCalls, MAX_TOOL_INPUT_ELEMENTS, toolInputElementCount } = require('../src/tool-calls.cjs');
 
 const exec = promisify(execFile);
 
-test('McpServer enforces maxToolInputElements (GHSA-46jr-4wx8-v453) before Zod validation', async t => {
+test('toolInputElementCount matches boundary 1000 vs 1001 for arrays, objects, and nested structures', () => {
+  assert.equal(MAX_TOOL_INPUT_ELEMENTS, 1000);
+  // Exact 1000 array elements (top-level key "a" = 1, plus 999 items = 1000)
+  assert.equal(toolInputElementCount({ a: Array.from({ length: 999 }, (_, i) => i) }, 1000), 1000);
+  assert.equal(toolInputElementCount({ a: Array.from({ length: 1000 }, (_, i) => i) }, 1000), 1001);
+
+  // Exact 1000 vs 1001 object members
+  const obj1000 = {};
+  for (let i = 0; i < 1000; i++) obj1000['k' + i] = i;
+  assert.equal(toolInputElementCount(obj1000, 1000), 1000);
+  obj1000.k1000 = 1000;
+  assert.equal(toolInputElementCount(obj1000, 1000), 1001);
+
+  // Nested arrays and objects stop immediately past 1000
+  const nested = { outer: Array.from({ length: 50 }, () => ({ items: Array.from({ length: 25 }, (_, j) => j) })) };
+  assert.equal(toolInputElementCount(nested, 1000), 1001);
+});
+
+test('custom CallToolRequestSchema handler rejects >1000 elements before Zod validation and tool execution, while 1000 enters Zod', async () => {
+  let handler = null;
+  let zodCalls = 0;
+  let invokeCalls = 0;
+  const fakeServer = {
+    server: {
+      setRequestHandler(_schema, fn) { handler = fn; }
+    }
+  };
+  const schema = {
+    shape: { items: z.array(z.number()) },
+    async safeParseAsync(val) {
+      zodCalls += 1;
+      return z.object({ items: z.array(z.number()).max(2000) }).strict().safeParseAsync(val);
+    }
+  };
+  const tools = new Map([
+    ['demo', {
+      registered: { enabled: true },
+      description: 'demo',
+      input: schema,
+      annotations: { readOnlyHint: true },
+      async invoke(data) {
+        invokeCalls += 1;
+        return { content: [{ type: 'text', text: 'ok' }], structuredContent: { count: data.items.length } };
+      }
+    }]
+  ]);
+  installToolCalls(fakeServer, tools, { workspaceId: 'ws', runtimeInstanceId: 'rt' });
+
+  // 1001 total elements (1 key "items" + 1000 array items) -> rejected BEFORE Zod and invoke
+  const over = await handler({ params: { name: 'demo', arguments: { items: Array.from({ length: 1000 }, (_, i) => i) } } });
+  assert.equal(over.isError, true);
+  assert.equal(over.structuredContent.error.code, 'INVALID_ARGUMENT');
+  assert.match(over.structuredContent.error.message, /maximum of 1000 elements/i);
+  assert.equal(zodCalls, 0);
+  assert.equal(invokeCalls, 0);
+
+  // Exact 1000 total elements (1 key "items" + 999 array items) -> enters Zod and invokes tool
+  const atLimit = await handler({ params: { name: 'demo', arguments: { items: Array.from({ length: 999 }, (_, i) => i) } } });
+  assert.equal(atLimit.isError, undefined);
+  assert.equal(atLimit.structuredContent.count, 999);
+  assert.equal(zodCalls, 1);
+  assert.equal(invokeCalls, 1);
+});
+
+test('HTTP MCP endpoint rejects >1000 elements via custom CallToolRequestSchema handler and allows normal requests', async t => {
   const base = await mkTempDir('.lb-mcp-http-');
   const project = path.join(base, 'project');
   await fs.mkdir(project, { recursive: true, mode: 0o700 });
@@ -53,36 +119,77 @@ test('McpServer enforces maxToolInputElements (GHSA-46jr-4wx8-v453) before Zod v
   const sid = initRes.headers.get('mcp-session-id');
   assert.ok(sid);
 
-  // Over 1000 elements in tool arguments must be rejected by SDK maxToolInputElements.
-  const oversized = Array.from({ length: 1200 }, (_, i) => `p${i}`);
-  const callRes = await fetch(url, {
+  // Oversized object members (>1000 keys) rejected by custom handler
+  const bigObj = {};
+  for (let i = 0; i < 1001; i++) bigObj['k' + i] = i;
+  const overRes = await fetch(url, {
     method: 'POST',
     headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream', 'mcp-session-id': sid },
     body: JSON.stringify({
       jsonrpc: '2.0', id: 2, method: 'tools/call',
-      params: { name: 'find_files', arguments: { patterns: oversized } }
+      params: { name: 'find_files', arguments: bigObj }
     })
   });
-  const body = await callRes.json();
-  assert.equal(body.result?.isError, true);
-  assert.equal(body.result?.structuredContent?.error?.code, 'INVALID_ARGUMENT');
-  assert.match(body.result?.structuredContent?.error?.message || '', /maximum of 1000 elements/i);
+  const overBody = await overRes.json();
+  assert.equal(overBody.result?.isError, true);
+  assert.equal(overBody.result?.structuredContent?.error?.code, 'INVALID_ARGUMENT');
+  assert.match(overBody.result?.structuredContent?.error?.message || '', /maximum of 1000 elements/i);
+
+  // Normal request still succeeds
+  const okRes = await fetch(url, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream', 'mcp-session-id': sid },
+    body: JSON.stringify({
+      jsonrpc: '2.0', id: 3, method: 'tools/call',
+      params: { name: 'list_directory', arguments: { path: '.' } }
+    })
+  });
+  const okBody = await okRes.json();
+  assert.equal(okBody.result?.isError, undefined);
+  assert.equal(okBody.result?.structuredContent?.path, '.');
 });
 
-test('scripts/lb auto-discovers node from PATH and respects LB_NODE_DIR override', async () => {
+test('scripts/lb deterministically discovers node and cloudflared from PATH and respects LB_NODE_DIR / LB_CLOUDFLARED overrides', async t => {
+  const base = await mkTempDir('.lb-ns-');
+  t.after(() => fs.rm(base, { recursive: true, force: true }));
   const lb = path.resolve(__dirname, '../scripts/lb');
-  const nodeDir = path.dirname(path.dirname(process.execPath));
-  const nodeBinDir = path.dirname(process.execPath);
+  const pathBin = path.join(base, 'path-bin');
+  const overrideNodeDir = path.join(base, 'override-node');
+  const overrideNodeBin = path.join(overrideNodeDir, 'bin');
+  const overrideCfd = path.join(base, 'override-cloudflared');
+  await fs.mkdir(pathBin, { recursive: true });
+  await fs.mkdir(overrideNodeBin, { recursive: true });
 
-  // Auto-discover from PATH (works on both x86_64 and arm64 without LB_NODE_DIR)
-  const fromPath = await exec('/bin/bash', [lb, '-h'], {
-    env: { HOME: '/nonexistent', PATH: `${nodeBinDir}:/usr/bin:/bin` }
-  });
-  assert.match(fromPath.stdout, /scripts\/lb/);
+  const makeFakeNode = async (filePath, tag) => {
+    await fs.writeFile(filePath, `#!/bin/sh\necho "NODE_TAG=${tag} ARGS=$* CFD_ENV=\${LB_CLOUDFLARED:-}"\n`, { mode: 0o755 });
+  };
+  await makeFakeNode(path.join(pathBin, 'node'), 'from-path');
+  await makeFakeNode(path.join(overrideNodeBin, 'node'), 'from-override');
+  const pathCfd = path.join(pathBin, 'cloudflared');
+  await fs.writeFile(pathCfd, '#!/bin/sh\necho fake-cfd\n', { mode: 0o755 });
+  await fs.writeFile(overrideCfd, '#!/bin/sh\necho override-cfd\n', { mode: 0o755 });
 
-  // Explicit LB_NODE_DIR override
-  const fromOverride = await exec('/bin/bash', [lb, '-h'], {
-    env: { HOME: '/nonexistent', PATH: '/usr/bin:/bin', LB_NODE_DIR: nodeDir }
+  // 1. Node auto-discovered from PATH via real command (`list` invokes "$NODE" src/setup.cjs list)
+  const r1 = await exec('/bin/bash', [lb, 'list'], {
+    env: { HOME: '/nonexistent', PATH: `${pathBin}:/usr/bin:/bin` }
   });
-  assert.match(fromOverride.stdout, /scripts\/lb/);
+  assert.match(r1.stdout, /NODE_TAG=from-path ARGS=src\/setup\.cjs list/);
+
+  // 2. LB_NODE_DIR overrides PATH node
+  const r2 = await exec('/bin/bash', [lb, 'list'], {
+    env: { HOME: '/nonexistent', PATH: `${pathBin}:/usr/bin:/bin`, LB_NODE_DIR: overrideNodeDir }
+  });
+  assert.match(r2.stdout, /NODE_TAG=from-override ARGS=src\/setup\.cjs list/);
+
+  // 3. cloudflared auto-discovered from PATH via `named-check` (passes --cloudflared "$CFD")
+  const r3 = await exec('/bin/bash', [lb, 'named-check'], {
+    env: { HOME: '/nonexistent', PATH: `${pathBin}:/usr/bin:/bin` }
+  });
+  assert.match(r3.stdout, new RegExp(`NODE_TAG=from-path .*named-check\\.cjs.*${pathCfd.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`));
+
+  // 4. LB_CLOUDFLARED overrides PATH cloudflared
+  const r4 = await exec('/bin/bash', [lb, 'named-check'], {
+    env: { HOME: '/nonexistent', PATH: `${pathBin}:/usr/bin:/bin`, LB_CLOUDFLARED: overrideCfd }
+  });
+  assert.match(r4.stdout, new RegExp(`NODE_TAG=from-path .*named-check\\.cjs.*${overrideCfd.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`));
 });
