@@ -35,8 +35,8 @@ Default command execution uses in-process **ordinary Jobs** (`commandPersistence
 **Step 1 — Clone & install dependencies**
 
 ```bash
-git clone https://github.com/AlisonNi/Linux-Bridge-RK3588.git
-cd Linux-Bridge-RK3588
+git clone https://github.com/AlisonNi/Linux-MCP-Bridge.git
+cd Linux-MCP-Bridge
 node --version          # Must be >= v24
 command -v bwrap        # Install bubblewrap if missing: sudo apt install bubblewrap
 npm ci --omit=dev
@@ -141,8 +141,8 @@ Pick a specific project directory (absolute path; never `$HOME` or `/`):
 **第 1 步：克隆仓库并安装依赖**
 
 ```bash
-git clone https://github.com/AlisonNi/Linux-Bridge-RK3588.git
-cd Linux-Bridge-RK3588
+git clone https://github.com/AlisonNi/Linux-MCP-Bridge.git
+cd Linux-MCP-Bridge
 node --version          # 需 >= v24
 command -v bwrap        # 如缺失可执行：sudo apt install bubblewrap
 npm ci --omit=dev

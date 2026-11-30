@@ -15,7 +15,7 @@ ChatGPT / Arena  ──HTTPS──▶  公网隧道（限时） ──▶  本�
 需要 **Linux（RK3588 `aarch64` 或 `x86_64`）**、**Node.js >= 24**、**`systemd --user`** 和 **`bubblewrap`（`bwrap`）**。
 
 ```bash
-cd /path/to/LocalBridge-Linux-RK3588
+cd /path/to/Linux-MCP-Bridge
 node --version          # 需 >= v24
 command -v bwrap        # 沙箱命令必需
 npm ci --omit=dev       # 首次安装运行依赖

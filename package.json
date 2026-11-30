@@ -2,6 +2,11 @@
   "name": "localbridge-linux-rk3588",
   "version": "0.5.2",
   "private": true,
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/AlisonNi/Linux-MCP-Bridge.git"
+  },
   "description": "Workspace-scoped MCP bridge for Linux aarch64; coding-first development",
   "engines": { "node": ">=24" },
   "scripts": {

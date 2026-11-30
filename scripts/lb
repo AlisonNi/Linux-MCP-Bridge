@@ -17,8 +17,23 @@
 set -euo pipefail
 umask 077
 PROJECT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
-NODE_DIR="${LB_NODE_DIR:-$HOME/.local/opt/node-v24.21.0-linux-arm64}"
-CFD="${LB_CLOUDFLARED:-$HOME/.local/opt/cloudflared-2026.9.3/cloudflared}"
+if [ -n "${LB_NODE_DIR:-}" ]; then
+  NODE_DIR="$LB_NODE_DIR"
+  NODE="$NODE_DIR/bin/node"
+elif command -v node >/dev/null 2>&1; then
+  NODE="$(command -v node)"
+  NODE_DIR="$(dirname "$(dirname "$NODE")")"
+else
+  NODE_DIR="$HOME/.local/opt/node-v24.21.0-linux-arm64"
+  NODE="$NODE_DIR/bin/node"
+fi
+if [ -n "${LB_CLOUDFLARED:-}" ]; then
+  CFD="$LB_CLOUDFLARED"
+elif command -v cloudflared >/dev/null 2>&1; then
+  CFD="$(command -v cloudflared)"
+else
+  CFD="$HOME/.local/opt/cloudflared-2026.9.3/cloudflared"
+fi
 PORT="${LB_PORT:-6793}"
 TUNNEL_PROTOCOL="${LB_TUNNEL_PROTOCOL:-http2}"
 SYSTEMCTL="${LB_SYSTEMCTL:-systemctl}"
@@ -31,7 +46,6 @@ CODING_STATE="${LB_CODING_STATE_DIR:-$HOME/.local/state/localbridge-linux/coding
 ACK=I_UNDERSTAND_ALL_ENABLED_WORKSPACES_BECOME_PUBLIC
 PUBLIC_CONFIRMED=0
 RESTART_PREFLIGHT=0
-NODE="$NODE_DIR/bin/node"
 export PATH="$NODE_DIR/bin:$PATH"
 
 die() { echo "STOP: $*" >&2; exit 1; }
