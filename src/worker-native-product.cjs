@@ -17,10 +17,11 @@ const fail = () => { throw new Error('WORKER_NATIVE_PRODUCT_UNVERIFIED'); };
 // The systemd driver still needs startupAbortAdapter=true to expose any stop
 // action; with the default adapter the failure path only freezes and records.
 function createNativeProduct({ registry, driver, command, transportDirectory, clock,
-  startupAbort = true, onAbortPermit = null, abortClock = sampleClock, registrationPublicationCoordination = false } = {}) {
+  startupAbort = true, onAbortPermit = null, abortClock = sampleClock, registrationPublicationCoordination = false, localMaintenance = false, localOwnerHost = false } = {}) {
   if (!isNativeProductDriver(driver, registry) || typeof command !== 'function' || !path.isAbsolute(transportDirectory || '') ||
       typeof startupAbort !== 'boolean' || (onAbortPermit !== null && typeof onAbortPermit !== 'function') || typeof abortClock !== 'function' ||
-      typeof registrationPublicationCoordination !== 'boolean') fail();
+      typeof registrationPublicationCoordination !== 'boolean' || typeof localMaintenance !== 'boolean' ||
+      typeof localOwnerHost !== 'boolean' || localOwnerHost && !localMaintenance) fail();
   const secret = crypto.randomBytes(32).toString('hex'); let used = false;
   return Object.freeze({ deploymentReady: false, experimental: true,
     async start() {
@@ -48,9 +49,39 @@ function createNativeProduct({ registry, driver, command, transportDirectory, cl
           }
         }
       } });
-      remaining(); const session = await createLocalProductSession({ registry, execution, permit: execution.permit });
+      const session = await createLocalProductSession({ registry, execution, permit: execution.permit, startupBudget: remaining });
       try { remaining(); } catch (error) { await session.stop(); throw error; }
-      return session;
+      if (!localMaintenance) return session;
+      if (localOwnerHost) {
+        let host;
+        try { host = await require('./worker-owner-host.cjs').hostOwnerSession({ registry, session }); remaining(); }
+        catch (error) {
+          try { if (host) await host.stop(); else await session.stop(); }
+          catch (cleanup) { throw new AggregateError([error, cleanup], 'WORKER_NATIVE_PRODUCT_CLEANUP_UNVERIFIED'); }
+          throw error;
+        }
+        return Object.freeze({ ...session, get port() { return session.port; }, maintenance: host.maintenance,
+          completion: host.completion, stop: host.stop });
+      }
+      let maintenance;
+      try { maintenance = await require('./worker-owner-maintenance.cjs').startOwnerMaintenance({ registry, session }); remaining(); }
+      catch (error) {
+        const errors = [error];
+        try { await session.stop(); } catch (cleanup) { errors.push(cleanup); }
+        try { await maintenance?.close(); } catch (cleanup) { errors.push(cleanup); }
+        if (errors.length > 1) throw new AggregateError(errors, 'WORKER_NATIVE_PRODUCT_CLEANUP_UNVERIFIED');
+        throw error;
+      }
+      return Object.freeze({ ...session, get port() { return session.port; }, maintenance,
+        async stop(reason) {
+          let result, failure;
+          try { result = await session.stop(reason); } catch (error) { failure = error; }
+          try { await maintenance.close(); } catch (error) {
+            if (failure) throw new AggregateError([failure, error], 'WORKER_NATIVE_PRODUCT_CLEANUP_UNVERIFIED');
+            throw Object.assign(new Error('WORKER_NATIVE_PRODUCT_CLEANUP_UNVERIFIED'), { termination: result });
+          }
+          if (failure) throw failure; return result;
+        } });
     }
   });
 }

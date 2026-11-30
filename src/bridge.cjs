@@ -95,7 +95,7 @@ async function runBridge({ configPath = process.env.LOCALBRIDGE_CONFIG_PATH, aud
     if (publicUntil && Date.parse(publicUntil) <= Date.now()) throw new Error('PUBLIC_DEADLINE_EXPIRED');
   }
   let deadline = null;
-  const instance = await start({ configPath: effectiveConfig, auditPath, port,
+  const instance = await start({ configPath: effectiveConfig, auditPath, port, publicIngress: wantTunnel,
     getServiceDeadline: () => deadline ? Date.parse(deadline) : null, ...(commandBackend ? { commandBackend } : {}) });
   const status = { state: 'running', version: require('../package.json').version, pid: process.pid, startedAt: new Date().toISOString(), port: instance.port, public: wantTunnel,
     workspaces: { enabled: enabled.length, write: enabled.filter(w => w.write).length,

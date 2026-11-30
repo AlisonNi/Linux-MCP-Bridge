@@ -23,20 +23,20 @@ const DEPLOYMENT_SOURCES = ['src/worker-launch.cjs', 'src/worker-product.cjs',
   'src/worker-readiness.cjs', 'src/ready-transport.cjs', 'scripts/c3b-window-plan.cjs'];
 const GATES = Object.freeze([
   { id: 'M-P2-PRODUCT-03', name: '本机产品组合闭环', status: '本机实验已完成（历史证据）',
-    source: 'PROJECT_PLAN.md § W9 里程碑依赖与路线图；docs/WORKER_PRODUCT_CONTRACT.md § 8 A/B 层',
+    source: 'PROJECT_PLAN.md § 3；docs/WORKER_PRODUCT_CONTRACT.md § 8 A/B 层',
     evidenceTier: 'WPC-ACC-A1..A5 + WPC-ACC-B1..B7（本机/生产现成能力；不得标为真实原生验收）' },
-  { id: 'M-P2-NATIVE-01', name: '真实受管进程验收', status: '父里程碑未完成；验收范围重评已交付',
-    source: 'PROJECT_PLAN.md § M-P2-NATIVE-01 验收范围重评（N1–N8）；docs/WORKER_PRODUCT_CONTRACT.md § 8 C 层',
+  { id: 'M-P2-NATIVE-01', name: '真实受管进程验收', status: '父里程碑未完成；已有真实组合取证，剩余缺口已复核',
+    source: 'PROJECT_PLAN.md § 1.11；docs/NATIVE_ACCEPTANCE_REVIEW_2026-11-27.md；docs/WORKER_PRODUCT_CONTRACT.md § 8 C 层',
     blocking: true,
     evidenceTier: 'WPC-ACC-C1..C6（C 层原生证据；lab 证据不得升格，A/B 层不得替代）',
-    reason: 'C 层真实产品组合证据未取得；两个原生 submitter 已于 DEV-COLLECT 各加入恰好一次 --collect（代码层缺口已消除，真实产品组合证据仍缺），51 秒内最坏失败收尾尚未证明；60/70 秒为上限而非必耗时，原生 stopTerminal 不依赖 allowStop；N4 方向性裁定已记录（A+C、拒绝 B，见 N8），N4-D 仅为当前临时冻结执行状态。完整 C3-B 未执行、未授权。' },
-  { id: 'M-P2-ROLLOUT-01', name: '日常入口与客户端验收', status: '仅设计评审，实施未授权；GATES 元数据已按 WPC 证据等级同步',
-    source: 'PROJECT_PLAN.md § W9 里程碑依赖与路线图；docs/WORKER_PRODUCT_CONTRACT.md § 8 D 层',
+    reason: 'C1–C4 正向真实产品组合与 C5/C6 限定场景证据已取得；剩余身份/失败异常、准入设计及完整独立验收未完成，51 秒内最坏失败收尾尚未证明。截止篡改 E2 unverified 不补成功；admitted=false。两个 submitter 均保留 --collect；60/70 秒为上限而非必耗时，原生 stopTerminal 不依赖 allowStop；N4 方向性裁定已记录（A+C、拒绝 B，见归档 N8），N4-D 仅为当前临时冻结执行状态。完整 C3-B 未执行、未授权。' },
+  { id: 'M-P2-ROLLOUT-01', name: '日常入口与客户端验收', status: '完整原生 ROLLOUT 实施未授权；D2 受限本地开发例外已批准',
+    source: 'PROJECT_PLAN.md § 1.6、1.13；docs/WORKER_PRODUCT_CONTRACT.md § 8 D 层',
     blocking: true,
     evidenceTier: 'WPC-ACC-D1..D5（D 层入口与客户端；不得由 A/B/C 层替代）',
-    reason: 'D 层全部未开始；普通 Jobs 默认与 deploymentReady=false 不变；两类公网入口、真实客户端联调与真实 unit 操作须单独授权。' },
+    reason: 'local-only 原型入口、阶段 C 网页、原 owner 私有维护 API/CLI 及显式宿主生命周期已有成果；D2 局部代码/替身验证例外已获批准，不能替代日常启停入口、双隧道及完整客户端验收。普通 Jobs 默认与 deploymentReady=false 不变；新的真实 unit、公网窗口及完整原生 ROLLOUT 实施仍须单独授权。' },
   { id: 'P3', name: '设备只读观测与任务记录', status: '排在 P2 之后，不抢先实施',
-    source: 'PROJECT_PLAN.md § W9 里程碑依赖与路线图；docs/WORKER_PRODUCT_CONTRACT.md § 8.1',
+    source: 'PROJECT_PLAN.md § 3；docs/WORKER_PRODUCT_CONTRACT.md § 8.1',
     evidenceTier: 'WPC 验收矩阵范围外；依赖全部门槛完成与独立复核' }
 ]);
 
@@ -71,11 +71,15 @@ function buildRolloutDesignReview() {
     status: 'design-review-only-not-authorized',
     purpose: '评审把已验收的 worker 组合显式接入普通启动/停止与两类隧道路径的设计，不实施、不切换正式后端。',
     objective: '显式接入普通启动/停止和两类隧道路径，保持普通 Jobs 默认；由真实 ChatGPT/Arena 完成长 job 交接/恢复、错误后查询和到期/撤销，并核对外网关闭。验收通过后才把 worker 列入正常可选功能；长期稳定性证据充分后另评估默认采用。',
-    objectiveSource: 'PROJECT_PLAN.md § W9 里程碑依赖与路线图；docs/WORKER_PRODUCT_CONTRACT.md § 8 D 层',
+    objectiveSource: 'PROJECT_PLAN.md § 3；docs/WORKER_PRODUCT_CONTRACT.md § 8 D 层',
     reviewOnly: true, executionAuthorized: false, implementationAuthorized: false,
     backendSwitched: false, deploymentReady: false, publicAccess: false,
     lingerChanged: false, productionUnitsChanged: false, gitOperations: false,
     decision: buildDecisionRecord(),
+    localDevelopmentException: Object.freeze({ recordedOn: '2026-11-27', userChoice: 1,
+      scope: 'D2 original-owner private maintenance entry; code development and injected-manager local tests only',
+      codeAndInjectedTestsAuthorized: true, realUnitExecutionAuthorized: false, publicAccessAuthorized: false,
+      nativeAdmissionGranted: false, fullRolloutImplementationAuthorized: false }),
     gates: GATES,
     nonGoals: [
       '不执行完整 C3-B 三角色真实窗口，不放宽 51 秒绝对上限。',
@@ -95,16 +99,16 @@ function buildRolloutDesignReview() {
         { item: '客户端材料（未上线）', source: 'scripts/arena-mcp.py；docs/CHATGPT_ARENA_MCP.md；docs/ARENA_QUICKSTART.md', note: '纯标准库工具级原型与接入说明；网页客户端仍需单独验证。' }
       ],
       missing: [
-        'M-P2-NATIVE-01 未完成：完整产品组合的真实受管 unit、通知接受、准入与清理验收缺失。',
-        '生产入口未接入 worker 组合：没有显式可选开关，普通 lb start 仍只用普通 Jobs。',
+        'M-P2-NATIVE-01 未完成：已有真实身份/READY/退出与限定 C5/C6 证据，剩余异常、准入设计与完整独立验收仍缺。',
+        '生产入口已有 local-only Worker 原型 opt-in，原生 owner session 已有显式私有维护入口与原宿主生命周期接线；它仍不是 Jobs-compatible backend，日常启停入口与完整原生验收未完成，默认普通 Jobs。',
         '两类隧道路径下 worker 组合的生命周期与外网关闭核对均未验证。',
-        '真实 ChatGPT/Arena 网页端的重新初始化、同 jobId 查询、错误后查询、到期/撤销未做。',
+        '阶段 C 已有真实 ChatGPT 网页原型证据与 F5 核心结果；F5 两项中间态证据、原生组合与 Arena 的完整客户端验收仍缺。',
         '「正常可选功能」的准入条件与长期稳定性证据未定义、未收集。'
       ]
     }),
     interfaces: [
       { layer: 'CLI / unit 模板', file: 'scripts/lb', anchor: 'write_unit, start, stop, restart, panic',
-        change: '增加显式 opt-in 参数；默认路径与 unit 模板保持原样，不新增 [Install]。' },
+        change: '复用已交付的 local-only 原型显式 opt-in；原生 owner 启停/维护接线另行评审，默认路径与 unit 模板保持原样，不新增 [Install]。' },
       { layer: '后台服务', file: 'src/bridge.cjs', anchor: 'runBridge, PUBLIC_ACK, assertPublicReady',
         change: '在 opt-in 开启且前置门槛满足时选择已验收组合；ACK 与公网预检顺序不变。' },
       { layer: '请求入口', file: 'src/server.cjs', anchor: 'createApp(commandBackend)',
@@ -163,7 +167,7 @@ function buildRolloutDesignReview() {
       '完整 C3-B 三角色真实窗口', '安装持久 unit', 'business MCP/daemon/QA changes', 'Git operations'],
     unchanged: ['production src', 'localbridge.service', 'localbridge-tailscaled.service', 'public access',
       'linger', 'deploymentReady', '51s absolute window', 'M-P2-NATIVE-01'],
-    nextBatch: 'S0 仍被 M-P2-NATIVE-01 阻塞；在父里程碑完成或用户另行授权前，不进入实施阶段。'
+    nextBatch: 'S0 仍被 M-P2-NATIVE-01 阻塞；D2 受限本地代码开发/替身验证例外已获批准，完整 ROLLOUT 仍不进入实施阶段。'
   });
 }
 

@@ -55,6 +55,21 @@ test('product: original roles admit one owned MCP child, edit/run, replace and r
   const replacing = session.handoff();
   await assert.rejects(session.status(), /WORKER_PRODUCT_UNVERIFIED/, 'status cannot report a cached old instance during replacement');
   const next = await replacing; assert.equal(next.port, first.port); assert.notEqual(next.runtimeInstanceId, first.runtimeInstanceId);
+  const receipt = structuredClone(next.maintenanceHandoff);
+  assert.equal(receipt.handoffSemantics, 'owner-child-replace');
+  assert.deepEqual(receipt.previousMcp, { runtimeInstanceId: first.runtimeInstanceId, processIdentity: first.mcpProcessIdentity, epoch: first.epoch });
+  assert.deepEqual(receipt.currentMcp, { runtimeInstanceId: next.runtimeInstanceId, processIdentity: next.mcpProcessIdentity, epoch: first.epoch + 1 });
+  assert.equal(receipt.sessionId, session.sessionId);
+  assert.equal(receipt.workerRuntimeInstanceId, first.workerRuntimeInstanceId);
+  assert.equal(receipt.deadline, f.registry.context.deadline);
+  assert.equal(receipt.authorizationHash, f.registry.context.authorizationHash);
+  assert.equal(receipt.oldMcpExitVerified, true); assert.equal(receipt.archiveLockPreserved, true);
+  assert.equal(receipt.controllerUnitReplaced, false);
+  assert.deepEqual(receipt.archiveLock, { id: JSON.parse(lockContent).id, dev: String(originalLock.dev), ino: String(originalLock.ino),
+    owner: Object.fromEntries(['pid', 'bootId', 'startTime'].map(k => [k, JSON.parse(lockContent)[k]])) });
+  await assert.rejects(fs.stat('/proc/' + first.mcpProcessIdentity.pid), { code: 'ENOENT' });
+  next.maintenanceHandoff.previousMcp.runtimeInstanceId = 'caller-mutation';
+  assert.deepEqual((await session.status()).maintenanceHandoff, receipt, 'receipt returned to callers must not mutate session state');
   assert.equal((await fs.stat(archiveLock)).ino, originalLock.ino); assert.equal(await fs.readFile(archiveLock, 'utf8'), lockContent);
   assert.equal(next.workerRuntimeInstanceId, first.workerRuntimeInstanceId); assert.equal(f.descendants.length, 2);
   const b = await mcpClient(session.port, f.workspace.token);
@@ -69,17 +84,120 @@ test('product: original roles admit one owned MCP child, edit/run, replace and r
   await waitDescendants(f);
 });
 
+test('product: missing or foreign archive lock refuses replacement', async t => {
+  for (const mutation of ['missing', 'foreign', 'mode']) await t.test(mutation, async t => {
+    const f = await productFixture(t), session = await f.startProduct();
+    const lock = path.join(f.directory, 'jobs/.lock');
+    if (mutation === 'missing') await fs.unlink(lock);
+    else if (mutation === 'mode') await fs.chmod(lock, 0o644);
+    else { const owner = JSON.parse(await fs.readFile(lock, 'utf8')); owner.startTime += '0'; await fs.writeFile(lock, JSON.stringify(owner)); }
+    const before = f.descendants.length;
+    await assert.rejects(session.handoff(), error => {
+      const failure = error.maintenanceFailure, exposed = JSON.stringify(failure);
+      assert.equal(error.message, 'WORKER_PRODUCT_UNVERIFIED'); assert.equal(failure.stage, 'archive-lock');
+      assert.equal(failure.productFailureStep, 'scope'); assert.equal(failure.automaticReplay, false);
+      assert.equal(failure.grantsPermissions, false);
+      for (const value of [f.directory, f.workspace.root, f.workspace.token]) assert.equal(exposed.includes(value), false);
+      assert.deepEqual(Object.keys(failure.cleanup).sort(), ['phase', 'status', 'requestedReason', 'verified', 'controllerExitVerified',
+        'workerExitVerified', 'guardExitVerified', 'failure', 'nativeFailureCode'].sort());
+      return true;
+    });
+    assert.equal(f.descendants.length, before, 'invalid archive cannot authorize a replacement child');
+    await waitDescendants(f);
+  });
+});
+
+test('product: same-content archive lock substitution during replacement fails closed', async t => {
+  const f = await productFixture(t), session = await f.startProduct();
+  const lock = path.join(f.directory, 'jobs/.lock'), originalOpen = fs.open;
+  let reads = 0, replaced = false;
+  const mock = t.mock.method(fs, 'open', async function (file, ...args) {
+    if (file === lock && ++reads === 3) {
+      const replacement = path.join(f.directory, 'jobs/replacement-lock');
+      await fs.writeFile(replacement, await fs.readFile(lock), { mode: 0o600 });
+      await fs.rename(replacement, lock); replaced = true;
+    }
+    return originalOpen.call(this, file, ...args);
+  });
+  try { await assert.rejects(session.handoff(), /WORKER_PRODUCT_UNVERIFIED/); }
+  finally { mock.mock.restore(); }
+  assert.equal(replaced, true, 'substitution must occur after original writer lock was pinned');
+  await waitDescendants(f);
+});
+
+test('product: same-content archive lock substituted before maintenance cannot replace the original writer', async t => {
+  const f = await productFixture(t), session = await f.startProduct();
+  const lock = path.join(f.directory, 'jobs/.lock'), replacement = path.join(f.directory, 'jobs/replacement-lock');
+  const before = await fs.lstat(lock), descendants = f.descendants.length;
+  await fs.writeFile(replacement, await fs.readFile(lock), { mode: 0o600 }); await fs.rename(replacement, lock);
+  assert.notEqual((await fs.lstat(lock)).ino, before.ino);
+  let rejection;
+  await assert.rejects(session.handoff(), error => { rejection = error; return error.message === 'WORKER_PRODUCT_UNVERIFIED'; });
+  assert.equal(f.descendants.length, descendants, 'no new MCP child may be created for a substituted writer');
+  const failure = rejection.maintenanceFailure, status = await session.status(), closed = await session.stop();
+  assert.equal(failure.stage, 'archive-lock'); assert.equal(failure.operationAccepted, true);
+  assert.equal(failure.cleanup.phase, 'closed'); assert.equal(failure.cleanup.verified, true);
+  assert.equal(failure.originalJobs.state, 'stopped');
+  assert.deepEqual(status.maintenanceFailure, failure); assert.deepEqual(closed.maintenanceFailure, failure);
+  assert.ok(Object.isFrozen(failure)); assert.ok(Object.isFrozen(failure.cleanup));
+  assert.throws(() => { failure.cleanup.verified = false; }, TypeError);
+  assert.throws(() => { rejection.maintenanceFailure = {}; }, TypeError);
+  status.phase = 'unverified'; status.terminal.workerExitVerified = false;
+  assert.equal((await session.status()).phase, 'closed'); assert.equal((await session.status()).terminal.workerExitVerified, true);
+  await assert.rejects(session.handoff(), error => { assert.deepEqual(error.maintenanceFailure, failure); return true; });
+  assert.deepEqual(f.calls.filter(x => x.startsWith('stop-')), ['stop-controller', 'stop-worker']);
+  await waitDescendants(f);
+});
+
 test('product: forged E2 execution/permit is refused before a product offer can be written', async () => {
   await assert.rejects(createLocalProductSession({ registry: {}, execution: { executionId: crypto.randomUUID() }, permit: {} }), /WORKER_TERMINAL_PERMIT_INVALID/);
+});
+
+test('product: an archive handle close failure preserves original E2 facts without reporting session cleanup verified', async t => {
+  const f = await productFixture(t), lock = path.join(f.directory, 'jobs/.lock'), originalOpen = fs.open;
+  let pin;
+  const capture = t.mock.method(fs, 'open', async function (file, ...args) {
+    const handle = await originalOpen.call(this, file, ...args); if (file === lock && !pin) pin = handle; return handle;
+  });
+  let session;
+  try { session = await f.startProduct(); } finally { capture.mock.restore(); }
+  assert.ok(pin);
+  const close = pin.close.bind(pin), message = 'PRIVATE ' + f.directory + ' ' + f.workspace.token;
+  let pending;
+  const mock = t.mock.method(pin, 'close', async () => {
+    pending = await session.handoff().catch(error => error);
+    await close(); throw Object.assign(new Error(message), { code: 'EIO' });
+  });
+  await fs.unlink(lock);
+  let failure;
+  try { await assert.rejects(session.handoff(), error => { failure = error.maintenanceFailure; return error.message === 'WORKER_PRODUCT_UNVERIFIED'; }); }
+  finally { mock.mock.restore(); }
+  const status = await session.status();
+  assert.equal(status.phase, 'unverified'); assert.equal(status.terminal.verified, true);
+  assert.equal(pending.maintenanceFailure.cleanup.phase, 'pending');
+  assert.equal(pending.maintenanceFailure.cleanup.verified, false);
+  assert.equal(failure.cleanup.phase, 'unverified'); assert.equal(failure.cleanup.verified, false);
+  assert.equal(failure.cleanup.status, 'stopped'); assert.equal(failure.originalJobs.state, 'stopped');
+  assert.deepEqual(status.maintenanceFailure, failure);
+  assert.equal(JSON.stringify(failure).includes(f.workspace.token), false); assert.equal(JSON.stringify(failure).includes(f.directory), false);
+  await assert.rejects(session.stop(), { code: 'EIO' });
+  assert.deepEqual(f.calls.filter(x => x.startsWith('stop-')), ['stop-controller', 'stop-worker']);
+  await waitDescendants(f);
 });
 
 test('product: terminal request wins over a simultaneous maintenance replacement', async t => {
   const f = await productFixture(t), session = await f.startProduct();
   const changing = session.handoff();
   const ending = session.stop('panic');
+  const refusedDuringClose = session.handoff().catch(error => error);
   const [handoff, closed] = await Promise.allSettled([changing, ending]);
   assert.equal(handoff.status, 'rejected');
   assert.equal(closed.status, 'fulfilled'); assert.equal(closed.value.phase, 'closed', JSON.stringify(closed.value));
+  assert.equal(handoff.reason.maintenanceFailure.cleanup.requestedReason, 'panic');
+  assert.equal(handoff.reason.maintenanceFailure.operationAccepted, true);
+  assert.equal((await refusedDuringClose).maintenanceFailure.reason, 'closing');
+  assert.equal((await refusedDuringClose).maintenanceFailure.operationAccepted, false);
+  assert.deepEqual((await session.status()).maintenanceFailure, handoff.reason.maintenanceFailure);
   assert.ok(f.descendants.length <= 2);
   await waitDescendants(f);
   assert.deepEqual(f.calls.filter(x => x.startsWith('stop-')), ['stop-controller', 'stop-worker']);

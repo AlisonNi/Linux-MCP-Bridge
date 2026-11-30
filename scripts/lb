@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # LocalBridge-Linux control command (systemd --user service; manual start only, never enabled at boot).
-# Usage: scripts/lb start [--public|--named|--funnel [HOURS]] | stop | panic | restart [--public|--named|--funnel [HOURS]] | status | maintenance | named-check | tailscale-check | funnel-check | url | logs [N]
+# Usage: scripts/lb start [--public|--named|--funnel [HOURS]] | stop | panic | restart [--public|--named|--funnel [HOURS]] | status | maintenance | owner-maintenance --help | named-check | tailscale-check | funnel-check | url | logs [N]
 #        scripts/lb init /abs/dir [name] | list | add /abs/dir [name] | unreachable | qa-create [name] | qa-check ID | worker-check | worker-plan | worker-guard-plan [--state-dir ABS] | remove ID | set-write ID on|off | set-commands ID on|off | set-shell ID on|off | set-desktop ID on|off | enable ID | disable ID | rotate ID
 #   start           local only (127.0.0.1:6793)
 #   start --public [HOURS]  also Quick Tunnel with auto-reconnect: ALL enabled workspaces become reachable from the
@@ -315,6 +315,7 @@ case "$cmd" in
   panic) panic ;;
   status) show_status ;;
   maintenance) maintenance ;;
+  owner-maintenance) exec "$NODE" "$PROJECT/scripts/owner-maintenance.cjs" "$@" ;;
   tailscale-check) "$NODE" "$PROJECT/scripts/tailscale-check.cjs" ;;
   funnel-check) "$NODE" "$PROJECT/scripts/funnel-check.cjs" ;;
   named-check) LB_CLOUDFLARED="$CFD" "$NODE" "$PROJECT/scripts/named-check.cjs" ;;

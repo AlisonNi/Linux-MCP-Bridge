@@ -230,4 +230,4 @@ class JobArchive {
       sourceRuntimeInstanceId: record.runtimeInstanceId };
   }
 }
-module.exports = { JobArchive, DEFAULTS };
+module.exports = { JobArchive, DEFAULTS, archiveWorkspaceKey: key, archiveJobId: id => typeof id === 'string' && ID.test(id) };

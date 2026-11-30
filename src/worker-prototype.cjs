@@ -21,8 +21,13 @@ async function processIdentity(pid = process.pid) {
   return { pid, bootId: (await readProcText('/proc/sys/kernel/random/boot_id')).trim(), startTime: fields[19], state: fields[0] };
 }
 const jobId = z.string().min(1).max(80);
+const activeJobRowsSchema = z.array(z.object({
+  jobId: z.string().regex(/^[a-zA-Z0-9_-]{1,80}$/),
+  status: z.enum(['running', 'stopping'])
+}).strict()).max(LIMITS.maxRunning).refine(rows => new Set(rows.map(row => row.jobId)).size === rows.length);
 const schemas = {
   info: z.object({}).strict(), list: z.object({}).strict(),
+  'active-jobs': z.object({}).strict(),
   run: z.object({ command: z.string().min(1).max(LIMITS.maxCommandChars), cwd: z.string().default('.'),
     timeoutSeconds: z.number().int().min(1).max(600).default(60), waitMs: z.number().int().min(0).max(10000).default(0) }).strict(),
   output: z.object({ jobId, tailChars: z.number().int().min(0).max(65536).optional(), headChars: z.number().int().min(0).max(4096).optional(),
@@ -102,6 +107,16 @@ async function startPrototype(configPath, { runtimeInstanceId = crypto.randomUUI
         const args = schemas[action].safeParse(parsed.data.arguments);
         if (!args.success) throw new Error('INVALID_ARGUMENT: inspect the local prototype schema');
         const current = await active();
+        if (action === 'active-jobs') {
+          // Read the in-memory queue directly. The ordinary list also prepares
+          // and prunes the archive, which is unnecessary for this snapshot.
+          if (stopping || Date.now() >= deadline || jobs.starting) throw new Error('BUSY');
+          assertExecution();
+          const rows = jobs.running().filter(job => job.workspaceId === current.id && job.workspaceRoot === current.root)
+            .map(job => ({ jobId: job.id, status: job.reason ? 'stopping' : 'running' }));
+          return send(200, { result: { runtimeInstanceId, workspaceId: current.id, root: current.root,
+            deadline: new Date(deadline).toISOString(), processIdentity: identity, jobs: activeJobRowsSchema.parse(rows) }, requestId });
+        }
         await audit.record({ event: 'worker.requested', workspaceId: current.id, tool: 'worker_' + action, requestId });
         await jobs.prepare(current);
         let result;
@@ -223,4 +238,4 @@ if (require.main === module) startPrototype(process.argv[2]).then(worker => {
   console.log(JSON.stringify({ ready: true, prototype: MARKER, runtimeInstanceId: worker.runtimeInstanceId }));
   for (const signal of ['SIGTERM', 'SIGINT']) process.once(signal, () => worker.stop().then(() => process.exit(0), () => process.exit(1)));
 }).catch(() => { console.error('WORKER_PROTOTYPE_START_REFUSED'); process.exitCode = 1; });
-module.exports = { startPrototype, WorkerClient, MARKER, loadPrototype, processIdentity };
+module.exports = { startPrototype, WorkerClient, MARKER, loadPrototype, processIdentity, activeJobRowsSchema };

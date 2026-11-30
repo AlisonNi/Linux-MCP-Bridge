@@ -1,7 +1,7 @@
 # Worker 产品语义与生命周期技术契约
 
 **文档编号**：`WPC-01`　**版本**：`v1`（2026-11-11）　**状态**：当前有效
-**事实同步日期**：2026-11-21（契约/协议版本不变）
+**事实同步日期**：2026-11-27（契约/协议版本不变）
 **所属里程碑**：`M-P2-WORKER-CONTRACT-01`
 **上位决策**：`PROJECT_PLAN.md` 的 `M-P2-WORKER-DECISION-01`（W1–W12），正式选择 C：产品语义重构
 
@@ -59,6 +59,8 @@
 ### 1.5 硬闸门
 
 `deploymentReady=false`；`M-P2-NATIVE-01` 未完成；`M-P2-ROLLOUT-01` 实施未授权；`P3` 仍排在 P2 之后；普通 `Jobs` 默认；正式 `lb`/bridge/server 已具备显式 local-only Worker opt-in（2026-11-19），Cloudflare/Funnel 与 Worker 组合仍拒绝，默认未切换。任何组件返回 `deploymentReady=true` 均视为越权或伪造。
+
+**2026-11-27 局部开发例外**：用户明确选择本地维护功能优先，批准 D2 中受限本地 owner 维护入口的代码开发与本机替身验证。该例外不解除完整 Native/ROLLOUT/P3 门禁，不授权新的真实 unit、公网、长期配置、Git 写操作或准入字段变更。
 
 ---
 
@@ -194,6 +196,19 @@
 
 **C2 已落地的分层语义对齐（2026-11-11）**：`src/worker-mcp.cjs` 导出冻结常量 `HANDOFF_SEMANTICS`（`service-quiesce-detach` / `owner-child-replace`）与 `HANDOFF_ERRORS`（`WORKER_HANDOFF_DRAIN_TIMEOUT` / `WORKER_HANDOFF_OVERRIDDEN`）；`description()` 及 `handoff()` 返回值新增可选字段 `handoffSemantics: 'service-quiesce-detach'`。`src/worker-product.cjs` 导出 `OWNER_HANDOFF_SEMANTICS`，并在 `verifiedOpen()` 结果与 `session` 上返回 `handoffSemantics: 'owner-child-replace'`。`WORKER_` 前缀的错误恢复文案明确「服务侧排空脱离不是 owner 侧子进程替换，也不证明替换成功」；`src/worker-product-mcp.cjs` 与 `src/worker-product-controller.cjs` 在 `detached` 桥接点加了同样的说明注释。**错误码保持分层**：owner 侧仍为 `WORKER_PRODUCT_UNVERIFIED`（含 `productStage` / `productFailureStep`），服务侧码不得挪用到 owner 侧。`test/worker-handoff-contract.test.cjs` 锁定两侧常量一致、运行时字段可查、错误码不串用，以及分层字段不得进入 `.strict()` 的 `commandRecovery` 视图。
 
+**owner 侧维护回执（2026-11-27）**：成功的 `session.handoff()` 及其后的 `status()` 返回 `maintenanceHandoff`（`version: 1`）。它绑定原 `sessionId` / `executionId` / Worker runtime / 授权摘要 / `deadline`，记录 `previousMcp` 与 `currentMcp` 的 runtime、进程身份、递增 epoch，只有核验旧进程退出后才给出 `oldMcpExitVerified=true`。交接全程持有原 `jobs/.lock` 文件描述符，核对单链接、0600、属主、原 Worker 身份、锁内容及 dev/ino；缺失、换锁或归属变化均失败关闭，不返回成功回执。`archiveLockPreserved=true` 与 `archiveLock` 记录该次核验，`controllerUnitReplaced=false` 明确仍是 MCP 子进程替换。回执是返回值的独立副本，不新增持久化令牌、续期或执行权限；它不证明任意 controller unit 替换、真实 C5/C6 矩阵或产品准入通过。
+
+**owner 侧失败诊断（2026-11-27）**：`session.handoff()` 仍以 `WORKER_PRODUCT_UNVERIFIED` 拒绝，保留规范化的 `productFailureStep`，新增不可写、递归冻结的 `error.maintenanceFailure`。`version: 1` 仅为诊断格式；原 session / execution / Worker runtime / 截止绑定固定，`automaticReplay=false`、`grantsPermissions=false`。仅投影固定字段，不复制异常消息、路径、工作区 token、secret、capability、permit、事件信封或任意额外属性；不写新状态文件或修改角色 RPC / `commandRecovery` 协议。
+
+| 字段 | 语义与边界 |
+|---|---|
+| `operationAccepted` / `stage` / `reason` | 是否进入原交接操作；阶段为 `admission` / `scope` / `archive-lock` / `replacement` / `verification`，原因为 `busy` / `closing` / `refused`；子阶段只接受既有固定 `productFailureStep` |
+| `authorizationState` | 故障判定时的 `expired` / `revoked` / `changed` / `unverified`；未核实不等于授权仍有效，不回显被修改的配置或新截止 |
+| `cleanup` | 仅来自原 E2：`phase` 为 `not-requested` / `pending` / `closed` / `unverified`，`status` 保留 `stopped` / `unknown` / `not-started` 等结果；首次 `requestedReason` 不被后续请求覆盖，也不伪称实际终止事件原因；退出标志、规范化失败原因及可识别的原 terminal 代码按白名单投影 |
+| `originalJobs` | 仅原 E2 的 `workerExitVerified=true` 才报告 `state=stopped`、`evidence=original-worker-exit`；否则为 `unknown` / `unverified`。不据配置变更、RPC ACK、独立后续观察或归档内容推断原作业已结束，也不声明归档可读 |
+
+已接受的交接失败会在错误、后续 `status()` 与正常返回的 `stop()` 上提供相同的已完成诊断；关闭结果均返回独立副本，调用者修改不能污染缓存。原 E2 已核实结束而归档锁描述符释放报错时，会话仍为 `unverified`，原 E2 退出事实保留，`stop()` 仍可拒绝；诊断通过交接错误与 `status()` 可得，IPC 保留规范化清理错误，不将资源异常改报成功。重复维护拒绝或查询不重发 E2、stop、handoff 或重放作业。忙拒绝，以及原操作仍在终止中的额外 closing 拒绝，仅是该请求的只读快照，不覆盖正在进行的操作；其中 `pending` 不是终态，后续查询等待原有关闭操作后反映其结果。没有在途维护时的 closing 拒绝可保存为当前诊断。C5/C6 私有 owner IPC 传递原错误诊断和状态供一致性核验，不向观察方授予许可；本机取证不提升真实准入或部署状态。
+
 ### 5.2 前置条件（`WPC-HO-P1` … `P10`）
 
 | 编号 | 前置条件 | 代码依据 |
@@ -235,7 +250,68 @@
 
 `stop` / `panic` / `expired` / `revoked` 任一首次锁定后即优先于维护；不新增 panic 升级协议，不因维护失败授权继续运行（`src/worker-product.cjs:62-81`；`docs/DUAL_AGENT_REVIEW_2026-10-15.md:1361-1368`）。
 
+**失效原因与 C5 独立 owner（2026-11-27）**：owner 侧维护失败和后台授权观察共用原授权的失效原因判定：原 `T` 已到记为 `expired`，工作区禁用、命令撤权或写权限变化记为 `revoked`，其他失败记为 `stop`；已锁定的首次终止原因不被覆盖。C5 执行器分别创建三个独立 owner，每个 owner 仅启动一次原生产品组合，许可对象始终留在原进程；IPC 只传递状态、终止请求与证据。owner 死亡场景仅终止该次直接创建且核验过身份的 owner 子进程，由原有角色关闭入口与作业，观察方不重建 owner / `permit` 或补交 E2 成功记录。撤权和到期仍由原 owner 使用原许可结束。前一组合未核实关闭时不启动下一组合；本机进程回归与隔离真实 unit 证据分别记录；2026-11-27 已取得 owner 死亡、命令撤权与 T 后拒绝的真实产品组合取证，完整原生准入仍未完成。
+
+**C6 拒绝与清理分开取证（2026-11-27）**：独立原 owner 分别验证写权限撤回、配置截止时间篡改和同内容归档锁换 inode。会话建立时即持有原归档锁描述符，维护前后均核对该原 inode 与内容，关闭会话时释放描述符。拒绝后核验原作业收尾、无重放、无可见新 MCP epoch、原 offer / execution / 授权截止不变及独立 unit/cgroup 缺失证据。配置中的伪截止不替代原 `T`；`WORKER_TERMINAL_SCOPE_CHANGED` 的 E2 结果必须保留 `unverified`，不得恢复配置或重建许可换取成功。执行器可在记录该结果后结束自己创建的原 owner，另行观察既有角色退出；独立退出证据不提升 E2 清理结果，汇总仍保留 `c6TerminalCleanupVerified=false` 和 `status=unverified`。这类拒绝矩阵通过仅证明安全断言，不等于完整原生准入。
+
+**T 后拒绝不等于存活至 T**：原生 Worker 的既有 `RuntimeMax` 按提交预留保守扣减，可能先于原 `T` 结束并使原 owner 锁定 `stop`。C5 到期场景必须实际等到原 `T` 后再次探测执行，验证拒绝、无重放及原 execution 的事件摘要；分别记录 `observedTerminalReason` 与 `originalExpiryTerminationVerified`。原事件为 `stop` 时不得改称 `expired`，也不得宣称已证明 T 触发终止；不延长 Worker 时限以迎合测试。
+
 ---
+
+### 5.6 受限本地 owner 维护入口（2026-11-27）
+
+`src/worker-owner-maintenance.cjs` 的 `startOwnerMaintenance({registry, session})` 只接受原进程内已登记的真实 session 与其原 registry，拒绝复刻对象、其他 owner 或未知 session。`createNativeProduct({localMaintenance: true, ...})` 显式启用，默认 false；返回 `session.maintenance.descriptorPath` 与 `close()`，原 factory session 的 `stop()` 也关闭入口。它不是独立 owner 启动器或 Jobs-compatible backend，不改变既有 `lb maintenance` 的只读盘点语义。
+
+- 入口为 0700 原登记目录中的 0600 Unix socket 与 0600 `owner-maintenance.json`。描述文件包含仅限该入口的随机凭据、原 owner 进程身份、session/execution/Worker/原 T、目录与 socket 身份；该凭据只请求原 owner 调用现有 API，**不是 E2 permit**，不能重建终止许可、换代、续期或创建 Worker。不得把描述文件或凭据放进 argv、日志或远程 MCP 输出。
+- 仅支持 `status`、按原请求 ID `result`、显式 `handoff` 与 `stop(stop|panic)`。变更请求必须 ACK，交接还绑定预期 MCP runtime 与 epoch；新变更到原 T 即拒绝。原 owner/API 仍负责所有授权复核与 E2，读终态不恢复运行权限。
+- 同一请求 ID 的相同请求只返回原操作，内容冲突拒绝；确认丢失只查询原 ID，不自动重发。最多保留 16 条交接记录，另保留一次终止槽；历史填满不阻断原终止。busy 返回忙，终止可抢占维护，首次终止原因不变。关闭仍在途时返回 pending，不把旧 open 快照当当前证据。
+- 正常交接返回旧新 MCP 身份及原 Worker/锁/T 守恒回执，客户端必须重新 initialize 并按原 jobId 查询；未核实 stop 明确 `failed / OWNER_MAINTENANCE_CLEANUP_UNVERIFIED`，保留原 terminal 与维护诊断，CLI exit 2，不补成功。
+- 描述文件与 socket 被替换或不再私有即拒绝。绑定 socket 使用原目录句柄下的独立绑定目录，再独占发布；关闭时只删除原 inode/原内容，保留同名替换文件并报告清理异常。关闭失败不静默吞掉，也不补发 E2。
+- 单独的维护入口默认不保活，调用方须在自己的清理流程调用 `session.stop()` / `maintenance.close()`；可选宿主接线见 §5.7。它不安装常驻服务或自动发现/接管旧描述文件；非正常退出后的残留只作为未核实证据，不自动清扫或恢复。
+
+协议是独立的本地控制格式 v1，不改变 Worker/MCP 协议或原许可版本。输出只投影固定状态、身份、维护回执和白名单失败字段，不传递工作区 token、permit、原始异常或内部控制凭据。实现/本机验证不构成 C 层准入或 D2 完整原生部署验收。
+
+`scripts/lb owner-maintenance` 直接执行这一本地 CLI，由同一处实现解析参数、校验描述文件和 ACK、输出 JSON 及退出码。调用方提供原描述文件绝对路径。`scripts/lb maintenance` 仍提供普通服务的只读盘点。
+
+### 5.7 原 owner 宿主与关闭后只读记录（2026-11-27）
+
+`hostOwnerSession({registry, session})` 只托管已明确选定的原进程内 session/registry，同一 session 不重复托管。`createNativeProduct({localMaintenance: true, localOwnerHost: true, ...})` 显式接线，两项默认 false，缺失前项即拒绝。宿主提供描述文件路径、`stop()`、`completion` 与 `maintenance.close()`；保持原本地 listener 存活直至原关闭通知到达，不创建新 owner、unit、Jobs backend 或 `process.exit()`。SIGTERM/SIGINT 与显式 stop 共用原终止 latch；到期/撤权沿用原 watchdog，首次原因、原 T、动作配额与 E2 许可不变。
+
+底层 `session.completion` 只通知原关闭尝试已经结束，递归冻结 `{reason, result, resourceCleanupVerified}`，包括归档句柄释放失败；原 `stop()` 的拒绝行为与 E2 退出事实保留。宿主 completion 进一步等待入口关闭与本地操作记录收齐，移除自己的信号监听器，仅全部核实时 resolve；否则拒绝 `WORKER_OWNER_HOST_UNVERIFIED` 并给出冻结 `error.outcome`。宿主模式的 `maintenance.close()` 等同完整 stop；普通维护入口的 close 仍只关闭入口。原 E2 结束后本地记录排空最多 1 秒，不扩展原生执行/收尾预算；排空未完成或资源释放失败不能宣布宿主成功。
+
+宿主独占发布 0600 `owner-maintenance-closed.json`，最多 17 条操作记录、256 KiB，不覆盖既有文件。它只保存白名单维护结果与原关闭事实，不保存凭据、permit、命令或作业日志。校验原目录身份、owner/context/offer、session/execution/Worker/T、终态一致性与私有属性后，同一个描述文件路径可在原描述文件已移除时提供离线只读 status/result；已有异常描述文件不得绕过。已读取的回执若换 inode/内容/时间戳即拒绝。`evidence=saved-owner-outcome` 明确是历史记录，旧操作成功不等于原进程仍存活；当整体 `ownerOutcome.phase=unverified` 时，CLI exit 2，包括查询历史成功操作。丢确认只读查询原 ID，不重试变更，不从记录重建会话或终止许可。
+
+原 E2 成功而入口清理失败时，独立退出事实与宿主未核实并存。回执先刷盘文件内容，再在原目录句柄下独占发布文件名并刷盘目录。目录刷盘成功前保留临时链接，读取端只接受单链接回执。刷盘、身份核验或发布失败时宿主 completion 拒绝。发布前仅清理已核对的自有临时文件，发布后保留未核实的双链接和异常现场。此顺序确认正式名称的刷盘，未验证突然断电后临时链接的移除是否持久。任何残存双链接、缺失或不安全回执均保持未知。
+
+关闭报告的 `ownerOutcome.terminalCleanupVerified` 独立于会话资源释放。固定阶段 `e2`、`session-resources`、`operation-results`、`control-cleanup` 分别表示各自未核实，按这个顺序列在 `failureStages` 中。宿主的进程内报告额外给出 `receiptPublished`。发布失败时追加 `receipt-publication`，保留此前各阶段的结果。旧版回执缺少阶段字段时仍按既有规则读取。普通非宿主入口仍按原 E2 操作返回结果。
+
+`scripts/owner-start.cjs` 提供独立实验前台装配。它以显式工作区 ID、已有私有 `prototype.json` 和已核验的独立 READY 产物为输入。注册上下文使用原绝对截止、当前工作区和授权指纹，以新身份初始化未使用的状态目录。就绪只公开描述文件路径、工作区 ID 和截止。启动期间的 SIGTERM/SIGINT 由前台入口记录，随后由原宿主执行单次收尾。启动失败沿用原启动期凭据和冻结规则，只有宿主 `completion` 核实时才报告成功关闭。2026-11-29 隔离实机已验证前台启动、在线状态、维护 CLI stop 和退出后的保存回执。前台就绪时 guard 为 `activating/start`，原 E2 终止流程再观察 manager 接受 READY。默认入口接线仍待裁定。
+
+原生会话在首次请求 controller 开放 MCP 前，以原 E2 待命绑定逐一核验 Worker、controller 和 guard 的当前代次、控制组和 manager 状态。Worker 和 controller 应为 `active/running`，guard 应为 `activating/start`。随后复核原工作区命令授权和截止。查询共用原装配和开放预算，失败在前台诊断中标记 `productStage=pre-open` 并按现有终止权限收尾。原 E2 终止阶段再单独核实 manager 接受 READY。
+
+### 5.8 关闭后原作业归档查询
+
+本地 `owner-maintenance --job` 接受原描述文件绝对路径和原 jobId。已核实的宿主关闭记录绑定原目录、会话和 Worker。归档独立验证版本、原 Worker runtime、工作区 ID/根路径及当前根目录身份。当前私有 `prototype.json` 仍须匹配原授权指纹并允许命令访问。原截止只限定执行权限，查询按既有 24 小时归档保留策略判断。
+
+读取使用既有私有归档格式和固定大小边界，要求归档目录无写锁，按 UTF-8 字节分页。返回前复核授权、关闭记录和归档。缺失确认快照时返回 `JOB_INTERRUPTED`，不返回部分日志。维护记录和作业结果使用各自的证据字段。该入口使用本机替身验证，正式启停与完整 Native/ROLLOUT 验收仍待完成。
+
+`--jobs` 使用相同的关闭、当前授权、归档归属及保留期校验，按创建时间倒序返回作业索引。每行只包含 jobId、时间和结果状态，确认结果附退出状态与归档状态。索引只按文件属性检查日志是否匹配归档，正文通过 `--job` 查询。扫描有界，超限或候选元数据无法核验时退出 2。可确认归属但缺少终态或日志证据的记录分别标记 `interrupted` 或 `unverified`。
+
+### 5.9 维护前在途作业概览
+
+`--active-jobs` 通过私有维护入口查询原 Worker 的内存队列。仅列当前工作区内至多四项在途作业的 jobId 和运行或停止中状态。查询绑定原 Worker 进程、socket、工作区和原截止时间，响应绑定当前 MCP runtime/epoch，且在读取前后核验原会话。概览不占用变更操作记录或终止配额，不装载归档，也不保存在关闭回执中。
+
+概览是采样结果，作业启动未确认、交接在途、关闭、撤权、到期或核验失败时返回未知。之后的交接或终止仍使用原有授权检查和首次终止规则。
+
+### 5.10 本地维护连接时限
+
+私有入口最多同时接入四条连接，每条只承载一个请求。从接入开始给请求 1 秒完成 HTTP 接收和校验，逾期连接释放，未接纳的请求不占用操作记录或终止配额。接纳后的响应传输另有 1 秒窗口。响应窗口结束只释放连接，已接纳操作沿用原 T、原 E2 和原请求 ID。状态查询共用在途读取，在途作业概览最多同时执行一次，均不消耗终止配额。
+
+CLI 的正值 `--wait-ms` 自查找描述文件开始计算单调截止，覆盖初次提交确认、每次结果请求和回执发布等待。后续请求只查询原操作 ID。预算到期附 `waitTimedOut=true`，保留已核实的 pending 或提交确认未知。默认 0 只执行一次提交尝试。客户端停止等待后，已接纳操作仍按原权限和截止处理。
+
+独立 `--result --wait-ms` 共用相同上限，启动后仅查询原操作。socket 已关闭但描述文件仍在时，仅能等待已核对身份、内容和 inode 的同一描述文件移除，之后读取原关闭回执。未知请求在查到已核实的操作记录后终止查询。若截止前无法核实，保留已取得的 pending 或返回 unknown，并带原请求 ID。
+
+只读状态与原请求查询以 `readDiagnostic` 投影本次失败阶段和固定原因，阶段限定为 descriptor、receipt、connection、binding、wait。等待截止优先标为 wait/expired，缺失或仍有发布链接的回执标为 receipt/unavailable，已观测的连接错误标为 connection/failed。身份或内容核验失败保持 unverified。输出经白名单校验，只含阶段与原因，保留原请求 ID 和现有状态及退出码语义。
 
 ## 6. 普通 `Jobs` 与 Worker 职责边界
 
@@ -314,7 +390,7 @@ Worker 只能通过显式 opt-in 进入；`createApp` 的混用保护 `WORKER_BA
 
 ### C 层：原生证据（`M-P2-NATIVE-01` 重评后确定范围）
 
-> **交叉引用**：本层 `WPC-ACC-C1..C6` 的当前有效验收范围、逐项收窄结论、证据等级规则与完成标准，见 `PROJECT_PLAN.md` 的 `## M-P2-NATIVE-01 验收范围重评（2026-11-11）` 专章（N2/N3/N5）；本表要求不因范围重评降低；2026-11-21 根据已获授权的 11-19 运行与本日只读复核更新证据可用性，未提升验收状态。
+> **交叉引用**：本层 `WPC-ACC-C1..C6` 的有效范围、证据规则与完成标准，见 [归档 N2/N3/N5](project_plan_backup.md#m-p2-native-01-验收范围重评2026-11-11)；当前逐项差距与决策材料见 [2026-11-27 准入复核](NATIVE_ACCEPTANCE_REVIEW_2026-11-27.md) 和 `PROJECT_PLAN.md` §1.11。本表要求不变，不将历史“证据未取得”快照作为当前结论；本次仅同步事实，未提升验收状态。
 
 | 编号 | 验收项 | 证据类型 | 通过条件 | 当前状态 |
 |---|---|---|---|---|
@@ -322,8 +398,8 @@ Worker 只能通过显式 opt-in 进入；`createApp` 的混用保护 `WORKER_BA
 | `WPC-ACC-C2` | READY 与准入 | 原 guard 发送 + manager 独立观察 | 登记成功或 notify 回调不等于 READY 已接受 | 已有真实产品组合 READY 取证；`admitted=false`，不构成准入 |
 | `WPC-ACC-C3` | 终止链与控制组排空 | 原进程退出 + cgroup 组空 + 外部核验 | ACK/receipt/组观察任一缺失即未核实 | 已有真实产品组合终止/组空正向取证；完整矩阵未验收 |
 | `WPC-ACC-C4` | 原生退出证明 | `stopTerminal` 提交后的外部观察 | `submitted=true` 不得单独宣布成功 | 已有原生提交后外部退出正向取证；未标验收通过 |
-| `WPC-ACC-C5` | owner 失效与共同截止 | 原 `T` 不变、guard 不依赖旧 owner 会话 | owner 死亡不重建 `permit`、不接管 | 本机证据；原生未验收 |
-| `WPC-ACC-C6` | 真实维护交接 | 同 Worker/`jobId`/归档锁/授权/原 `T` | 前后身份/权限/截止变化即拒绝 | 本机证据；原生未验收 |
+| `WPC-ACC-C5` | owner 失效与共同截止 | 原 `T` 不变、guard 不依赖旧 owner 会话 | owner 死亡不重建 `permit`、不接管 | 11-27 已有独立 owner 死亡/撤权/T 后拒绝真实取证；提前结束的事件保留 stop，不证明由 T 触发终止；完整准入未验收 |
+| `WPC-ACC-C6` | 真实维护交接 | 同 Worker/`jobId`/归档锁/授权/原 `T` | 前后身份/权限/截止变化即拒绝 | 11-27 正常维护与写撤权/截止篡改/换锁拒绝已取真实证据；截止篡改 E2 仍 unverified，完整异常矩阵与准入未完成 |
 
 **移出当前产品范围**（原六项矩阵中与「完整持续保活」绑定的部分）：任意 MCP 服务重启自动接管、owner 死亡自动恢复、跨主机重启任务连续性，以及以进程永生为前提的长期稳定性证明。这不等于降低安全验收标准；C1–C4 的真实证据仍不可缺少。
 
@@ -332,9 +408,9 @@ Worker 只能通过显式 opt-in 进入；`createApp` 的混用保护 `WORKER_BA
 | 编号 | 验收项 | 通过条件 | 当前状态 |
 |---|---|---|---|
 | `WPC-ACC-D1` | 显式 opt-in 开关 | 关闭时行为与现状逐项一致；开启时仍不改默认后端 | local-only 实现与本机回归已交付；完整 D 层未验收 |
-| `WPC-ACC-D2` | 普通启停接线 | `start`/`stop`/`restart`/`panic`/maintenance 下 owner 绑定、截止、失败冻结、有界清理回归通过 | 未开始 |
+| `WPC-ACC-D2` | 普通启停接线 | `start`/`stop`/`restart`/`panic`/maintenance 下 owner 绑定、截止、失败冻结、有界清理回归通过 | 用户批准局部开发例外。独立前台启动、私有维护 CLI stop 和关闭后只读回执已通过隔离真实 unit 验收。普通服务启停入口与完整原生部署仍待验收 |
 | `WPC-ACC-D3` | Cloudflare 与 Funnel 分别核验 | 两条路径均过 `PUBLIC_ACK` + `assertPublicReady`；退出后规则/端口/租约无残留且外网关闭 | 未开始 |
-| `WPC-ACC-D4` | 真实 ChatGPT/Arena 联调 | 长 job 交接/恢复、错误后查询、到期/撤销与外网关闭核对，含独立复核 | 未开始 |
+| `WPC-ACC-D4` | 真实 ChatGPT/Arena 联调 | 长 job 交接/恢复、错误后查询、到期/撤销与外网关闭核对，含独立复核 | 阶段 C 已有 ChatGPT 网页原型验收与 F5 核心结果；F5 两项步骤缺口保留，原生组合/Arena 完整验收未完成 |
 | `WPC-ACC-D5` | 长期稳定性与准入决定 | 仅在 S0–S4 全通过且证据充分后评审；改默认值另行评审 | 未开始 |
 
 ### 8.1 验收判定规则
@@ -422,12 +498,12 @@ Worker 只能通过显式 opt-in 进入；`createApp` 的混用保护 `WORKER_BA
 
 以下逐项区分已核实实现与尚缺的真实证据（2026-11-21 更新）；不以本机实现替代产品组合验收：
 
-1. 实验组合两类交接的编排已由第 5.1 节源码调用链确认（本机，`WPC-EV-02`）；正式 local-only opt-in 已接线，C1–C4 已有真实组合正向取证；剩余为正式维护替换、C5/C6 与完整异常矩阵验收，不再列为“无共同编排者”。`prepareHandoff(quiesce)` 是另一条接收 callback 的生命周期机制，未确认其 callback 与本链的具体接线，不能借它证明或否定本链。
+1. 实验组合两类交接的编排已由第 5.1 节源码调用链确认（本机，`WPC-EV-02`）；正式 local-only opt-in 已接线，C1–C4 已有真实组合正向取证；剩余为正式维护替换、完整异常矩阵与准入验收，不再列为“无共同编排者”。`prepareHandoff(quiesce)` 是另一条接收 callback 的生命周期机制，未确认其 callback 与本链的具体接线，不能借它证明或否定本链。
 2. 三入口 opt-in 已由 `worker-backend-optin.test.cjs` 本机验证；无 opt-in 默认普通 Jobs，公网组合拒绝。该实现不等于全生命周期与真实客户端已验收。 2026-11-22 的 `worker-entry-lifecycle.test.cjs` 进一步覆盖正式 `start` / `runBridge` 本地接口：会话重连、显式 detach 后 attach 原 Worker、原 jobId/归档锁/截止时间、stop/panic、到期/撤权、交接竞争/失败和执行 owner 丢失；共享入口生命周期关闭 listener 并保留未核实结果，状态中的 `ownerChildReplacementConfirmed=false` 明确不证明 owner 子进程替换。`lb maintenance` 仍是只读盘点，本批没有实现真实 unit 维护替换，也没有执行主机重启或客户端验收。
 3. GATES 的 A–D 证据等级已同步，本批进一步修正阻塞理由和目标/配置清点引用；`runRolloutReadinessCheck()` 不变。尚不能由元数据同步推断门槛通过。
 4. 现有外部 12 小时 Funnel 公网窗口在第十四批之后的到期处置与实际状态——本批未做任何运行期核查，不推断。
 5. 原六项矩阵范围重评已交付，见 `PROJECT_PLAN.md` N2/N3/N5；待完成的是符合全部硬约束的真实产品组合证据，而非重复重评范围。
-6. C1–C4 正向真实产品组合证据已取得，本日复核指定运行 19/19；C5/C6、异常矩阵和验收结论仍未完成，`admitted=false` / `deploymentReady=false` / `c1c4EvidenceClaimed=false`。证据取得不能解释为验收完成。
+6. C1–C4 正向真实产品组合证据已取得，本日复核指定运行 19/19；11-27 已补 C5/C6 隔离真实产品组合证据（详见当前 `PROJECT_PLAN.md` §1.9），截止篡改 E2 未核实、剩余异常矩阵和完整验收结论仍保留，`admitted=false` / `deploymentReady=false` / `c1c4EvidenceClaimed=false`。证据取得不能解释为验收完成。
 
 ---
 

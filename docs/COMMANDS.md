@@ -132,6 +132,60 @@ nice -n 10 node --test --test-concurrency=1 test/worker-mcp.test.cjs test/worker
 
 本轮逐项核查、示例和待办见当时的「Arena 反馈处理记录」（该 `ARENA_FEEDBACK_2026-10-14.md` 文件后续已从仓库移除，相关结论见 `PROJECT_PLAN.md` 历史节）。
 
+## 原 owner 本地维护控制（2026-11-27，受限开发例外）
+
+原 owner 可在既有授权装配的 `createNativeProduct()` 中显式设置 `localMaintenance: true, localOwnerHost: true`（两者默认 false；后者必须搭配前者），从 `session.maintenance.descriptorPath` 获取私有描述文件路径，并等待 `session.completion`。宿主保持本地入口存活，SIGTERM/SIGINT、CLI stop/panic、原授权到期或撤权均由原 session 的一次终止流程处理；完成后关闭入口、释放原资源并移除自己注册的信号监听器。它不调用 `process.exit()`，也不安装常驻服务。真实 unit 运行仍须另行授权。
+
+也可在**原 owner 进程内**对已有原 session 调用 `hostOwnerSession({registry, session})`（`src/worker-owner-host.cjs`），取得 `descriptorPath`、`completion`、`stop()` 与 `maintenance`。只接受已登记的原对象，同一 session 不能重复托管；不发现、恢复或接管旧 owner。宿主的 `stop()` / `maintenance.close()` 均等待完整收尾，只有所有关闭条件核实才 resolve，否则以 `WORKER_OWNER_HOST_UNVERIFIED` 拒绝，固定事实见 `error.outcome`。底层原 session 的 `completion` 则是冻结的原关闭通知，包含 `reason`、`result`、`resourceCleanupVerified`，**resolve 本身不表示成功**。
+
+仅设置 `localMaintenance: true` 或直接调用 `startOwnerMaintenance({registry, session})` 时仍是原有非保活入口：调用方负责 owner 生命周期和最终清理，`maintenance.close()` 只关闭入口。
+
+#### 独立私有前台启动
+
+`node scripts/owner-start.cjs --help` 查看参数。真实启动需要单独授权并确认 `--ack I_UNDERSTAND_NATIVE_OWNER_START`。在非 root Linux 用户下执行，显式给出以下参数。
+
+- `--state-dir <绝对路径>` 指向权限为 0700 的新会话目录，目录内只放现有的 0600 `prototype.json`。配置须启用命令并包含一个私有隔离工作区和已授权的绝对截止时间。启动时剩余期限须在 3 秒至 30 分钟之间。请使用短目录名以适配 Unix socket 的路径限制。
+- `--workspace <ID>` 与配置中的工作区 ID 一致。
+- `--transport-dir <绝对路径>` 指向通过 `node scripts/build-ready-transport.cjs <目录>` 预先构建的私有 READY 产物目录，位于状态目录和工作区以外。
+
+保持前台进程运行，读取 stdout 首行 JSON 的 `status=ready` 和 `descriptorPath` 后，在另一终端调用下方维护 CLI。原生启动完成前收到 SIGTERM 或 SIGINT 时，入口跳过就绪输出，若取得会话则通过原宿主收尾。成功收尾时 stdout 输出 `status=closed` 和关闭结果，退出码为 0。拒绝、启动失败、就绪输出失败或收尾未核实时退出码为 2。失败现场保留供核查，每次启动使用独立的新目录。2026-11-29 已在 RK3588 的三个隔离用户级 transient unit 上验证启动、维护 CLI stop、退出和保存回执，范围见 [项目计划](../PROJECT_PLAN.md) §1.26。
+
+通过 `scripts/lb owner-maintenance` 操作明确选定的原会话。`<descriptor>` 使用原 owner 提供的 `owner-maintenance.json` 绝对路径。也可直接运行 `node scripts/owner-maintenance.cjs`，两种入口接受相同参数并返回相同的 JSON 和退出码。
+
+```text
+scripts/lb owner-maintenance --status <descriptor>
+scripts/lb owner-maintenance --active-jobs <descriptor>
+scripts/lb owner-maintenance --handoff <descriptor> --request-id <uuid> --expect-runtime <当前MCP-runtime-uuid> --expect-epoch <当前epoch> --ack I_UNDERSTAND_LOCAL_OWNER_MAINTENANCE --wait-ms 30000
+scripts/lb owner-maintenance --stop <descriptor> --request-id <uuid> --reason stop --ack I_UNDERSTAND_LOCAL_OWNER_MAINTENANCE --wait-ms 30000
+scripts/lb owner-maintenance --result <descriptor> --request-id <原请求uuid> --wait-ms 30000
+scripts/lb owner-maintenance --jobs <descriptor>
+scripts/lb owner-maintenance --job <descriptor> <原jobId> --log-offset 0 --log-bytes 4096
+```
+
+交接前通过 `--status` 取得 MCP runtime/epoch，成功后客户端须重新 initialize 并按原 jobId 查询。`--reason panic` 使用同一个原终止通道。`--wait-ms` 默认 0，只提交一次。设置正值时，描述文件查找、提交确认、轮询和关闭回执读取共用同一等待预算，最多 51000 毫秒。预算到期时输出 `waitTimedOut=true`，附原请求 ID 和最后核实的状态。确认丢失时，仅在剩余预算内按原 ID 查询。CLI 返回 `unknown` 时可用 `--result` 手动查原 ID。`pending` 表示已登记但未完成，`busy` 表示维护在途，`failed/refused/unknown` 时退出码为 2。原 T、执行许可及终止未核实的证据沿用原契约。
+
+重连 CLI 后，`--result --wait-ms` 可以继续等待原请求。它只读取结果，并在原 socket 关闭后等待同一关闭回执。请求不在已核实的操作记录中时立即返回 `OWNER_MAINTENANCE_UNKNOWN_OPERATION`。省略 `--wait-ms` 保持单次查询。等待到期会保留已确认的 `pending`，未核实结果则保留 `unknown`。
+
+`--status` 和 `--result` 的读取失败输出 `readDiagnostic`。阶段为 `descriptor`、`receipt`、`connection`、`binding` 或 `wait`，原因限定为 `unavailable`、`unverified`、`failed`、`expired`。例如 `receipt/unavailable` 表示当前没有可读回执，`wait/expired` 表示等待预算到期。诊断反映本次核验失败点，供操作者检查原路径和原 ID。未知结果退出码为 2。等待到期也可能保留已确认的 pending 并附此诊断。
+
+每条本地连接仅承载一个请求。请求须在接入后 1 秒内收齐并通过校验，接入后持续分段发送也使用同一时限。入口接受请求后另给 1 秒传输响应。响应丢失时仍按原请求 ID 查询，客户端等待参数只控制查询，不改变执行与终止权限。
+
+描述文件与 socket 只对同用户开放，并绑定原 owner、session/execution/Worker/截止 T；描述文件包含本地控制凭据，**不要 cat、复制进 argv、日志或远程工具**。输出不包含该凭据、工作区 token 或 E2 permit。每个入口最多登记 16 次交接，另有一次原终止槽；重复请求不重复动作。身份变化、描述文件/socket 替换或私有属性不符即拒绝；新变更在 T 后拒绝。该控制命令与 `lb maintenance` 只读盘点、服务侧 quiesce/detach 不同，未增加远程 MCP 维护工具。
+
+启用宿主后，关闭流程独占发布同目录的 0600 `owner-maintenance-closed.json`（最多 17 条操作记录、256 KiB），不覆盖已有文件。同一个 `<descriptor>` 路径在描述文件已移除后仍可执行 `--status` / `--result`，包括 owner 已退出的情况；回执绑定原目录、owner/session/execution/Worker/T 与原 offer，标记 `evidence=saved-owner-outcome`，不含控制凭据或作业日志。它是历史收尾事实，不证明旧 MCP 仍可连接，也不能再次提交 handoff/stop。存在异常描述文件或回执时不绕过校验或清扫。
+
+`ownerOutcome.phase=unverified` 时，即使所查历史交接曾成功，CLI 仍 exit 2。宿主只等待原终止完成后的本地操作记录至多 1 秒；记录未收齐、原归档句柄释放或入口清理失败均保留未核实，并保留原 E2 的独立退出事实，不补发动作、不延长原 T 或原生权限预算。回执内容与正式文件名依次刷盘，目录刷盘完成后才移除临时链接并开放查询。发布失败时宿主 completion 明确拒绝，双链接回执保持不可读。未验证断电后临时链接移除的持久性。SIGKILL 等非正常 owner 死亡不保证回执，缺失记录不得推断成功。
+
+宿主模式的 `--stop` 在回执可核实前保持 `pending`，用原请求 ID 轮询。已保存的回执分别标记原 E2、会话资源、操作记录收尾和入口清理。任一未核实阶段会列入 `ownerOutcome.failureStages`。回执发布失败时，进程内的宿主错误会报告 `receipt-publication` 并保留已验证的阶段。CLI 读不到有效回执时保持未知。
+
+`--active-jobs` 在交接或终止前查看原会话的在途作业。每项只有 `jobId` 和 `running` 或 `stopping` 状态，外层标明原 Worker 和当前 MCP runtime/epoch。成功的空列表表示采样时没有在途作业。查询结果可能随作业执行变化。作业启动未确认、会话交接或关闭、撤权、到期或读取失败时返回 `OWNER_ACTIVE_JOBS_UNVERIFIED`，退出码为 2。
+
+`--job` 读取已核实关闭的原会话中单个作业的归档。输出标记 `saved-job-archive`，结果包含原 Worker runtime。查询要求原目录的当前配置仍授权同一工作区和命令访问。原执行截止已过时仍可读取 24 小时保留期内的已确认结果。已完成的非零退出也可读取，执行是否成功见 `result.success`。
+
+手头没有原 jobId 时，用 `--jobs` 查询同一关闭会话的保留期内作业。索引按创建时间从新到旧排列，只列 ID、时间和结果状态。确认结果还包含退出状态、成功标志和归档状态。记录的 `resultState` 为 `confirmed`、`interrupted` 或 `unverified`，用对应 jobId 继续执行 `--job`。索引最多返回 200 项，目录扫描超过 800 个条目或候选元数据累计超过 64 MiB 时返回 `OWNER_JOB_INDEX_LIMIT`，退出码为 2。
+
+省略日志参数时返回保存的结果和输出摘要。按字节翻页时从 `--log-offset 0` 开始，后续用 `archivedLog.nextOffset`。每页 4–65536 字节，默认 65536，保留 UTF-8 边界。无最终快照返回 `JOB_INTERRUPTED`，过期或归属不匹配返回 `JOB_NOT_FOUND`，撤权返回 `OWNER_JOB_ACCESS_REFUSED`，不可核实归档返回 `OWNER_JOB_UNVERIFIED`。这些结果均 exit 2。查询只读访问私有归档和配置。
+
 ## P2 只读验收与设计评审工具（2026-11-10 补录）
 
 以下脚本**默认零副作用**：不安装/启停 unit、不切换正式后端、不改生产 `src`、不开公网或 linger。除显式 `--run` + ACK 的隔离 unit 验收外，全部为只读。

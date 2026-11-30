@@ -135,6 +135,8 @@ test('start() with a real opt-in backend serves MCP through the Worker, not ordi
   const env = await createFixture({ deadlineMs: 30000 });
   let bridge = null;
   t.after(async () => { try { if (bridge) await bridge.stop(); } finally { await env.close(); } });
+  await env.save({ linuxObservation: { hostObserve: true,
+    sources: [{ id: 'fixture', unit: 'fixture.service', manager: 'system', journal: true }] } });
   const info = await env.client.call('info');
   const request = optin.parseRequest({ LOCALBRIDGE_WORKER_BACKEND: '1',
     LOCALBRIDGE_WORKER_BACKEND_ACK: optin.ACK, LOCALBRIDGE_WORKER_CONFIG_PATH: env.configPath,
@@ -159,6 +161,10 @@ test('start() with a real opt-in backend serves MCP through the Worker, not ordi
   assert.equal(init.status, 200);
   const sid = init.headers.get('mcp-session-id');
   assert.ok(sid);
+  const listing = await post('tools/list', {}, sid, 3);
+  assert.equal(listing.status, 200);
+  const names = (await listing.json()).result.tools.map(tool => tool.name);
+  for (const name of ['list_capabilities', 'inspect_environment', 'query_diagnostics']) assert.equal(names.includes(name), false, name);
   const call = await post('tools/call', { name: 'connection_info', arguments: {} }, sid, 2);
   assert.equal(call.status, 200);
   const payload = JSON.parse((await call.json()).result.content[0].text);

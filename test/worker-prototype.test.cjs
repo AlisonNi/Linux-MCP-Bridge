@@ -28,6 +28,12 @@ test('worker prototype: private socket, authentication, strict inputs and real s
   assert.equal((await fs.stat(env.state)).mode & 0o777, 0o700);
   const stranger = new WorkerClient(env.socketPath, crypto.randomBytes(32).toString('hex'));
   await assert.rejects(stranger.call('list'), { code: 'NOT_FOUND', actionMayHaveCompleted: false });
+  await assert.rejects(stranger.call('active-jobs'), { code: 'NOT_FOUND', actionMayHaveCompleted: false });
+  await assert.rejects(env.client.call('active-jobs', { workspaceId: 'foreign' }), { code: 'INVALID_ARGUMENT' });
+  const auditFile = path.join(env.state, 'worker-audit.jsonl');
+  const before = await fs.readFile(auditFile, 'utf8');
+  assert.deepEqual((await env.client.call('active-jobs')).jobs, []);
+  assert.equal(await fs.readFile(auditFile, 'utf8'), before);
   await assert.rejects(env.client.call('run', { command: 'touch MUST_NOT_EXIST', allowUnsandboxed: true }), { code: 'INVALID_ARGUMENT', actionMayHaveCompleted: false });
   await assert.rejects(fs.stat(path.join(env.root, 'MUST_NOT_EXIST')), { code: 'ENOENT' });
   const q = value => "'" + value.replaceAll("'", "'\\''") + "'";

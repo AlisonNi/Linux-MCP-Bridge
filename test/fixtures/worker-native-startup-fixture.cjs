@@ -13,7 +13,7 @@ const { createSystemdInstanceDriver } = require('../../src/worker-systemd.cjs');
 const { createNativeStartup } = require('../../src/worker-native-startup.cjs');
 const { readControlInfo } = require('../../src/worker-control-observation.cjs');
 const { stopFixtureProcess } = require('./worker-fixture-process.cjs');
-async function startupFixture(t, hierarchy = 'unified-v2', duration = 45000, { eventGuard = false, terminalRoles = false, productRoles = false, nativeProduct = false, startupAbortAdapter = false } = {}) {
+async function startupFixture(t, hierarchy = 'unified-v2', duration = 45000, { eventGuard = false, terminalRoles = false, productRoles = false, nativeProduct = false, startupAbortAdapter = false, deferRegistry = false } = {}) {
   const base = await mkTempDir('.lb-ns-');
   const root = path.join(base, 'p'), directory = path.join(base, 's'), children = {}, props = {}, calls = [], queries = [];
   const trace = [], origin = process.hrtime.bigint(); let droppedTrace = 0;
@@ -36,13 +36,13 @@ async function startupFixture(t, hierarchy = 'unified-v2', duration = 45000, { e
     commands: true, write: true, shell: false, desktop: false };
   const context = { bootId: self.bootId, workerRuntimeInstanceId: crypto.randomUUID(), workspace: { id: workspace.id, root, dev: String(st.dev), ino: String(st.ino) },
     deadline, authorizationHash: authorizationFingerprint(workspace, Date.parse(deadline)) };
-  const registry = await openInstanceRegistry({ directory, context });
+  let registry = deferRegistry ? null : await openInstanceRegistry({ directory, context });
   await fs.writeFile(path.join(directory, 'prototype.json'), JSON.stringify({ version: 2, prototype: { mode: MARKER, deadline }, workspaces: [workspace] }), { mode: 0o600 });
   const own = `/user.slice/user-${uid}.slice/user@${uid}.service/app.slice/native-startup-owner.scope`;
   const prefix = `/user.slice/user-${uid}.slice/user@${uid}.service/app.slice/`;
   const mount = hierarchy === 'unified-v2' ? '/sys/fs/cgroup' : '/sys/fs/cgroup/systemd';
   const groups = value => hierarchy === 'unified-v2' ? '0::' + value + '\n' : '1:name=systemd:' + value + '\n';
-  const f = { root, directory, registry, context, workspace, children, props, calls, queries, trace, record, observers, traceDropped: () => droppedTrace, beforeSubmit: null, afterSubmit: null, beforeQuery: null,
+  const f = { root, directory, get registry() { return registry; }, context, workspace, children, props, calls, queries, trace, record, observers, traceDropped: () => droppedTrace, beforeSubmit: null, afterSubmit: null, beforeQuery: null,
     startupAbortAdapter, startupStops: [], startupStopped: new Set(), startupResidual: new Set(), startupStopRefusal: null, onStartupStop: null };
   const command = async (exe, args) => {
     if (nativeProduct && exe === '/usr/bin/systemctl') return f.nativeCommand(exe, args);
@@ -136,7 +136,13 @@ async function startupFixture(t, hierarchy = 'unified-v2', duration = 45000, { e
     if (f.onStartupStop) await f.onStartupStop(entry.role, f.startupStops.length);
     return { stdout: '', stderr: '' };
   };
-  f.driver = createSystemdInstanceDriver({ registry, command: nativeProduct ? async (...args) => { try { return await query(...args); } catch (error) { f.queryFailure = { code: error.code, name: error.name, detail: /^FIXTURE_[A-Z_]+$/.test(error.message) ? error.message : undefined }; throw error; } } : query, readText, readdir, stagedGuardPolicy: true, nativeProduct,
+  const observedQuery = nativeProduct ? async (...args) => { try { return await query(...args); } catch (error) { f.queryFailure = { code: error.code, name: error.name, detail: /^FIXTURE_[A-Z_]+$/.test(error.message) ? error.message : undefined }; throw error; } } : query;
+  f.bindManager = selected => {
+    if (registry || selected.directory !== directory || selected.context.deadline !== deadline) throw new Error('FIXTURE_REGISTRY_REFUSED');
+    registry = selected;
+    return { command, query: observedQuery, startupAbortCommand: f.startupStop, readText, readdir };
+  };
+  if (registry) f.driver = createSystemdInstanceDriver({ registry, command: observedQuery, readText, readdir, stagedGuardPolicy: true, nativeProduct,
     ...(startupAbortAdapter ? { startupAbortAdapter: true, startupAbortQuery: query, startupAbortCommand: f.startupStop } : {}) });
   f.command = command; f.startup = (options = {}) => createNativeStartup({ registry, command, driver: f.driver, ...options });
   f.info = role => role === 'worker' ? new WorkerClient(path.join(directory, 'worker.sock'), workspace.token).call('info') : readControlInfo(path.join(directory, role + '-control.sock'), workspace.token);

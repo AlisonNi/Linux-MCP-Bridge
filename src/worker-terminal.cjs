@@ -39,6 +39,11 @@ async function inspectTerminalProductExecution(registry, execution, permit) {
   if (!entry || entry.registry !== registry || entry.permit !== permit) fail('PERMIT_INVALID');
   return entry.inspect();
 }
+async function verifyNativeProductStandby(registry, execution, permit, remaining) {
+  const entry = productExecutions.get(execution);
+  if (!entry || entry.registry !== registry || entry.permit !== permit || !entry.verifyStandby) fail('PERMIT_INVALID');
+  await entry.verifyStandby(remaining);
+}
 function isTerminalProductRole(registry, terminal) { return productRoles.get(terminal)?.registry === registry; }
 async function inspectTerminalProductRole(registry, terminal) {
   const entry = productRoles.get(terminal);
@@ -542,6 +547,10 @@ async function prepareExecution({ registry, driver, prepareRoles, clock = sample
       finally { busy = false; }
     }
   });
+  async function checkStandby() {
+    if (!armed || used || closed || busy || poisoned) fail('CLOSED');
+    budget.before(); await check();
+  }
   productExecutions.set(execution, { registry, permit, nativeAction: native ? async (expected, action, request) => {
     if (!used || !busy || closed || !armed || poisoned || !event || !lease || !claimRecord || !notifyAttempted ||
         action === 'stop' && (!readyObserved || !['controller', 'worker'].includes(stage) || !same(expected, scope.binding[stage]) || request?.executionId !== offer.executionId || request?.reason !== event.reason) ||
@@ -549,9 +558,20 @@ async function prepareExecution({ registry, driver, prepareRoles, clock = sample
     await check('execute'); await require('./worker-native-product-scope.cjs').readNativeProduct(registry);
     return true;
   } : null, inspect: async () => {
-    if (!armed || used || closed || busy || poisoned) fail('CLOSED');
-    budget.before(); await check(); return freeze(clone(scope));
-  } });
+    await checkStandby();
+    return freeze(clone(scope));
+  }, verifyStandby: native ? async remaining => {
+    await checkStandby();
+    // The driver serializes queries. Use the original role bindings and keep
+    // the guard in standby until the separate terminal READY exchange.
+    for (const role of ['worker', 'controller', 'guard']) {
+      remaining();
+      await driver.verifyActivation(scope.binding[role], { phase: role === 'guard' ? 'standby' : 'running' });
+    }
+    remaining();
+    await checkStandby();
+    remaining();
+  } : null });
   return execution;
 }
 async function verifyNativeTerminalAction(registry, execution, permit, expected, action, request) {
@@ -560,4 +580,4 @@ async function verifyNativeTerminalAction(registry, execution, permit, expected,
   return entry.nativeAction(expected, action, request);
 }
 module.exports = { isNativeTerminalExecution: (registry, execution, permit) => { const e = productExecutions.get(execution); return !!e && e.registry === registry && e.permit === permit && !!e.nativeAction; }, verifyNativeTerminalAction, prepareNativeTerminalExecution, createTerminalLabDriver, prepareTerminalExecution, startTerminalRole,
-  inspectTerminalProductExecution, isTerminalProductRole, inspectTerminalProductRole };
+  inspectTerminalProductExecution, verifyNativeProductStandby, isTerminalProductRole, inspectTerminalProductRole };

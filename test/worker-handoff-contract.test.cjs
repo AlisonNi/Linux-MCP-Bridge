@@ -118,12 +118,16 @@ test('WPC C1/P9+F9: concurrent owner handoff is serialized and a closed session 
   assert.equal(accepted.length, 1, 'the busy latch admits exactly one replacement');
   assert.equal(refused.length, 1);
   assert.match(String(refused[0].reason?.message), /WORKER_PRODUCT_UNVERIFIED/);
+  const diagnostic = refused[0].reason.maintenanceFailure;
+  assert.equal(diagnostic.reason, 'busy'); assert.equal(diagnostic.operationAccepted, false);
+  assert.equal(diagnostic.cleanup.phase, 'not-requested'); assert.equal(diagnostic.originalJobs.state, 'unknown');
   const next = accepted[0].value;
   assert.equal(next.port, before.port, 'replacement reuses the original port (P8)');
   assert.equal(next.workerRuntimeInstanceId, before.workerRuntimeInstanceId, 'original worker identity is preserved (P2)');
   assert.equal(next.deploymentReady, false);
   assert.equal(f.descendants.length, 2, 'no second replacement child is created');
   assert.equal((await session.status()).phase, 'open');
+  assert.equal((await session.status()).maintenanceFailure, undefined, 'busy refusal must not poison the admitted handoff');
 
   const closed = await session.stop();
   assert.ok(['closed', 'unverified'].includes(closed.phase), 'termination is either verified or explicitly unverified');
