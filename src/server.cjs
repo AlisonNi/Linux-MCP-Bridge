@@ -26,10 +26,26 @@ const { buildInfo } = require('./build-info.cjs');
 const { appOptions, effectiveConfigPath } = require('./worker-backend-optin.cjs');
 const { accessWindow, ACCESS_WINDOW_TOOLS } = require('./access-window.cjs');
 const { describeCommandRecovery } = require('./command-recovery.cjs');
+const { registerLinuxTools } = require('./linux-observation.cjs');
+const { BuildJobs, buildInput } = require('./build.cjs');
+const { HardwareTestJobs, hardwareTestInput } = require('./hardware-test.cjs');
 const VERSION = '0.5.2';
 
-function makeServer(workspace, active, audit, jobs, owner, desktop, runtimeInstanceId, getAccessWindow) {
+function makeServer(workspace, active, audit, jobs, owner, desktop, runtimeInstanceId, getAccessWindow, allowLinux, builds, hardware) {
   const backend = jobs.description ? jobs.description() : null;
+  const buildEnabled = builds && !workspace.publicReadOnly && workspace.buildProfiles?.length;
+  const hardwareEnabled = hardware && !workspace.publicReadOnly && !!workspace.hardwareTests;
+  const buildJob = id => buildEnabled && id.startsWith('build-');
+  const hwJob = id => hardwareEnabled && id.startsWith('hw-');
+  const jobPermission = (buildEnabled || hardwareEnabled) ? 'build-jobs' : 'shell';
+  const shellEnabled = w => {
+    if (!commandPolicy(w).enabled) throw new Error('PERMISSION_DENIED: commands disabled for this workspace');
+  };
+  const buildOutput = async (w, jobId, options) => {
+    const result = await builds.output(w, jobId, options);
+    builds.requestFor(await active(), jobId);
+    return result;
+  };
   const server = new McpServer({ name: 'localbridge-linux', version: VERSION }, {
     instructions: agent.instructions(workspace, { workerPrototype: !!backend })
   });
@@ -98,6 +114,14 @@ function makeServer(workspace, active, audit, jobs, owner, desktop, runtimeInsta
     recovery: 'Commands belong to the workspace and survive session changes; after reconnecting use list_commands and get_command_output to check previous jobs instead of re-running them. The desktop lease belongs to this MCP session and ends when it closes or expires. Never replay an uncertain write, command or UI action; inspect state first.' }));
   tool('workspace_info', 'Read before coding: file paths and sandbox command cwd share this configured workspace root. Files there persist across independent tool calls and sessions; sandbox /tmp is private per command. Permissions describe technical capability, not authorization for an unrelated user task.', {}, (_a, w) => ({
     id: w.id, name: w.name, root: w.root, pathConvention: 'workspace-relative; use "." for root',
+    ...(buildEnabled ? { buildProfiles: (w.buildProfiles ?? []).map(p => ({ id: p.id, target: p.target, actions: Object.keys(p.actions) })) } : {}),
+    ...(hardwareEnabled && w.hardwareTests ? { hardwareTests: {
+      execution: w.hardwareTests.execution,
+      capabilities: hardware.capabilities(w),
+      devices: w.hardwareTests.devices.map(d => ({ id: d.id, kind: d.kind, lockGroup: d.lockGroup, nodeName: d.nodeName })),
+      scenarios: w.hardwareTests.scenarios.map(s => ({ id: s.id, kind: s.kind })),
+      grants: w.hardwareTests.grants.map(g => ({ id: g.id, deviceId: g.deviceId, scenarioId: g.scenarioId, expiresAt: g.expiresAt }))
+    } } : {}),
     read: true, write: w.write, commands: commandPolicy(w).enabled, shell: w.shell, commandMode: commandPolicy(w).mode,
     commandsEnabled: commandPolicy(w).enabled, hostShellAllowed: commandPolicy(w).host,
     developmentContext: { workspaceId: w.id, projectPath: '.', commandCwd: '.', filesPersistAcrossCalls: true,
@@ -158,16 +182,43 @@ function makeServer(workspace, active, audit, jobs, owner, desktop, runtimeInsta
     timeoutSeconds: z.number().int().min(1).max(LIMITS.maxTimeoutSeconds).default(LIMITS.defaultTimeoutSeconds),
     waitMs: z.number().int().min(0).max(10000).default(0)
   }, (a, w) => jobs.run(w, a.command, a), 'shell');
+  }
+  if (buildEnabled) tool('run_build', 'Submit a locally configured build profile action. Use workspace_info to find profiles. Poll the same jobId with get_command_output.',
+    buildInput, async (args, w) => {
+      const result = await builds.submit(w, args, active);
+      builds.requestFor(await active(), result.jobId);
+      return result;
+    }, 'build');
+  if (hardwareEnabled) tool('run_hardware_test', 'Submit a locally granted hardware test through the isolated V4L2 boundary. Use workspace_info to inspect grants. Poll the same jobId with get_command_output.',
+    hardwareTestInput, (args, w) => hardware.submit(w, args, active), 'hardware');
+  if (commandPolicy(workspace).enabled || buildEnabled || hardwareEnabled) {
   tool('get_command_output', 'Status and bounded output views of a workspace job. waitMs waits without replay. When resultArchive is enabled, logOffset requests a UTF-8 byte page of the merged log; continue with archivedLog.nextOffset. Confirmed archived results remain queryable after restart; an unconfirmed result returns JOB_INTERRUPTED.', {
     jobId: z.string().min(1).max(80), tailChars: z.number().int().min(0).max(LIMITS.maxOutputChars).default(LIMITS.maxOutputChars),
     headChars: z.number().int().min(0).max(4096).optional(), waitMs: z.number().int().min(0).max(10000).default(0),
     logOffset: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER).optional(), logBytes: z.number().int().min(4).max(65536).optional()
-  }, (a, w) => jobs.getOutput(w, a.jobId, a), 'shell');
+  }, (a, w) => {
+    if (buildJob(a.jobId)) return buildOutput(w, a.jobId, a);
+    if (hwJob(a.jobId)) return hardware.output(w, a.jobId, a, active);
+    shellEnabled(w);
+    return jobs.getOutput(w, a.jobId, a);
+  }, jobPermission);
   tool('cancel_command', 'Request termination of a command of this workspace (SIGTERM, then SIGKILL after 3 seconds). Check get_command_output afterwards.', {
     jobId: z.string().min(1).max(80)
-  }, (a, w) => jobs.cancel(w.id, a.jobId, w.root), 'shell');
+  }, (a, w) => {
+    if (buildJob(a.jobId)) return builds.cancel(w, a.jobId);
+    if (hwJob(a.jobId)) return hardware.cancel(w, a.jobId);
+    shellEnabled(w);
+    return jobs.cancel(w.id, a.jobId, w.root);
+  }, jobPermission);
   tool('list_commands', 'List command jobs of this workspace (running first, then recently finished) with jobId, status, exitCode, reason and elapsed time; no output text. Use it to recover jobIds after a reconnect or session reset.', {},
-    (_a, w) => { if (backend) return jobs.listResult(w); const list = jobs.list(w.id, w.root); return { count: list.length, jobs: list, incompleteArchivedJobIds: jobs.incomplete(w) }; }, 'shell');
+    async (_a, w) => {
+      if (backend) return jobs.listResult(w);
+      const command = commandPolicy(w).enabled;
+      if (!command && !(buildEnabled && w.buildProfiles?.length) && !(hardwareEnabled && w.hardwareTests)) shellEnabled(w);
+      if (command && (buildEnabled || hardwareEnabled)) await jobs.prepare(w);
+      const list = [...(command ? jobs.list(w.id, w.root) : []), ...(buildEnabled ? builds.list(w) : []), ...(hardwareEnabled ? hardware.list(w) : [])];
+      return { count: list.length, jobs: list, incompleteArchivedJobIds: command ? jobs.incomplete(w) : [] };
+    }, jobPermission);
   }
   // Desktop tools (AT-SPI elements of GTK apps + X11 screen input). Same advertise-at-start / enforce-per-call rule as shell.
   if (workspace.desktop) {
@@ -224,13 +275,28 @@ function makeServer(workspace, active, audit, jobs, owner, desktop, runtimeInsta
     keys: z.array(z.enum(KEYS)).min(1).max(4)
   }, a => desktop.xop(owner, 'press_keys', a), 'desktop');
   }
+  if (allowLinux && !workspace.publicReadOnly && (workspace.linuxObservation || workspace.hardwareTests)) {
+    registerLinuxTools((name, description, input, action) => tool(name, description, input, async (args, current) => {
+      if (current.publicReadOnly || (!current.linuxObservation && !current.hardwareTests))
+        throw new Error('PERMISSION_DENIED: Linux observation is not granted');
+      const policy = JSON.stringify([current.linuxObservation ?? null, current.hardwareTests ?? null]);
+      const result = await action(args, current);
+      const latest = await active();
+      if (latest?.publicReadOnly || JSON.stringify([latest?.linuxObservation ?? null, latest?.hardwareTests ?? null]) !== policy)
+        throw new Error('PERMISSION_DENIED: Linux observation grants changed during the request');
+      return result;
+    }), workspace.linuxObservation, {
+      hardwareCapabilities: hardwareEnabled ? current => hardware.capabilities(current) : null
+    });
+  }
   installToolCalls(server, tools, { audit, workspaceId: workspace.id, runtimeInstanceId });
   return server;
 }
-function createApp({ configPath, audit, maxSessions = 24, publicGuard = null, codingGuard = null, desktopHelper = null, desktopLeaseMs,
+function createApp({ configPath, audit, maxSessions = 24, publicGuard = null, codingGuard = null, publicIngress = false, desktopHelper = null, desktopLeaseMs,
   getServiceDeadline = () => null,
-  archiveDirectory = null, archiveOptions, commandBackend = null } = {}) {
+  archiveDirectory = null, archiveOptions, commandBackend = null, hardwareAdapterFactory = null } = {}) {
   if (!audit) throw new Error('AUDIT_REQUIRED');
+  const allowLinux = process.platform === 'linux' && !publicGuard && !codingGuard && !publicIngress && !commandBackend;
   if (commandBackend && (!require('./worker-mcp.cjs').isPrototypeBackend(commandBackend) || archiveDirectory || publicGuard || codingGuard ||
       configPath !== commandBackend.configPath)) throw new Error('WORKER_BACKEND_OPT_IN_INVALID');
   if (typeof getServiceDeadline !== 'function') throw new Error('ACCESS_WINDOW_INVALID');
@@ -272,10 +338,18 @@ function createApp({ configPath, audit, maxSessions = 24, publicGuard = null, co
   const stillAllowed = w => w.enabled && codingAllowed(w) && (!w.publicReadOnly || Date.parse(w.expiresAt) > Date.now()) && (!publicGuard || Date.now() < publicGuard.deadline);
   // Revocation must stop running commands and end desktop control, not only refuse new calls.
   let watching = false, closing = false;
+  const builds = allowLinux ? new BuildJobs((event, job) => {
+    audit.record({ event, workspaceId: job.workspaceId, tool: 'run_build', jobId: job.id }).catch(() => {});
+  }, { runtimeInstanceId, protectedPaths: [configPath, audit.file, archiveDirectory].filter(Boolean),
+    beforeSpawn: () => { if (closing) throw new Error('PERMISSION_DENIED: service is closing'); } }) : null;
+  const hardware = allowLinux ? new HardwareTestJobs((event, job) => {
+    audit.record({ event, workspaceId: job.workspaceId, tool: 'run_hardware_test', jobId: job.id, outcome: job.outcome ?? null, reason: job.reason ?? null }).catch(() => {});
+  }, { runtimeInstanceId, adapterFactory: hardwareAdapterFactory,
+    beforeSpawn: () => { if (closing) throw new Error('PERMISSION_DENIED: service is closing'); } }) : null;
   const watchdog = setInterval(async () => {
     // The opt-in worker independently enforces its pinned config/deadline, even with no controller.
     if (commandBackend) return;
-    if (watching || (!jobs.hasRunning() && !desktop.lease)) return;
+    if (watching || (!jobs.hasRunning() && !builds?.jobs.hasRunning() && !hardware?.hasRunning() && !desktop.lease)) return;
     watching = true;
     try {
       let list = null;
@@ -287,6 +361,8 @@ function createApp({ configPath, audit, maxSessions = 24, publicGuard = null, co
           (!publicGuard || Date.now() < publicGuard.deadline);
         if (!allowed) jobs.kill(job, 'revoked');
       }
+      builds?.enforce(list);
+      await hardware?.enforce(list);
       await desktop.enforce(list, w => w.desktop && stillAllowed(w));
     } finally { watching = false; }
   }, 3000);
@@ -319,6 +395,7 @@ function createApp({ configPath, audit, maxSessions = 24, publicGuard = null, co
   }
   const pruner = setInterval(() => {
     if (!commandBackend) jobs.prune();
+    builds?.prune();
     if (archive?.available) { try { archive.cleanup(); } catch { archive.available = false; } }
     for (const [id, session] of sessions) if (!session.inFlight && Date.now() - session.lastActive > 30 * 60 * 1000) void closeSession(id);
   }, 60000);
@@ -355,7 +432,7 @@ function createApp({ configPath, audit, maxSessions = 24, publicGuard = null, co
       const server = makeServer(w, async () => {
         const latest = await currentWorkspace(w.token);
         return latest?.id === w.id && latest.root === w.root ? latest : null;
-      }, audit, jobs, owner, desktop, runtimeInstanceId, getAccessWindow);
+      }, audit, jobs, owner, desktop, runtimeInstanceId, getAccessWindow, allowLinux, builds, hardware);
       const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: () => crypto.randomUUID(), enableJsonResponse: true,
         onsessioninitialized: id => sessions.set(id, { server, transport, owner, workspaceId: w.id, token: w.token, lastActive: Date.now(), inFlight: 0 }) });
       transport.onclose = () => { void desktop.release(owner, 'session_closed'); for (const [id, session] of sessions) if (session.transport === transport) sessions.delete(id); };
@@ -378,14 +455,14 @@ function createApp({ configPath, audit, maxSessions = 24, publicGuard = null, co
       const [result] = await Promise.all([handedOff || commandBackend.stop(mode === 'panic' ? 'panic' : 'stop'), closeClients()]);
       return result;
     }
-    await Promise.all([...sessions.keys()].map(closeSession)); jobs.killAll(); await desktop.stop();
-    await jobs.waitIdle(); await jobs.ready; if (!jobs.hasRunning()) archive?.close();
+    await Promise.all([...sessions.keys()].map(closeSession)); jobs.killAll(); builds?.jobs.killAll(); await hardware?.close(); await desktop.stop();
+    await Promise.all([jobs.waitIdle(), builds?.jobs.waitIdle()]); await jobs.ready; if (!jobs.hasRunning()) archive?.close();
   };
   return { app, sessions, jobs, desktop, close: () => close('stop'),
     ...(commandBackend ? { handoffForMaintenance: () => close('handoff'), panicPrototype: () => close('panic') } : {}) };
 }
 async function start({ configPath = process.env.LOCALBRIDGE_CONFIG_PATH, auditPath = process.env.LOCALBRIDGE_AUDIT_PATH || defaultAuditPath(),
-  port = Number(process.env.LOCALBRIDGE_PORT ?? 6793), getServiceDeadline, commandBackend = null } = {}) {
+  port = Number(process.env.LOCALBRIDGE_PORT ?? 6793), getServiceDeadline, commandBackend = null, publicIngress = false } = {}) {
   // Explicit opt-in only: with no backend, effectiveConfigPath() is the original
   // configPath and every following line behaves exactly as before.
   const effectiveConfig = effectiveConfigPath(configPath, commandBackend);
@@ -417,8 +494,8 @@ async function start({ configPath = process.env.LOCALBRIDGE_CONFIG_PATH, auditPa
   await audit.checkLocation(workspaces.map(w => w.root));
   await audit.record({ event: 'bridge.starting' });
   const publicWorkspace = workspaces.find(w => w.publicReadOnly) || null;
-  const bridge = createApp(appOptions({ configPath: effectiveConfig, audit, auditPath,
-    getServiceDeadline, publicWorkspace, commandBackend }));
+  const bridge = createApp({ ...appOptions({ configPath: effectiveConfig, audit, auditPath,
+    getServiceDeadline, publicWorkspace, commandBackend }), publicIngress });
   let http;
   try {
     http = await new Promise((resolve, reject) => {

@@ -4,12 +4,18 @@ const path = require('node:path');
 const os = require('node:os');
 const crypto = require('node:crypto');
 const { commandPolicy } = require('./command-policy.cjs');
+const { normalizeLinuxObservation } = require('./linux-observation.cjs');
+const { normalizeBuildProfiles } = require('./build.cjs');
+const { normalizeHardwareTests } = require('./hardware-test.cjs');
 function defaultPath() { return path.join(process.env.XDG_CONFIG_HOME || path.join(os.homedir(), '.config'), 'localbridge-linux', 'workspaces.json'); }
 async function loadConfig(file = process.env.LOCALBRIDGE_CONFIG_PATH || defaultPath()) {
   const st = await fs.lstat(file);
   if (!st.isFile() || st.isSymbolicLink() || st.size > 128 * 1024) throw new Error('CONFIG_INVALID: regular config file required');
   if (process.platform === 'linux' && ((st.mode & 0o077) !== 0 || st.uid !== process.getuid())) throw new Error('CONFIG_PERMISSIONS: owner-only file required');
   const data = JSON.parse(await fs.readFile(file, 'utf8'));
+  return normalizeConfig(data, () => fs.realpath(file).then(path.dirname));
+}
+async function normalizeConfig(data, configDirectory) {
   if (!data || ![1, 2].includes(data.version) || !Array.isArray(data.workspaces) || data.workspaces.length < 1 || data.workspaces.length > 24) throw new Error('CONFIG_INVALID: version and workspaces required');
   const tokens = new Set(), ids = new Set();
   const workspaces = [];
@@ -25,6 +31,15 @@ async function loadConfig(file = process.env.LOCALBRIDGE_CONFIG_PATH || defaultP
     if (w.publicReadOnly !== undefined && typeof w.publicReadOnly !== 'boolean') throw new Error('CONFIG_INVALID: public flag');
     if (w.desktop !== undefined && typeof w.desktop !== 'boolean') throw new Error('CONFIG_INVALID: desktop flag');
     const desktop = w.desktop === true;
+    const linuxObservation = normalizeLinuxObservation(w.linuxObservation);
+    if (linuxObservation && (data.version !== 2 || publicReadOnly))
+      throw new Error('CONFIG_INVALID: linuxObservation requires a private version 2 workspace');
+    const buildProfiles = normalizeBuildProfiles(w.buildProfiles);
+    if (buildProfiles.length && (data.version !== 2 || publicReadOnly))
+      throw new Error('CONFIG_INVALID: buildProfiles requires a private version 2 workspace');
+    const hardwareTests = normalizeHardwareTests(w.hardwareTests);
+    if (hardwareTests && (data.version !== 2 || publicReadOnly))
+      throw new Error('CONFIG_INVALID: hardwareTests requires a private version 2 workspace');
     if (publicReadOnly) {
       if (w.write || policy.enabled || (data.version === 2 && w.shell) || desktop || typeof w.expiresAt !== 'string') throw new Error('CONFIG_INVALID: public mode is read-only and time-limited');
       const expiry = Date.parse(w.expiresAt);
@@ -37,7 +52,7 @@ async function loadConfig(file = process.env.LOCALBRIDGE_CONFIG_PATH || defaultP
     try {
       root = await fs.realpath(w.root);
       if (!(await fs.stat(root)).isDirectory() || root === path.parse(root).root || root === os.homedir()) throw new Error('CONFIG_INVALID: share a specific project directory');
-      const configDir = path.dirname(await fs.realpath(file));
+      const configDir = await configDirectory();
       if (root === configDir || configDir.startsWith(root + path.sep)) throw new Error('CONFIG_INVALID: do not share credential directory');
     } catch (error) {
       if (String(error.message).startsWith('CONFIG_INVALID:') || !['ENOENT', 'ENOTDIR', 'EACCES', 'EPERM', 'ELOOP', 'ESTALE'].includes(error.code)) throw error;
@@ -47,7 +62,9 @@ async function loadConfig(file = process.env.LOCALBRIDGE_CONFIG_PATH || defaultP
     ids.add(w.id); tokens.add(w.token);
     workspaces.push({ id: w.id, name: w.name, root, token: w.token, enabled: w.enabled, write: w.write,
       commands: policy.enabled, shell: data.version === 2 && w.shell, commandMode: policy.mode, legacyConfig: data.version === 1, desktop,
-      publicReadOnly, expiresAt: publicReadOnly ? w.expiresAt : undefined });
+      publicReadOnly, expiresAt: publicReadOnly ? w.expiresAt : undefined,
+      ...(linuxObservation ? { linuxObservation } : {}), ...(buildProfiles.length ? { buildProfiles } : {}),
+      ...(hardwareTests ? { hardwareTests } : {}) });
   }
   return workspaces;
 }
@@ -75,4 +92,4 @@ async function missingWorkspaceRoots(file = process.env.LOCALBRIDGE_CONFIG_PATH 
   }
   return missing;
 }
-module.exports = { loadConfig, defaultPath, matchWorkspace, missingWorkspaceRoots };
+module.exports = { loadConfig, normalizeConfig, defaultPath, matchWorkspace, missingWorkspaceRoots };

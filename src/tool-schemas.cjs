@@ -5,6 +5,11 @@ const { ACCESS_WINDOW_TOOLS } = require('./access-window.cjs');
 const { commandRecoverySchema } = require('./command-recovery.cjs');
 const text = z.string(), bool = z.boolean(), integer = z.number().int();
 const object = shape => z.object(shape).passthrough();
+const hostProbe = object({ available: bool, source: text, reason: text.optional() });
+const observationGrant = z.object({ id: text, support: z.literal('supported'),
+  access: z.enum(['allowed', 'denied']), verification: z.enum(['not_tested', 'verified', 'expired']) }).strict();
+const journalEntry = z.object({ timestamp: text, priority: integer.min(0).max(7).nullable(),
+  message: text.max(1024).nullable().optional(), messageTruncated: bool.optional() }).strict();
 const accessWindowSchema = object({ observedAt: text, deadlineKnown: bool,
   expiresAt: text.nullable(), remainingSeconds: integer.nonnegative().nullable(),
   state: z.enum(['unknown', 'active', 'ending-soon', 'expired']), endingSoon: bool,
@@ -35,7 +40,45 @@ const output = { output: text.describe('Merged stdout/stderr tail, kept for exis
   totalOutputChars: integer, outputHead: text, outputHeadTruncated: bool,
   stdoutTail: text, stdoutTailTruncated: bool, stderrTail: text, stderrTailTruncated: bool,
   totalStdoutChars: integer, totalStderrChars: integer };
+const targetArchitecture = z.enum(['x86_64', 'aarch64']);
+const buildAction = z.enum(['configure', 'build', 'test']);
+const buildFields = z.object({ kind: z.literal('build'), buildProfileId: text, buildAction,
+  target: targetArchitecture, compiler: text.optional(), sysroot: text.optional(), profileDigest: text, sourceDigest: text, outputPath: text,
+  buildError: text.optional(), receiptPath: text.optional(), artifacts: z.array(z.object({ path: text, type: z.enum(['file', 'elf']), bytes: integer,
+    sha256: text, architecture: targetArchitecture.optional() }).strict()).max(8) });
+const hardwareFrame = z.object({ sequence: integer, bytes: integer, sha256: text }).strict();
+const hardwareFields = z.object({
+  kind: z.literal('hardware'),
+  hardwareKind: z.enum(['v4l2', 'rknn', 'rga']),
+  hardwareExecution: z.enum(['fixture', 'v4l2-real', 'rk3588-real']),
+  grantId: text,
+  deviceId: text,
+  scenarioId: text,
+  hardwareState: z.enum(['running', 'stopping', 'passed', 'failed', 'interrupted', 'unknown']),
+  cleanupVerified: bool.optional(),
+  interruption: text.optional(),
+  capture: z.object({
+    width: integer,
+    height: integer,
+    pixelFormat: text,
+    stride: integer,
+    frames: z.array(hardwareFrame).max(8)
+  }).strict().optional(),
+  hardwareEvidence: z.record(z.unknown()).optional()
+});
 const schemas = {
+  list_capabilities: z.object({ scope: z.literal('host'), accessBasis: z.literal('workspace_policy'),
+    capabilities: z.array(observationGrant), sources: z.array(z.object({ sourceId: text, status: bool,
+      journal: bool, includesMessages: bool }).strict()).max(16) }).strict(),
+  inspect_environment: z.object({ scope: z.literal('host'), startedAt: text, sampledAt: text, nodeVersion: text,
+    platform: hostProbe.extend({ platform: text, architecture: text, kernelRelease: text, distribution: hostProbe }),
+    cpu: hostProbe, memory: hostProbe, storage: hostProbe, processes: hostProbe, network: hostProbe,
+    toolPresence: z.record(z.object({ available: bool, source: text, reason: text.optional() }).strict()) }).strict(),
+  query_diagnostics: z.object({ sourceId: text, kind: z.enum(['status', 'journal']), sampledAt: text, available: bool,
+    reason: text.optional(), loadState: text.nullable().optional(), activeState: text.nullable().optional(),
+    subState: text.nullable().optional(), result: text.nullable().optional(), execMainStatus: integer.nullable().optional(),
+    since: text.optional(), until: text.optional(), entries: z.array(journalEntry).max(50).optional(),
+    truncated: bool.optional(), visibility: z.literal('service-account-visible').optional() }).strict(),
   connection_info: object({ version: text, transport: text, runtimeInstanceId: text, agentExperienceVersion: integer,
     buildInfo: object({ kind: z.literal('startup-source-sha256'),
       sourceId: text.nullable().describe('Stable startup SHA-256 of top-level src/*.cjs, src/*.py and package manifests; null if unavailable. Not a Git SHA or dependency attestation.'),
@@ -53,6 +96,14 @@ const schemas = {
     commandsAvailable: bool, commandsEnabled: bool, hostShellAllowed, commandMode: mode, commandLimits: object({ maxRunning: integer, maxTimeoutSeconds: integer,
       maxWaitMs: integer, outputTailChars: integer, outputHeadChars: integer }), recovery: text }),
   workspace_info: object({ id: text, name: text, root: text, pathConvention: text, read: bool, write: bool,
+    buildProfiles: z.array(z.object({ id: text, target: targetArchitecture, actions: z.array(buildAction) }).strict()).optional(),
+    hardwareTests: z.object({
+      execution: z.enum(['fixture', 'v4l2-real', 'rk3588-real']),
+      capabilities: z.array(observationGrant),
+      devices: z.array(z.object({ id: text, kind: z.enum(['v4l2', 'rknn', 'rga']), lockGroup: text, nodeName: text }).strict()),
+      scenarios: z.array(z.object({ id: text, kind: z.enum(['v4l2', 'rknn', 'rga']) }).strict()),
+      grants: z.array(z.object({ id: text, deviceId: text, scenarioId: text, expiresAt: text }).strict())
+    }).strict().optional(),
     developmentContext: object({ workspaceId: text, projectPath: text, commandCwd: text, filesPersistAcrossCalls: bool,
       filesPersistAcrossSessions: bool, fileToolsAndSandboxShareRoot: bool, taskBoundary: text, requiresTaskAuthorization: bool }),
     commands: bool, shell: bool, commandsEnabled: bool, hostShellAllowed, commandMode: mode, legacyConfig: bool, desktop: bool, git: bool,
@@ -84,11 +135,13 @@ const schemas = {
   get_skill: object({ name: text, file: text, content: text }),
   run_command: object({ ...job, ...output, sandboxed: bool, timeoutSeconds: integer,
     ignoredFields: z.array(text).optional() }),
-  get_command_output: object({ ...job, ...output, archivedLog: object({ content: text, offset: integer, nextOffset: integer,
+  run_build: object({ ...job, ...output, sandboxed: z.literal(true), timeoutSeconds: integer, ...buildFields.shape }),
+  run_hardware_test: object({ ...job, ...output, ...hardwareFields.shape }),
+  get_command_output: object({ ...job, ...output, ...buildFields.partial().shape, ...hardwareFields.partial().shape, kind: z.enum(['build', 'hardware']).optional(), archivedLog: object({ content: text, offset: integer, nextOffset: integer,
     hasMore: bool, storedBytes: integer, totalBytes: integer, totalBytesKnown: bool, truncated: bool,
     completedResultAvailable: bool, sourceRuntimeInstanceId: text }).optional() }),
   cancel_command: object({ jobId: text, cancelRequested: bool, status: text }),
-  list_commands: object({ count: integer, jobs: z.array(object({ ...job, outputIncluded: z.literal(false),
+  list_commands: object({ count: integer, jobs: z.array(object({ ...job, ...buildFields.partial().shape, ...hardwareFields.partial().shape, kind: z.enum(['build', 'hardware']).optional(), outputIncluded: z.literal(false),
     truncationScope: z.literal('retained-buffer'), outputTruncated: bool, outputHeadTruncated: bool,
     stdoutTailTruncated: bool, stderrTailTruncated: bool, totalOutputChars: integer, totalStdoutChars: integer, totalStderrChars: integer })) })
 };

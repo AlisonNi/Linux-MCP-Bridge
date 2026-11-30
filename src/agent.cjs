@@ -40,12 +40,12 @@ function annotations(permission, name) {
 }
 
 function errorCategory(code) {
-  if (/^(PATH_DENIED|PERMISSION_DENIED|SANDBOX_|TASK_EXPIRED|TASK_IDENTITY)/.test(code)) return 'permission';
-  if (/^(STALE_|PATCH_CONFLICT|FILE_BUSY)/.test(code)) return 'conflict';
-  if (/^(INVALID_|VERSION_REQUIRED|TOOL_NOT_FOUND)/.test(code)) return 'validation';
+  if (/^(PATH_DENIED|PERMISSION_DENIED|SANDBOX_|EXECUTION_|TASK_EXPIRED|TASK_IDENTITY|V4L2_NODE_ACCESS_UNSAFE|V4L2_NODE_SYMLINK_REFUSED)/.test(code)) return 'permission';
+  if (/^(STALE_|PATCH_CONFLICT|FILE_BUSY|BUILD_REQUEST_|HARDWARE_REQUEST_|DEVICE_BUSY|DEVICE_QUARANTINED)/.test(code)) return 'conflict';
+  if (/^(INVALID_|VERSION_REQUIRED|TOOL_NOT_FOUND|V4L2_POLICY_)/.test(code)) return 'validation';
   if (/^GIT_/.test(code)) return 'git';
-  if (/^(JOB_ARCHIVE_|AUDIT_|TASK_CAPACITY)/.test(code)) return 'storage';
-  if (/^(JOB_|BUSY)/.test(code)) return 'job';
+  if (/^(JOB_ARCHIVE_|AUDIT_|TASK_CAPACITY|BUILD_OUTPUT_|BUILD_SOURCE_|HARDWARE_CAPACITY)/.test(code)) return 'storage';
+  if (/^(JOB_|BUSY|HARDWARE_ADAPTER_|BROKER_)/.test(code)) return 'job';
   if (/^(ENOENT|EISDIR|NOT_A_DIRECTORY|LINE_LIMIT|FILE_|SKILL_)/.test(code)) return 'filesystem';
   return 'internal';
 }
@@ -74,6 +74,14 @@ function errorResult(message, { actionMayHaveCompleted, readOnly = false, detail
     JOB_INTERRUPTED: 'There is no confirmed final result. Inspect the project and archived log (logOffset=0, then nextOffset in error.details.archivedLog) before deciding what to do. No process was restored or command replayed.',
     JOB_ARCHIVE_UNAVAILABLE: 'Check connection_info.resultArchive. For run_command this error means the command was not started; ask the owner to check the private archive directory. Never disable permissions to work around it.',
     JOB_ARCHIVE_FULL: 'Archive capacity is reserved by active jobs or unexpired crash artifacts. This command was not started; inspect existing jobs and wait for capacity or ask the owner to inspect storage.',
+    BUILD_REQUEST_CONFLICT: 'This build key already identifies a different request. Inspect the existing job with list_commands.',
+    HARDWARE_REQUEST_CONFLICT: 'This hardware idempotencyKey already identifies a different grant. Inspect the existing job with list_commands.',
+    HARDWARE_ADAPTER_UNAVAILABLE: 'No authorized hardware adapter is attached to this server. Ask the owner to configure the isolated hardware adapter.',
+    DEVICE_BUSY: 'Another hardware job holds this pipeline lock group. Poll the active job with list_commands/get_command_output before submitting again.',
+    DEVICE_QUARANTINED: 'This hardware lock group is quarantined because a previous cleanup was not verified. Owner intervention is required before reuse.',
+    BUILD_REQUEST_EXISTS: 'This key already reserved an output directory. Inspect the prior result; this request did not launch a new build.',
+    BUILD_SOURCE_UNAVAILABLE: 'Check the locally configured source paths and limits. The build was not started.',
+    BUILD_OUTPUT_UNAVAILABLE: 'Ask the owner to check the locally configured output directory and its permissions. The build was not started.',
     INVALID_LOG_RANGE: 'Use logOffset=0 initially, then archivedLog.nextOffset; offsets are UTF-8 bytes, not characters. logBytes must be 4..65536.',
     BUSY: 'Query existing jobs and wait for capacity; do not start duplicate commands.',
     PERMISSION_DENIED: 'Check workspace_info.write, commands/commandMode and desktop for the requested action. Permissions are managed by the owner, never by the remote agent.',
@@ -81,7 +89,7 @@ function errorResult(message, { actionMayHaveCompleted, readOnly = false, detail
     GIT_ERROR: 'Check whether the selected path is a Git repository. A non-repository directory is valid; do not git init without a task requiring it.',
     AUDIT_UNAVAILABLE: 'Inspect file or command state before retrying; a completed action may have lost its response.'
   };
-  const rejected = /^(INVALID_|PATH_DENIED|PERMISSION_DENIED|STALE_|PATCH_CONFLICT|BUSY|JOB_NOT_FOUND|JOB_ARCHIVE_|JOB_INTERRUPTED|GIT_|FILE_|SANDBOX_UNAVAILABLE|ENOENT|EISDIR|NOT_A_DIRECTORY|LINE_LIMIT|VERSION_REQUIRED)/.test(code);
+  const rejected = /^(INVALID_|PATH_DENIED|PERMISSION_DENIED|STALE_|PATCH_CONFLICT|BUSY|JOB_NOT_FOUND|JOB_ARCHIVE_|JOB_INTERRUPTED|GIT_|FILE_|SANDBOX_UNAVAILABLE|EXECUTION_|BUILD_SOURCE_UNAVAILABLE|BUILD_OUTPUT_UNAVAILABLE|BUILD_REQUEST_CONFLICT|HARDWARE_REQUEST_CONFLICT|HARDWARE_ADAPTER_UNAVAILABLE|DEVICE_BUSY|DEVICE_QUARANTINED|ENOENT|EISDIR|NOT_A_DIRECTORY|LINE_LIMIT|VERSION_REQUIRED)/.test(code);
   const recovery = hints[code] || 'Inspect the current state before deciding on the next action.';
   return { isError: true, content: [{ type: 'text', text }],
     structuredContent: { error: { code, category: errorCategory(code), message: text, recovery, retryable: ['FILE_BUSY', 'BUSY'].includes(code),
