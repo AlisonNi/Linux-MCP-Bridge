@@ -304,4 +304,44 @@ async function environmentCheck(root) {
     note: 'No subprocess or workspace binary was executed. Presence does not establish version, SDK compatibility, credentials or hardware functionality; environment variables are not enumerated.' };
 }
 
-module.exports = { deviceStatus, environmentCheck };
+async function processPressure() {
+  const source = '/proc/stat';
+  try {
+    const fields = new Map();
+    for (const line of (await readText(source, 65536)).split('\n')) {
+      const match = /^(procs_running|procs_blocked) (\d+)$/.exec(line);
+      if (match && Number.isSafeInteger(Number(match[2]))) fields.set(match[1], Number(match[2]));
+    }
+    if (fields.size !== 2) return unavailable(source, 'PROCESS_COUNTERS_UNAVAILABLE');
+    return { available: true, source, runnable: fields.get('procs_running'), blocked: fields.get('procs_blocked') };
+  } catch (error) { return unavailable(source, reason(error)); }
+}
+
+function networkSummary() {
+  const source = 'node:os.networkInterfaces';
+  try {
+    const interfaces = Object.values(os.networkInterfaces());
+    const nonLoopback = family => interfaces.filter(addresses => addresses.some(addr => !addr.internal && addr.family === family)).length;
+    return { available: true, source, interfaceCount: interfaces.length,
+      withNonLoopbackIPv4: nonLoopback('IPv4'), withNonLoopbackIPv6: nonLoopback('IPv6') };
+  } catch (error) { return unavailable(source, reason(error)); }
+}
+
+async function inspectLinux(root, sampleMs) {
+  const startedAt = new Date().toISOString();
+  const [platform, cpu, memory, storage, processes, entries] = await Promise.all([
+    platformInfo(), cpuInfo(sampleMs), memoryInfo(), diskInfo(root), processPressure(),
+    Promise.all(TOOL_NAMES.map(async name => {
+      const { available, source, reason } = await toolPresence(name, root);
+      return [name, { available, source, ...(reason ? { reason } : {}) }];
+    }))
+  ]);
+  // The device collectors also serve local callers. Project only host-safe
+  // data here. In particular skip /dev, sysfs hardware and interface addresses.
+  const { workspace: _workspace, ...disk } = storage;
+  return { scope: 'host', startedAt, sampledAt: new Date().toISOString(), platform, cpu, memory,
+    storage: disk, processes, network: networkSummary(), nodeVersion: process.versions.node,
+    toolPresence: Object.fromEntries(entries) };
+}
+
+module.exports = { deviceStatus, environmentCheck, inspectLinux };

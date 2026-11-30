@@ -82,6 +82,10 @@ test('bridge with tunnel: status shows host only; emergency stop kills commands 
   await setup.init(path.join(e.base, 'a'), 'A', e.configPath, e.auditPath);
   const id = (await setup.listWorkspaces(e.configPath))[0].id;
   await setup.modifyWorkspace(id, 'set-shell', true, e.configPath, e.auditPath);
+  const config = JSON.parse(await fs.readFile(e.configPath, 'utf8'));
+  config.workspaces[0].linuxObservation = { hostObserve: true,
+    sources: [{ id: 'fixture', unit: 'fixture.service', manager: 'system', journal: true }] };
+  await fs.writeFile(e.configPath, JSON.stringify(config), { mode: 0o600 });
   const f = fakeSpawn('https://fake-bridge-host.trycloudflare.com');
   // assertPublicReady inspects real code/dependency permissions; this unit test only exercises bridge wiring, so it is stubbed.
   const pub = require('../src/public.cjs'); const orig = pub.assertPublicReady; pub.assertPublicReady = async () => true;
@@ -101,6 +105,13 @@ test('bridge with tunnel: status shows host only; emergency stop kills commands 
   // Start a long command through MCP, then emergency stop.
   const url = (await setup.showUrl(b.instance.port, e.configPath))[0].url;
   const r = await init(url); const sid = r.headers.get('mcp-session-id');
+  const tools = await fetch(url, { method: 'POST', headers: { ...H, 'Mcp-Session-Id': sid }, body: JSON.stringify({
+    jsonrpc: '2.0', id: 49, method: 'tools/list', params: {} }) });
+  const names = (await tools.json()).result.tools.map(tool => tool.name);
+  for (const name of ['list_capabilities', 'inspect_environment', 'query_diagnostics']) assert.equal(names.includes(name), false, name);
+  const observation = await fetch(url, { method: 'POST', headers: { ...H, 'Mcp-Session-Id': sid }, body: JSON.stringify({
+    jsonrpc: '2.0', id: 48, method: 'tools/call', params: { name: 'inspect_environment', arguments: {} } }) });
+  assert.equal((await observation.json()).result.structuredContent.error.code, 'TOOL_NOT_FOUND');
   const connection = await fetch(url, { method: 'POST', headers: { ...H, 'Mcp-Session-Id': sid }, body: JSON.stringify({
     jsonrpc: '2.0', id: 50, method: 'tools/call', params: { name: 'connection_info', arguments: {} } }) });
   const window = (await connection.json()).result.structuredContent.accessWindow;

@@ -149,6 +149,8 @@ test('coding server guard pins mode, root, token, workspace count and original d
   const f = await fixture(t), config = path.join(f.stateParent, 'config.json'), auditPath = path.join(f.stateParent, 'guard-audit.jsonl');
   await init(f.root, 'pinned', config, auditPath);
   const raw = JSON.parse(await fs.readFile(config, 'utf8')), w = raw.workspaces[0], abort = new AbortController();
+  w.linuxObservation = { hostObserve: true, sources: [{ id: 'fixture', unit: 'fixture.service', manager: 'system', status: true }] };
+  await fs.writeFile(config, JSON.stringify(raw), { mode: 0o600 });
   const originalDeadline = Date.now() + 1500;
   const descriptor = { id: w.id, root: w.root, token: w.token, deadline: originalDeadline, signal: abort.signal };
   const bridge = createApp({ configPath: config, audit: new AuditLog(auditPath), codingGuard: descriptor });
@@ -159,6 +161,10 @@ test('coding server guard pins mode, root, token, workspace count and original d
   const response = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream' },
     body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-03-26', capabilities: {}, clientInfo: { name: 'guard-test', version: '1' } } }) });
   const sid = response.headers.get('mcp-session-id'); assert.equal(response.status, 200); await response.body?.cancel();
+  const catalog = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream',
+    'Mcp-Session-Id': sid }, body: JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/list', params: {} }) });
+  const tools = (await catalog.json()).result.tools.map(tool => tool.name);
+  for (const name of ['list_capabilities', 'inspect_environment', 'query_diagnostics']) assert.equal(tools.includes(name), false, name);
   for (const patch of [{ shell: true }, { root: alternateRoot }, { desktop: true }, { write: false }, { enabled: false }, { token: crypto.randomBytes(32).toString('hex') }]) {
     const changed = JSON.parse(JSON.stringify(raw)); Object.assign(changed.workspaces[0], patch);
     await fs.writeFile(config, JSON.stringify(changed), { mode: 0o600 });

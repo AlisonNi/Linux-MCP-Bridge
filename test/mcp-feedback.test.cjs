@@ -9,6 +9,7 @@ const crypto = require('node:crypto');
 const { execFileSync, spawn } = require('node:child_process');
 const { createApp } = require('../src/server.cjs');
 const { AuditLog } = require('../src/audit.cjs');
+const mainCatalog = require('./fixtures/coding-main-catalog.json');
 
 async function fixture(t, clientName = 'ChatGPT-Arena-feedback', { tmpWorkspace = false } = {}) {
   // LB_TEMP_EXCEPTION: this dedicated workspace must live under /tmp to verify
@@ -356,17 +357,27 @@ for (const clientName of ['Arena-R3', 'ChatGPT-R3']) test(`MCP R3 byte fidelity,
   assert.doesNotMatch(error.content[0].text, /RuntimeException|INVALID_ARGUMENT/);
 });
 
-test('MCP feedback: all 16 coding tools expose described inputs and working output contracts', async t => {
+test('MCP feedback: default Coding catalog preserves main and all tools work', async t => {
   const f = await fixture(t);
   assert.match(f.initialized.instructions, /waitMs/);
   const tools = (await f.request('tools/list', {})).tools;
-  assert.equal(tools.length, 16);
+  assert.deepEqual(tools.map(tool => tool.name).sort(), Object.keys(mainCatalog.tools).sort(), mainCatalog.sourceCommit);
   for (const tool of tools) {
+    const baseline = mainCatalog.tools[tool.name];
+    assert.equal(tool.inputSchema.additionalProperties, false, tool.name);
+    assert.deepEqual((tool.inputSchema.required ?? []).slice().sort(), baseline.requiredInputs, tool.name);
+    for (const key of baseline.inputs) assert.ok(Object.hasOwn(tool.inputSchema.properties, key), tool.name + '.' + key);
+    assert.deepEqual(tool.annotations, baseline.hints, tool.name);
     assert.equal(tool.outputSchema.type, 'object', tool.name);
+    const alternatives = tool.outputSchema.anyOf;
+    assert.ok(alternatives.some(schema => schema.required?.includes('error')), tool.name);
+    assert.ok(alternatives.some(schema => baseline.requiredOutputs.every(key => schema.required?.includes(key))), tool.name);
     for (const [key, schema] of Object.entries(tool.inputSchema.properties)) assert.ok(schema.description, tool.name + '.' + key);
   }
   assert.ok(tools.find(t => t.name === 'apply_patch').inputSchema.properties.hunks.items.properties.oldText.description);
   const info = await f.ok('connection_info');
+  assert.equal(info.commandPersistence, 'memory');
+  assert.equal(Object.hasOwn(info, 'commandBackend'), false);
   assert.equal(info.agentExperienceVersion, 9);
   assert.match(info.buildInfo.sourceId, /^sha256:[a-f0-9]{64}$/);
   assert.equal(info.buildInfo.kind, 'startup-source-sha256');

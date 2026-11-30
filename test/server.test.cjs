@@ -15,55 +15,87 @@ test('HTTP MCP: scoped tools, default read-only, local permission update, origin
   await fs.mkdir(root);
   await fs.writeFile(path.join(root, 'hello.py'), 'print("hello")\n');
   const token = crypto.randomBytes(32).toString('hex');
+  const otherToken = crypto.randomBytes(32).toString('hex');
+  const otherRoot = path.join(base, 'other-workspace');
+  await fs.mkdir(otherRoot);
   const configPath = path.join(base, 'config.json');
   const workspace = { id: 'test-workspace', name: 'test', root, token, enabled: true, write: false, shell: false };
-  const save = async () => fs.writeFile(configPath, JSON.stringify({ version: 1, workspaces: [workspace] }), { mode: 0o600 });
+  const otherWorkspace = { ...workspace, id: 'other-workspace', root: otherRoot, token: otherToken };
+  const save = async () => fs.writeFile(configPath, JSON.stringify({ version: 1, workspaces: [workspace, otherWorkspace] }), { mode: 0o600 });
   await save();
   const auditPath = path.join(base, 'private-audit', 'audit.jsonl');
   const bridge = await start({ configPath, auditPath, port: 0 });
   t.after(async () => bridge.stop());
   const url = `http://127.0.0.1:${bridge.port}/mcp/${token}`;
   const headers = { 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream' };
-  const post = async (method, params = {}, sid, id = 1) => {
+  const post = async (method, params = {}, sid, id = 1, target = url) => {
     const req = { jsonrpc: '2.0', id, method, params };
-    const r = await fetch(url, { method: 'POST', headers: { ...headers, ...(sid ? { 'Mcp-Session-Id': sid } : {}) }, body: JSON.stringify(req) });
+    const r = await fetch(target, { method: 'POST', headers: { ...headers, ...(sid ? { 'Mcp-Session-Id': sid } : {}) }, body: JSON.stringify(req) });
     return { status: r.status, sid: r.headers.get('mcp-session-id'), body: await r.json() };
   };
-  const init = await post('initialize', { protocolVersion: '2025-03-26', capabilities: {}, clientInfo: { name: 'test', version: '1' } });
+  const initParams = { protocolVersion: '2025-03-26', capabilities: {}, clientInfo: { name: 'test', version: '1' } };
+  const init = await post('initialize', initParams);
   assert.equal(init.status, 200);
   assert.ok(init.sid);
   const sid = init.sid;
+  const otherUrl = `http://127.0.0.1:${bridge.port}/mcp/${otherToken}`;
+  const otherInit = await post('initialize', initParams, undefined, 1, otherUrl);
+  assert.equal(otherInit.status, 200);
+  assert.ok(otherInit.sid);
+  const crossWorkspace = await post('tools/list', {}, sid, 2, otherUrl);
+  assert.equal(crossWorkspace.status, 404);
+  assert.equal(crossWorkspace.body.error, 'SESSION_NOT_FOUND');
   const discovery = await post('tools/list', {}, sid, 2);
   assert.equal(discovery.status, 200);
   const names = discovery.body.result.tools.map(x => x.name);
   for (const name of ['workspace_info', 'find_files', 'search_files', 'git_status', 'git_diff', 'read_file', 'write_file', 'apply_patch']) assert.ok(names.includes(name));
-  assert.equal(names.includes('run_command'), false);
+  for (const name of ['run_command', 'get_command_output', 'cancel_command', 'list_commands']) {
+    assert.equal(names.includes(name), false, name);
+  }
   const call = async (name, args = {}, id = 3) => {
     const r = await post('tools/call', { name, arguments: args }, sid, id);
     assert.equal(r.status, 200);
     const result = r.body.result;
-    return { isError: !!result.isError, text: result.content[0].text };
+    return result;
+  };
+  const checkRefusal = (result, code) => {
+    assert.equal(result.isError, true);
+    const error = result.structuredContent.error;
+    assert.equal(error.code, code);
+    assert.equal(error.actionMayHaveCompleted, false);
+    const { requestId } = result._meta.localbridge;
+    assert.match(requestId, /^[a-f0-9-]{36}$/);
+    assert.equal(error.requestId, requestId);
+    assert.deepEqual(JSON.parse(result.content[1].text), { error });
+    return requestId;
   };
   const read = await call('read_file', { path: 'hello.py' });
-  assert.equal(read.isError, false);
-  const version = JSON.parse(read.text).version;
+  assert.ok(!read.isError);
+  const version = read.structuredContent.version;
   const find = await call('find_files', { patterns: ['**/*.py'] });
-  assert.deepEqual(JSON.parse(find.text).files, ['hello.py']);
+  assert.deepEqual(find.structuredContent.files, ['hello.py']);
   assert.equal((await call('git_status')).isError, true); // this temporary workspace is not a Git repository
   const denied = await call('write_file', { path: 'hello.py', content: 'print("updated")\n', expectedVersion: version });
-  assert.equal(denied.isError, true);
+  const deniedWriteId = checkRefusal(denied, 'PERMISSION_DENIED');
+  const deniedCommandId = checkRefusal(await call('run_command', { command: 'touch unexpected-command-marker' }), 'TOOL_NOT_FOUND');
+  await assert.rejects(fs.stat(path.join(root, 'unexpected-command-marker')), { code: 'ENOENT' });
+  assert.equal(await fs.readFile(path.join(root, 'hello.py'), 'utf8'), 'print("hello")\n');
   workspace.write = true;
   await save(); // local-only permission edit; server reloads config on every tool call
   const changed = await call('write_file', { path: 'hello.py', content: 'print("updated")\n', expectedVersion: version });
-  assert.equal(changed.isError, false);
+  assert.ok(!changed.isError);
   assert.equal((await fs.readFile(path.join(root, 'hello.py'), 'utf8')), 'print("updated")\n');
   const stale = await call('write_file', { path: 'hello.py', content: 'bad', expectedVersion: version });
-  assert.equal(stale.isError, true);
+  checkRefusal(stale, 'STALE_FILE');
   const auditText = await fs.readFile(auditPath, 'utf8');
   assert.match(auditText, /tool\.ok/);
   assert.match(auditText, /tool\.error/);
+  const audit = auditText.trim().split('\n').map(line => JSON.parse(line));
+  assert.ok(audit.some(entry => entry.event === 'tool.error' && entry.requestId === deniedWriteId));
+  assert.ok(audit.some(entry => entry.event === 'tool.rejected' && entry.requestId === deniedCommandId));
   assert.equal(auditText.includes(token), false);
   assert.equal(auditText.includes('hello.py'), false); // audit stores tool names, not file paths or contents
+  assert.equal(auditText.includes('unexpected-command-marker'), false);
   const badOrigin = await fetch(`http://127.0.0.1:${bridge.port}/healthz`, { headers: { Origin: 'https://evil.example' } });
   assert.equal(badOrigin.status, 403);
   const badToken = await fetch(`http://127.0.0.1:${bridge.port}/mcp/incorrect`);

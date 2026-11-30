@@ -1,0 +1,443 @@
+{
+  "sourceCommit": "33fec0dd0ae62b91d986ebb386de143cb205059d",
+  "tools": {
+    "connection_info": {
+      "inputs": [],
+      "requiredInputs": [],
+      "requiredOutputs": [
+        "agentExperienceVersion",
+        "buildInfo",
+        "commandLimits",
+        "commandMode",
+        "commandPersistence",
+        "commandsAvailable",
+        "commandsEnabled",
+        "errorContract",
+        "hostShellAllowed",
+        "interactiveShell",
+        "jobOwnership",
+        "recovery",
+        "resultArchive",
+        "runtimeInstanceId",
+        "transport",
+        "version"
+      ],
+      "hints": {
+        "readOnlyHint": true,
+        "idempotentHint": true,
+        "destructiveHint": false,
+        "openWorldHint": false
+      }
+    },
+    "workspace_info": {
+      "inputs": [],
+      "requiredInputs": [],
+      "requiredOutputs": [
+        "commandMode",
+        "commandSandbox",
+        "commands",
+        "commandsEnabled",
+        "desktop",
+        "developmentContext",
+        "ephemeralPaths",
+        "git",
+        "hostShellAllowed",
+        "id",
+        "legacyConfig",
+        "name",
+        "parallelism",
+        "pathConvention",
+        "persistentScratchPath",
+        "read",
+        "root",
+        "scratchPathAllocated",
+        "scratchPolicy",
+        "shell",
+        "write"
+      ],
+      "hints": {
+        "readOnlyHint": true,
+        "idempotentHint": true,
+        "destructiveHint": false,
+        "openWorldHint": false
+      }
+    },
+    "list_directory": {
+      "inputs": [
+        "limit",
+        "offset",
+        "path"
+      ],
+      "requiredInputs": [],
+      "requiredOutputs": [
+        "entries",
+        "hasMore",
+        "offset",
+        "path",
+        "totalEntries"
+      ],
+      "hints": {
+        "readOnlyHint": true,
+        "idempotentHint": true,
+        "destructiveHint": false,
+        "openWorldHint": false
+      }
+    },
+    "find_files": {
+      "inputs": [
+        "maxDepth",
+        "maxResults",
+        "path",
+        "patterns",
+        "respectGitignore"
+      ],
+      "requiredInputs": [
+        "patterns"
+      ],
+      "requiredOutputs": [
+        "files",
+        "reason",
+        "skippedExcluded",
+        "skippedGitignored",
+        "skippedProtected",
+        "skippedSymlinks",
+        "truncated",
+        "visited"
+      ],
+      "hints": {
+        "readOnlyHint": true,
+        "idempotentHint": true,
+        "destructiveHint": false,
+        "openWorldHint": false
+      }
+    },
+    "search_files": {
+      "inputs": [
+        "caseSensitive",
+        "contextLines",
+        "include",
+        "isRegex",
+        "maxDepth",
+        "maxResults",
+        "path",
+        "pattern",
+        "respectGitignore"
+      ],
+      "requiredInputs": [
+        "pattern"
+      ],
+      "requiredOutputs": [
+        "matches",
+        "reason",
+        "skippedBinary",
+        "skippedExcluded",
+        "skippedGitignored",
+        "skippedLarge",
+        "skippedProtected",
+        "skippedSymlinks",
+        "truncated",
+        "visited"
+      ],
+      "hints": {
+        "readOnlyHint": true,
+        "idempotentHint": true,
+        "destructiveHint": false,
+        "openWorldHint": false
+      }
+    },
+    "git_status": {
+      "inputs": [
+        "path"
+      ],
+      "requiredInputs": [],
+      "requiredOutputs": [
+        "clean",
+        "repository",
+        "status"
+      ],
+      "hints": {
+        "readOnlyHint": true,
+        "idempotentHint": true,
+        "destructiveHint": false,
+        "openWorldHint": false
+      }
+    },
+    "git_diff": {
+      "inputs": [
+        "file",
+        "path",
+        "staged"
+      ],
+      "requiredInputs": [],
+      "requiredOutputs": [
+        "clean",
+        "diff",
+        "diffEmpty",
+        "file",
+        "repository",
+        "staged"
+      ],
+      "hints": {
+        "readOnlyHint": true,
+        "idempotentHint": true,
+        "destructiveHint": false,
+        "openWorldHint": false
+      }
+    },
+    "read_file": {
+      "inputs": [
+        "endLine",
+        "maxBytes",
+        "path",
+        "startLine"
+      ],
+      "requiredInputs": [
+        "path"
+      ],
+      "requiredOutputs": [
+        "bytes",
+        "content",
+        "endLine",
+        "hasMore",
+        "hasUtf8Bom",
+        "lineEnding",
+        "nextStartLine",
+        "path",
+        "rangeStatus",
+        "startLine",
+        "totalLines",
+        "version"
+      ],
+      "hints": {
+        "readOnlyHint": true,
+        "idempotentHint": true,
+        "destructiveHint": false,
+        "openWorldHint": false
+      }
+    },
+    "write_file": {
+      "inputs": [
+        "content",
+        "createParents",
+        "expectedVersion",
+        "path"
+      ],
+      "requiredInputs": [
+        "content",
+        "expectedVersion",
+        "path"
+      ],
+      "requiredOutputs": [
+        "bytes",
+        "created",
+        "path",
+        "version"
+      ],
+      "hints": {
+        "readOnlyHint": false,
+        "idempotentHint": false,
+        "destructiveHint": true,
+        "openWorldHint": false
+      }
+    },
+    "apply_patch": {
+      "inputs": [
+        "dryRun",
+        "expectedVersion",
+        "hunks",
+        "path"
+      ],
+      "requiredInputs": [
+        "expectedVersion",
+        "hunks",
+        "path"
+      ],
+      "requiredOutputs": [
+        "bytesAfter",
+        "bytesBefore",
+        "hunksApplied",
+        "path",
+        "previousVersion",
+        "proposedVersion"
+      ],
+      "hints": {
+        "readOnlyHint": false,
+        "idempotentHint": false,
+        "destructiveHint": true,
+        "openWorldHint": false
+      }
+    },
+    "list_skills": {
+      "inputs": [],
+      "requiredInputs": [],
+      "requiredOutputs": [
+        "count",
+        "directory",
+        "enabled",
+        "skills"
+      ],
+      "hints": {
+        "readOnlyHint": true,
+        "idempotentHint": true,
+        "destructiveHint": false,
+        "openWorldHint": false
+      }
+    },
+    "get_skill": {
+      "inputs": [
+        "file",
+        "name"
+      ],
+      "requiredInputs": [
+        "name"
+      ],
+      "requiredOutputs": [
+        "content",
+        "file",
+        "name"
+      ],
+      "hints": {
+        "readOnlyHint": true,
+        "idempotentHint": true,
+        "destructiveHint": false,
+        "openWorldHint": false
+      }
+    },
+    "run_command": {
+      "inputs": [
+        "allowUnsandboxed",
+        "command",
+        "cwd",
+        "timeoutSeconds",
+        "waitMs"
+      ],
+      "requiredInputs": [
+        "command"
+      ],
+      "requiredOutputs": [
+        "completed",
+        "cwd",
+        "elapsedMs",
+        "endedAt",
+        "executionMode",
+        "exitCode",
+        "jobId",
+        "nextPollAfterMs",
+        "output",
+        "outputBufferTruncated",
+        "outputHead",
+        "outputHeadBufferTruncated",
+        "outputHeadTruncated",
+        "outputIncluded",
+        "outputTruncated",
+        "reason",
+        "sandboxed",
+        "signal",
+        "startedAt",
+        "status",
+        "stderrBufferTruncated",
+        "stderrTail",
+        "stderrTailTruncated",
+        "stdoutBufferTruncated",
+        "stdoutTail",
+        "stdoutTailTruncated",
+        "success",
+        "timeoutSeconds",
+        "totalOutputChars",
+        "totalStderrChars",
+        "totalStdoutChars",
+        "truncationScope"
+      ],
+      "hints": {
+        "readOnlyHint": false,
+        "idempotentHint": false,
+        "destructiveHint": true,
+        "openWorldHint": true
+      }
+    },
+    "get_command_output": {
+      "inputs": [
+        "headChars",
+        "jobId",
+        "logBytes",
+        "logOffset",
+        "tailChars",
+        "waitMs"
+      ],
+      "requiredInputs": [
+        "jobId"
+      ],
+      "requiredOutputs": [
+        "completed",
+        "cwd",
+        "elapsedMs",
+        "endedAt",
+        "executionMode",
+        "exitCode",
+        "jobId",
+        "nextPollAfterMs",
+        "output",
+        "outputBufferTruncated",
+        "outputHead",
+        "outputHeadBufferTruncated",
+        "outputHeadTruncated",
+        "outputIncluded",
+        "outputTruncated",
+        "reason",
+        "signal",
+        "startedAt",
+        "status",
+        "stderrBufferTruncated",
+        "stderrTail",
+        "stderrTailTruncated",
+        "stdoutBufferTruncated",
+        "stdoutTail",
+        "stdoutTailTruncated",
+        "success",
+        "totalOutputChars",
+        "totalStderrChars",
+        "totalStdoutChars",
+        "truncationScope"
+      ],
+      "hints": {
+        "readOnlyHint": true,
+        "idempotentHint": true,
+        "destructiveHint": false,
+        "openWorldHint": false
+      }
+    },
+    "cancel_command": {
+      "inputs": [
+        "jobId"
+      ],
+      "requiredInputs": [
+        "jobId"
+      ],
+      "requiredOutputs": [
+        "cancelRequested",
+        "jobId",
+        "status"
+      ],
+      "hints": {
+        "readOnlyHint": false,
+        "idempotentHint": true,
+        "destructiveHint": false,
+        "openWorldHint": true
+      }
+    },
+    "list_commands": {
+      "inputs": [],
+      "requiredInputs": [],
+      "requiredOutputs": [
+        "count",
+        "jobs"
+      ],
+      "hints": {
+        "readOnlyHint": true,
+        "idempotentHint": true,
+        "destructiveHint": false,
+        "openWorldHint": false
+      }
+    }
+  }
+}

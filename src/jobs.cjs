@@ -147,11 +147,23 @@ class Jobs {
   hasRunning() { return this.starting > 0 || this.running().length > 0; }
 
   async run(workspace, command, { cwd = '.', timeoutSeconds = LIMITS.defaultTimeoutSeconds, allowUnsandboxed = false, waitMs = 0 } = {}) {
-    await this.ready;
     const policy = commandPolicy(workspace);
     if (!workspace || !workspace.enabled || !policy.enabled) throw new Error('PERMISSION_DENIED: commands disabled for this workspace');
     if (typeof command !== 'string' || !command.trim() || command.length > LIMITS.maxCommandChars || command.includes('\0'))
       throw new Error('INVALID_COMMAND: 1-' + LIMITS.maxCommandChars + ' characters, no NUL');
+    const result = await this.launch(workspace, { cwd, timeoutSeconds, waitMs }, dir => {
+      const bwrap = policy.host ? null : findBwrap();
+      if (!policy.host && !bwrap) throw new Error('SANDBOX_UNAVAILABLE: sandbox mode requires bubblewrap; allowUnsandboxed cannot override local policy. The owner can explicitly select host mode locally.');
+      const privateDirectories = [...this.privateStateDirectories, ...(this.archive ? [this.archive.directory] : [])];
+      const argv = bwrap ? [bwrap, ...sandboxArgs(workspace.root, dir, os.homedir(), privateDirectories), '--', SHELL, '-c', command] : [SHELL, '-c', command];
+      return { argv, env: childEnv(), executionMode: policy.mode, sandboxed: !!bwrap };
+    });
+    return { ...result, ...(allowUnsandboxed === true ? { ignoredFields: ['allowUnsandboxed'] } : {}) };
+  }
+
+  // Internal launcher for trusted prepared argv and ordinary Bash jobs.
+  async launch(workspace, { cwd = '.', timeoutSeconds, waitMs = 0, kind }, prepare) {
+    await this.ready;
     if (!Number.isInteger(timeoutSeconds) || timeoutSeconds < 1 || timeoutSeconds > LIMITS.maxTimeoutSeconds)
       throw new Error('INVALID_TIMEOUT: 1-' + LIMITS.maxTimeoutSeconds + ' seconds');
     validateWaitMs(waitMs);
@@ -162,24 +174,21 @@ class Jobs {
       const dir = await files.resolve(workspace.root, cwd, { allowRoot: true });
       if (!(await fsp.stat(dir)).isDirectory()) throw new Error('INVALID_CWD: directory required');
       this.prune();
-      const id = randomUUID();
-      const bwrap = policy.host ? null : findBwrap();
-      if (!policy.host && !bwrap) throw new Error('SANDBOX_UNAVAILABLE: sandbox mode requires bubblewrap; allowUnsandboxed cannot override local policy. The owner can explicitly select host mode locally.');
-      const privateDirectories = [...this.privateStateDirectories, ...(this.archive ? [this.archive.directory] : [])];
-      const argv = bwrap ? [bwrap, ...sandboxArgs(workspace.root, dir, os.homedir(), privateDirectories), '--', SHELL, '-c', command] : [SHELL, '-c', command];
-      this.beforeSpawn();
+      const id = (kind === 'build' ? 'build-' : '') + randomUUID();
+      const { argv, env, executionMode, sandboxed, metadata, finalize, fds = [] } = await prepare(dir, id);
+      try { this.beforeSpawn(); } catch (error) { finalize?.(false); throw error; }
       let archiveSession;
       if (this.archive) {
         try { archiveSession = this.archive.open(workspace, id, this.runtimeInstanceId); }
         catch (e) { throw new Error(String(e.message).startsWith('JOB_ARCHIVE_FULL') ? e.message : 'JOB_ARCHIVE_UNAVAILABLE: command was not started'); }
       }
       let child;
-      try { child = spawn(argv[0], argv.slice(1), { cwd: dir, env: childEnv(), stdio: ['ignore', 'pipe', 'pipe'], detached: true }); }
-      catch (e) { archiveSession?.finish(null); throw e; }
+      try { child = spawn(argv[0], argv.slice(1), { cwd: dir, env, stdio: ['ignore', 'pipe', 'pipe', ...fds], detached: true }); }
+      catch (e) { archiveSession?.finish(null); finalize?.(false); throw e; }
       job = { id, workspaceId: workspace.id, child, pid: child.pid, output: '', outputHead: '', stdoutTail: '', stderrTail: '',
         truncated: false, outputChars: 0, stdoutChars: 0, stderrChars: 0, waiters: new Set(),
-        cwd: path.relative(workspace.root, dir) || '.', workspaceRoot: workspace.root, executionMode: policy.mode,
-        timeoutSeconds, sandboxed: !!bwrap, archiveState: archiveSession ? 'writing' : 'disabled', historyRecovered: false,
+        cwd: path.relative(workspace.root, dir) || '.', workspaceRoot: workspace.root, executionMode,
+        timeoutSeconds, sandboxed, metadata, archiveState: archiveSession ? 'writing' : 'disabled', historyRecovered: false,
         sourceRuntimeInstanceId: this.runtimeInstanceId,
         done: false, exitCode: null, signal: null, reason: null, startedAt: Date.now(), endedAt: null, timer: null, killTimer: null, exitTimer: null };
       this.jobs.set(id, job);
@@ -206,6 +215,7 @@ class Jobs {
         clearTimeout(job.timer); clearTimeout(job.killTimer); clearTimeout(job.exitTimer);
         // Leftover members of the process group (e.g. background children holding no pipes) are cleaned up too.
         try { process.kill(-job.pid, 'SIGKILL'); } catch {}
+        if (finalize) job.metadata = { ...job.metadata, ...finalize(code === 0 && !job.reason && !signal) };
         if (archiveSession) job.archiveState = archiveSession.finish(this.status(job));
         for (const notify of job.waiters) notify();
         this.onEvent('command.finished', job);
@@ -229,8 +239,7 @@ class Jobs {
     } finally { this.starting--; }
     // Release the startup reservation before waiting: this job already occupies a running slot.
     const result = await this.waitOutput(workspace.id, job.id, { waitMs });
-    return { ...result, nextAction: result.completed ? 'inspect_result' : 'get_command_output',
-      ...(allowUnsandboxed === true ? { ignoredFields: ['allowUnsandboxed'] } : {}) };
+    return { ...result, nextAction: result.completed ? 'inspect_result' : 'get_command_output' };
   }
 
   kill(job, reason) {
@@ -271,7 +280,8 @@ class Jobs {
       stdoutBufferTruncated: job.stdoutTail.length < job.stdoutChars, stderrBufferTruncated: job.stderrTail.length < job.stderrChars,
       cwd: job.cwd, timeoutSeconds: job.timeoutSeconds, sandboxed: job.sandboxed, executionMode: job.executionMode,
       startedAt: new Date(job.startedAt).toISOString(), endedAt: job.endedAt ? new Date(job.endedAt).toISOString() : null,
-      completed: job.done, success: job.done && job.exitCode === 0 && !job.reason && !job.signal,
+      completed: job.done, success: job.done && job.exitCode === 0 && !job.reason && !job.signal && !job.metadata?.buildError,
+      ...job.metadata,
       nextPollAfterMs: job.done ? 0 : nextPollAfterMs(elapsedMs), archiveState: job.archiveState || 'disabled',
       historyRecovered: job.historyRecovered === true, sourceRuntimeInstanceId: job.sourceRuntimeInstanceId || null };
   }

@@ -83,7 +83,8 @@ function validateExecutionProfile(profile, workspace, { protectedPaths = [], uid
   const root = specificProject(workspace.root, 'workspace root');
   const home = os.homedir();
   const protectedRoots = [
-    path.resolve(__dirname, '..'), path.join(home, '.config'), path.join(home, '.local'),
+    path.resolve(__dirname, '..'), path.join(home, '.config'), path.join(home, '.local/state'),
+    path.join(home, '.local/share/keyrings'), path.join(home, '.local/share/localbridge-linux'), path.join(home, '.local/bin'),
     path.join(home, '.ssh'), path.join(home, '.gnupg'), path.join(home, '.aws'),
     path.join(home, '.azure'), path.join(home, '.kube'), path.join(home, '.docker'),
     ...protectedPaths
@@ -145,7 +146,7 @@ function checked(profile) {
   if (!profile || profile[VALIDATED] !== true) invalid('validate the profile in the execution process before use');
   if (process.getuid?.() !== profile.requiredUid) throw new Error('EXECUTION_IDENTITY_MISMATCH: worker UID changed');
 }
-function buildSandboxArgs(root, cwd, profile) {
+function buildSandboxArgs(root, cwd, profile, { buildOutput } = {}) {
   checked(profile);
   if (realEntry(root, 'workspace root') !== profile.workspaceRoot) invalid('workspace differs from validated profile');
   const dir = realEntry(cwd, 'command cwd');
@@ -164,7 +165,15 @@ function buildSandboxArgs(root, cwd, profile) {
     realEntry(reference, 'reference root');
     args.push('--ro-bind', reference, reference);
   }
-  args.push(profile.writable ? '--bind' : '--ro-bind', root, root, '--chdir', dir);
+  if (buildOutput !== undefined) {
+    const output = specificProject(buildOutput, 'build output');
+    if (profile.writable || profile.network || overlaps(root, output) ||
+        [...profile.runtimeRoots, ...profile.referenceRoots].some(grant => overlaps(output, grant)))
+      invalid('build output requires a separate mount, read-only source and private network');
+    // The build launcher passes the pinned source and product directories as
+    // child FDs 3 and 4. Bubblewrap consumes those FDs when creating the mounts.
+    args.push('--ro-bind-fd', '3', '/source', '--bind-fd', '4', '/build', '--chdir', '/build');
+  } else args.push(profile.writable ? '--bind' : '--ro-bind', root, root, '--chdir', dir);
   return args;
 }
 
