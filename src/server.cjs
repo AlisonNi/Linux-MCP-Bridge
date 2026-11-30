@@ -48,7 +48,8 @@ function makeServer(workspace, active, audit, jobs, owner, desktop, runtimeInsta
     return result;
   };
   const server = new McpServer({ name: 'localbridge-linux', version: VERSION }, {
-    instructions: agent.instructions(workspace, { workerPrototype: !!backend })
+    instructions: agent.instructions(workspace, { workerPrototype: !!backend }),
+    maxToolInputElements: 1000
   });
   const tools = new Map();
   function tool(name, description, inputSchema, action, permission = 'read') {

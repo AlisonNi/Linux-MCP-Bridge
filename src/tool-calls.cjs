@@ -44,7 +44,29 @@ function validationResult(error, input) {
   });
 }
 
-function installToolCalls(server, tools, { audit, workspaceId, runtimeInstanceId } = {}) {
+const MAX_TOOL_INPUT_ELEMENTS = 1000;
+
+function exceedsInputElementLimit(root, limit) {
+  let count = 0;
+  const stack = [root];
+  while (stack.length > 0) {
+    const current = stack.pop();
+    if (!current || typeof current !== 'object') continue;
+    if (Array.isArray(current)) {
+      count += current.length;
+      if (count > limit) return true;
+      for (let i = 0; i < current.length; i++) stack.push(current[i]);
+    } else {
+      const keys = Object.keys(current);
+      count += keys.length;
+      if (count > limit) return true;
+      for (let i = 0; i < keys.length; i++) stack.push(current[keys[i]]);
+    }
+  }
+  return false;
+}
+
+function installToolCalls(server, tools, { audit, workspaceId, runtimeInstanceId, maxToolInputElements = MAX_TOOL_INPUT_ELEMENTS } = {}) {
   // Public MCP request API; never patch SDK internals or client-specific handlers.
   server.server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: [...tools.entries()]
     .filter(([_name, tool]) => tool.registered.enabled).map(([name, tool]) => ({ name, description: tool.description,
@@ -70,7 +92,11 @@ function installToolCalls(server, tools, { audit, workspaceId, runtimeInstanceId
     };
     if (!tool || !tool.registered.enabled) return reject(agent.errorResult('TOOL_NOT_FOUND: discover available tools with tools/list', { actionMayHaveCompleted: false }));
     if (request.params.task) return reject(agent.errorResult('INVALID_ARGUMENT: task augmentation is unsupported; run_command already returns a jobId', { actionMayHaveCompleted: false }));
-    const parsed = await tool.input.safeParseAsync(request.params.arguments ?? {});
+    const rawArgs = request.params.arguments ?? {};
+    if (exceedsInputElementLimit(rawArgs, maxToolInputElements)) {
+      return reject(agent.errorResult(`INVALID_ARGUMENT: arguments exceed maximum of ${maxToolInputElements} elements`, { actionMayHaveCompleted: false }));
+    }
+    const parsed = await tool.input.safeParseAsync(rawArgs);
     if (!parsed.success) return reject(validationResult(parsed.error, tool.input));
     const result = await tool.invoke(parsed.data, { requestId });
     if (!result.isError && tool.output) {
