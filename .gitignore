@@ -31,3 +31,4 @@ yarn-error.log*
 .vscode/
 
 AGENTS.md
+docs/
