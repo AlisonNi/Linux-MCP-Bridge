@@ -7522,3 +7522,363 @@ xprop -root _NET_ACTIVE_WINDOW 2>/dev/null || true
 1. 从用户取得当前有效的 Windows MCP 地址（临时域名可能更换），连接后核实工作区为 `D:\DevelopSoft\AIsoft\Arena_ShunCode`；不要把地址写入项目。
 2. 读取 `LocalBridge-Linux-RK3588/PROJECT_PLAN.md`，核对目录实际文件和末尾更新日志。原版路径 `LocalBridge-Share/LocalBridge` 为参考，默认不可修改。
 3. 先问用户下一步范围与权限，不因“有计划书”而直接安装、开放公网、启动原版或操作桌面；保持小步验证、中文记录、每次停下前更新本文件和继续提问的工作风格。
+
+
+---
+
+## 2026-11-30 计划精简前快照
+
+> 完整保留当时工作区的 `PROJECT_PLAN.md`。旧节号、路径及通过记录均对应归档时点，原文中的相对链接以仓库根目录为基准。
+
+# LocalBridge Linux / RK3588 项目计划与当前状态
+
+> [!NOTE]
+> 本文档已精简，仅保留近期开发所需的当前状态、活跃里程碑、后续路线与审计锚点。**如需查询较久远的开发记录，请查阅 [docs/project_plan_backup.md](docs/project_plan_backup.md)**。
+
+**2026-11-29 当前：C1–C6 分级证据独立审查完成。** 已记录受限原生能力的逐项结论，真实同名换代、持续残留与 retained/failed 标为未覆盖，丢 ACK 和截止篡改的原 E2 保留未核实。详见 §1.31。默认普通 Jobs，`admitted=false`、`deploymentReady=false`、`c1c4EvidenceClaimed=false`、`allowStop=false`、`private: true` 和 51 秒窗口维持既有边界。隔离实机验证不构成 C2 准入结论。`M-P2-NATIVE-01`、ROLLOUT/P3、历史 F5 两项快照及历史全仓发布 **1988/1991、RESULT: FAIL** 仍待收口。
+
+**唯一下一步：由项目 owner 裁定受限原生能力的验收结论。** 审阅 §1.31 和原生验收复核 §6，决定是否接受分级矩阵作为受限范围验收依据，或保留整体 Native 阻塞并点明仍属必需的实机证据。C2 产品准入、默认入口、真实操作及发布继续各自评审或授权。
+
+---
+
+## 1. 当前进度与近期里程碑
+
+> §1.1–1.30 保留当时执行结果，当前开发断点与后续任务见顶部和 §1.31。
+
+### 1.1 已落地实现与近期验证
+
+1. **退出观察修复（NS1–NS4，2026-11-22）**：在 `src/worker-systemd.cjs` 修复正向 `/proc/<pid>/stat` 核验后出现 `ENOENT` 或同起始 ticks `Z`/`X` 时误报不可恢复错误的问题（归类为 `WORKER_SYSTEMD_SNAPSHOT_CHANGED`，复用既有受原期限约束的只读轮询，不新增重试预算或 stop）；受控矩阵 **24/24（exit 0）**。
+2. **默认关闭的发布协调屏障（NS6–NS7，2026-11-24）**：按用户裁定（**选项 A1**）在 `src/` 新增 [worker-registration-publication.cjs](file:///home/cat/mcp/LocalBridge-Linux-RK3588/src/worker-registration-publication.cjs)（`0600`）并在 10 个既有 `src/` 模块完成 opt-in 接线：`registrationPublicationCoordination` **默认 `false`**，仅当显式搭配 `LIR1_REGISTRATION_POLICY`（v5）与 `registrationReleaseCoordination: true` 时启用 `registration-publication-v1`（按 `state-registering` -> `ledger-active` -> `ledger-complete` 三槽位执行 `prepare-registration-publication` / `finish-registration-publication` 排空与摘要核验），v3/v4、默认 v5 及普通 `Jobs` 行为保持不变。相关设计见 [REGISTRATION_PUBLICATION_COORDINATION_DESIGN.md](file:///home/cat/mcp/LocalBridge-Linux-RK3588/docs/REGISTRATION_PUBLICATION_COORDINATION_DESIGN.md)；新增验收 [worker-registration-publication.test.cjs](file:///home/cat/mcp/LocalBridge-Linux-RK3588/test/worker-registration-publication.test.cjs) **18/18**，8 文件协调相关串行回归 **319/319（exit 0，358.678 秒）**。
+
+### 1.2 全仓串行回归结果（NS8，2026-11-25）
+
+- **命令与证据**：`npm run --silent test:serial`，原始 `full.tap` 与退出码保存于 `/home/cat/.local/share/localbridge-test/tmp/.lb-regression-jNAoUW/`。
+- **汇总**：**1984 项，1977 通过 / 7 失败，exit 1，3609.633 秒**（`cancelled=0`、`skipped=0`、`todo=0`）；`registration-publication-v1` 18 项与设计复核 5 项全通过。
+- **剩余 7 项失败清单**：
+  1. `#834` `A26 baseline`（`test/worker-control-registration.test.cjs:733`）：`ENOENT: no such file or directory, open '/proc/61395/stat'`。
+  2. `#851` `PR1: proof-record-hash cannot finish or preserve a verified registered view`（`test/worker-control-registration.test.cjs:973`）：`false !== true`。
+  3. `#1114` `lifecycle check: e2/registration-role-exit`（`test/worker-lifecycle-check.test.cjs:8`）：默认未启用发布协调，controller 在 `launch-status.json` `rename-finished` 后报 `STATE_FILE / CURRENT / LINKS`。
+  4. `#1211` `native command revocation keeps only original cleanup permission`（`test/worker-native-product.test.cjs:151`）：`status='unknown'`、`failureStage='controller'`、`nativeFailureCode='WORKER_SYSTEMD_UNVERIFIED'`。
+  5. `#1287` `native startup: competing composers...`（`test/worker-native-startup.test.cjs:130`）：默认未启用发布协调，`cause='ACQUIRE_UNVERIFIED'`（`0 !== 1`）。
+  6. `#1381` `adoption compatibility v3/false`（`test/worker-registration-adoption.test.cjs:44`）：v3 策略下 guard 报 `STATE_FILE / CURRENT / LINKS`。
+  7. `#1944` `E2 terminal: revocation only permits original preauthorized termination...`（`test/worker-terminal.test.cjs:54`）：`status='unknown'`、`failureStage='guard-close'`、`failure.reason='MISSING'`。
+- **唯一下一步**：评估在保持默认兼容边界的前提下，是否在指定 v5 本机组合/测试入口显式开启 `registrationPublicationCoordination`，并定位修复剩余 `guard-close` / `controller` 收尾未核实与 `A26` `/proc` `ENOENT` 竞争。
+
+### 1.3 收尾缺陷修复与定向启用（NS9，2026-11-25）
+
+- **根因修复与定向 opt-in**（保持 `createNativeStartup` / `createNativeProduct` 默认 `registrationPublicationCoordination=false` 与 v3/v4 策略不变）：
+  1. [worker-systemd.cjs](file:///home/cat/mcp/LocalBridge-Linux-RK3588/src/worker-systemd.cjs)：`processAlive()` 兼容 `/proc/<pid>` 的 `ESRCH` 与 `ENOENT`（解决 `#1211` `native command revocation` 的 `WORKER_SYSTEMD_UNVERIFIED`），补充 4 项 `ESRCH` 确定性测试于 [worker-systemd.test.cjs](file:///home/cat/mcp/LocalBridge-Linux-RK3588/test/worker-systemd.test.cjs)。
+  2. [worker-terminal.cjs](file:///home/cat/mcp/LocalBridge-Linux-RK3588/src/worker-terminal.cjs)：在 `startTerminalRole` 的 `check(full=false)` 中新增 `readTerminalLedger()`，仅当 `notified && !full` 且遇到 `LEDGER/LINKS` 竞争时，先复核 `registry.check()`、guard 与 owner 存活后执行最多 1 次严格 `registry.ledger()` 重读（解决 `#1944` `guard-close` `MISSING`），并于 [worker-terminal.test.cjs](file:///home/cat/mcp/LocalBridge-Linux-RK3588/test/worker-terminal.test.cjs) / [worker-terminal-entry.cjs](file:///home/cat/mcp/LocalBridge-Linux-RK3588/test/fixtures/worker-terminal-entry.cjs) 补充 `0600` 恢复与 `0644` 宿主替换拒绝两项确定性回归。
+  3. [worker-native-product.cjs](file:///home/cat/mcp/LocalBridge-Linux-RK3588/src/worker-native-product.cjs) 新增可选 `registrationPublicationCoordination = false` 透传；在 [worker-terminal-fixture.cjs](file:///home/cat/mcp/LocalBridge-Linux-RK3588/test/fixtures/worker-terminal-fixture.cjs)、[worker-native-product-fixture.cjs](file:///home/cat/mcp/LocalBridge-Linux-RK3588/test/fixtures/worker-native-product-fixture.cjs) 及 [worker-native-startup.test.cjs](file:///home/cat/mcp/LocalBridge-Linux-RK3588/test/worker-native-startup.test.cjs) 的 `competing composers` 用例显式开启 `registrationPublicationCoordination: true`。
+- **本批实测**：
+  - 8 文件回归（`worker-systemd`、`worker-terminal`、`worker-native-product`、`worker-lifecycle-check`、`worker-native-startup`、`worker-registration-publication`、`p2-consistency-audit`、`lb-temp-root`）：`createNativeProduct` 透传前为 **195/196（exit 1，913.660 秒）**（其中 7 文件 **185/185** 全通过，唯一失败为未启用发布协调的 `native replacement invocation` `BINDING_INVALID`）；
+  - 补入 `createNativeProduct` 透传与 `nativeProductFixture` opt-in 后单独验证 [worker-native-product.test.cjs](file:///home/cat/mcp/LocalBridge-Linux-RK3588/test/worker-native-product.test.cjs)：**11/11（exit 0，169.107 秒）**；
+  - `npm run --silent check`（172/172）、`git diff --check`、只读 `temp:clean` 与 `--audit` 在最终编辑后执行见顶部摘要。
+- **剩余问题与唯一下一步**：历史 v3/v4 无发布协调的边界用例（`#834`/`#851`/`#1381`）按设计未放宽；NS9 修复后尚未重跑全仓 `test:serial`。唯一下一步：重跑全仓 `npm run --silent test:serial`，确认 v5/terminal/native-product 失败清零并裁定 `M-P2-NATIVE-STABILITY-01` 收口与遗留 v3/v4 边界处置。
+
+### 1.4 全仓串行回归复测（NS10，2026-11-25）
+
+- **执行命令与证据**：未修改 `src/`、配置或运行环境，执行 `npm run --silent test:serial`，原始 `full.tap` 与退出码保存于受管证据目录 `/home/cat/.local/share/localbridge-test/tmp/.lb-regression-Rz4PNg/`。
+- **实际结果**：共 **1987 项，1986 通过 / 1 失败，exit 1，4159.811 秒**（`cancelled=0`、`skipped=0`、`todo=0`）。NS8 的全部 7 项失败及全仓全部 v5、`worker-systemd`、`worker-terminal`、`worker-native-product`、`worker-lifecycle-check`、`worker-native-startup` 与 `registration-publication-v1` 用例均已通过。
+- **唯一失败用例**：`#985` `event review explicit v3: unified-v2 registered live snapshot remains denied for events, leases, READY and admission`（[worker-event-readiness.test.cjs](file:///home/cat/mcp/LocalBridge-Linux-RK3588/test/worker-event-readiness.test.cjs#L33)），于显式旧 v3 策略（`registration-readonly-v1`，不支持发布协调）启动阶段由 guard 报 `STATE_FILE / NAMED / IDENTITY` 拒绝（`cause='ACQUIRE_UNVERIFIED'`）。
+- **剩余问题与唯一下一步**：因未放宽 v3 边界且 `fail=1`，按规则暂维持 `M-P2-NATIVE-STABILITY-01` 未完全全绿收口状态，`ROLLOUT`/`P3` 不提前。唯一下一步：由用户裁定遗留显式 v3 边界处置（确认保持 v3 严格拒绝并收口 `M-P2-NATIVE-STABILITY-01` 转入阶段 B 剩余子项与阶段 C，或单独处理 v3 测试期望）及已验证 `src/` 变更的本地提交授权评估。
+
+### 1.5 有条件收口、本地检查点与阶段 C 准备（2026-11-25）
+
+- **显式 v3 边界与安全不变量确认**：保留 NS10 `1986/1987`（`#985` 失败）及独立复测 [worker-event-readiness.test.cjs](file:///home/cat/mcp/LocalBridge-Linux-RK3588/test/worker-event-readiness.test.cjs) `14/14`（98.269 秒）原始记录，未放宽 v3 校验。`#985` 触发时 guard 在旧 v3（无发布协调）下以 `ACQUIRE_UNVERIFIED` 失败关闭，不授予权限、不获取租约、不延长截止 `T`、不绕过发布协调，不破坏关键安全不变量；按用户裁定将其记为已知稳定性风险并**有条件收口** `M-P2-NATIVE-STABILITY-01`（不宣称 NS10 零失败）。
+- **C6 异常矩阵与 5 类 diff 点本机契约**：[worker-native-product.test.cjs](file:///home/cat/mcp/LocalBridge-Linux-RK3588/test/worker-native-product.test.cjs) 已补齐 3 项 C6 异常矩阵（写权限变更、deadline 篡改 `WORKER_TERMINAL_SCOPE_CHANGED` 零 stop 失败关闭、`worker` 替换 `InvocationID` 永不 stop/接管）；[worker-baseline-diff.test.cjs](file:///home/cat/mcp/LocalBridge-Linux-RK3588/test/worker-baseline-diff.test.cjs) 已完成生产 `start()` 入口普通 `Jobs` 与 `Worker opt-in` 5 类 diff 点本机契约对比（仅本机证据，不冒充真实 ChatGPT 网页验收）。
+- **本地检查点与阶段 C 准备**：基础 18 个 `src/` 与测试/文档变更已落盘于 `c839ebd`（`codex/tailscale-funnel-readiness`）；已在独立开发分支 `codex/worker-stage-c` 建立本地检查点（不 push、不合并 `main`、不发布），并交付阶段 C 独立验收方案、owner 操作/回退步骤与可复制 ChatGPT 提示词 [CHATGPT_MCP_WORKER_OPTIN_TEST_PROMPT.md](file:///home/cat/mcp/LocalBridge-Linux-RK3588/docs/CHATGPT_MCP_WORKER_OPTIN_TEST_PROMPT.md)。
+
+### 1.6 阶段 C 真实网页验收归档与阶段 D 清单复核（2026-11-26）
+
+- **阶段 C 第三轮真实 ChatGPT 网页版 MCP 验收归档**：已将远程落盘报告归档至 [CHATGPT_MCP_WORKER_OPTIN_REPORT.md](file:///home/cat/mcp/LocalBridge-Linux-RK3588/docs/CHATGPT_MCP_WORKER_OPTIN_REPORT.md)（22,689 字节，SHA-256 `cdf9ca7d2bbab98e43fffb125be716bae561f89c4271b9efbcaeb7a1abbb0408`）。本轮 35 次真实调用 **29 PASS / 6 REFUSED / 0 FAIL**：5 类 diff 点（`worker-prototype`、`isolated-worker-mcp-v1`、`worker-process`、`acrossExplicitMaintenanceHandoff=true`、`archiveState=complete` + `archivedLog`、`sourceRuntimeInstanceId == workerRuntimeInstanceId`）、E1–E4 乐观锁与补丁、F1–F4 真实 Worker 作业、G1 凭据隔离、H1 错误契约与 K2 报告落盘全部通过；保留项为 G2 `/tmp` 跨调用写入隔离实测（本轮仅做只读探针，本机 `test/sandbox.test.cjs` 已有覆盖）、F5 显式维护交接（未授权，`NOT_TESTED`）与非 Git 测试目录限制。
+- **阶段 D `RELEASE_CHECKLIST.md` 复核**：只读执行 `node scripts/entry-wiring-readiness-check.cjs --check`（12 项门槛中 `W3`/`W4`/`W6`/`R2`/`R4` 已 `cleared`；`R1` 随本次提交清零；剩余阻塞项为 `R3-release-result-current` 历史 `2026-10-08` `AUTO-RESULT`、`W1`/`W2`/`W5` 原生准入与 ROLLOUT 决策、`R5`/`R6` 恒定授权门禁）与 `npm run --silent temp:clean`（`legacy-1=0`、`legacy-2=0`）。按用户明确授权在 `codex/worker-stage-c` 执行本地提交并推送至 `origin`（不合并 `main`、`private: true` 不变、不提前 `ROLLOUT`/`P3`）。
+- **阶段 D 发布基线刷新（2026-11-26 10:32，`--skip-service`，未提交）**：在 `codex/worker-stage-c`（`e76e83a`）执行 `bash scripts/release-check.sh --skip-service`（不跑 `bridge-check local`/`desktop-check`/`panic`，不中断服务），退出码 `1`，`RESULT: FAIL (1 failed step(s))`：
+  - `npm test`（默认并发）：**1991 项，1988 PASS / 3 FAIL / 0 SKIP / 0 CANCELLED，711.618 秒，exit 1**；原始日志 `/home/cat/.local/state/localbridge-linux/release-checks/20261126-103212-npm_test.log`；3 项失败分别为：① `test/mcp-feedback.test.cjs:162`（`os.tmpdir()` 受环境变量 `TMPDIR` 影响与 `system-tmp` `/tmp` 不一致）；② `test/worker-control-registration.test.cjs:934`（v4 `LEDGER_OBSERVATION` 已知并发登记竞争）；③ `test/worker-native-product.test.cjs:176`（并发负载下 `after-publish` `PUBLICATION_CHECK` 竞争，独立运行已通过）。
+  - `npm run check`：**PASS**；`bridge-check local` / `desktop-check`：**SKIP**；`docs/RELEASE_CHECKLIST.md` `AUTO-RESULT` 已刷新为 `20261126-103212`。
+  - 复核结果：`entry-wiring-readiness-check --check` 报 `R3-release-result-current` 转为 `cleared`（**但 `R3 cleared` 不等于全量测试通过**，当前仍为 `RESULT: FAIL`），剩余 6 项阻塞（`W1`/`W2`/`W5`/`R1`/`R5`/`R6`）；`p2-consistency-audit --audit` **29/29（`ready: true`）**；`temp:clean` `legacy-1=0`/`legacy-2=0`；`git diff --check` 报 `docs/RELEASE_CHECKLIST.md:74`（脚本自动生成空白行尾随空格，未手工改写 `AUTO-RESULT`）。
+- **阶段 D 修复与复测（2026-11-26 11:29，`codex/worker-stage-c` 本地提交）**：
+  - 修复 [mcp-feedback.test.cjs](file:///home/cat/mcp/LocalBridge-Linux-RK3588/test/mcp-feedback.test.cjs#L164) 固定校验 `/tmp` 前缀（兼容默认与自定义 `TMPDIR`，双环境定向复测均通过）；修复 [release-check.sh](file:///home/cat/mcp/LocalBridge-Linux-RK3588/scripts/release-check.sh#L36) 生成 `AUTO-RESULT` 时剥离尾随空白；交付 G2/F5/K1/原始协议与 `M-P2-NATIVE-01` 剩余实机矩阵方案 [CHATGPT_MCP_G2_F5_SUPPLEMENT_PROMPT.md](file:///home/cat/mcp/LocalBridge-Linux-RK3588/docs/CHATGPT_MCP_G2_F5_SUPPLEMENT_PROMPT.md)。
+  - 保留 `20261126-103212` 原始报告与日志后，重跑 `bash scripts/release-check.sh --skip-service`（报告 `20261126-112953`，exit 1，`RESULT: FAIL`）：`npm test`（默认并发）**1991 项，1988 PASS / 3 FAIL / 0 SKIP，714.106 秒**，其中 `mcp-feedback.test.cjs` 与 `worker-native-product.test.cjs`（14/14）全部通过；剩余 3 项失败为 2 项旧 v4 并发登记竞争（`PR1: lost finish-registration ACK`、`v4 registration workflow integration`，未放宽 v4 边界）与 1 项未提交工作区导致的 `entry-wiring-readiness-check.test.cjs` 门禁集合变化。
+- **阶段 D 双轨发布检查与串行全量基线（2026-11-26 12:12，分支 `codex/worker-stage-c`）**：
+  - 按用户批准的双轨测试策略升级 [release-check.sh](file:///home/cat/mcp/LocalBridge-Linux-RK3588/scripts/release-check.sh)（默认 `npm run test:serial`，提供显式 `--concurrent` 跑 `npm test`，在 `AUTO-RESULT` 记录 `git`、测试模式/命令、退出码与统计汇总，不将串行通过冒充并发通过），于干净检查点 `95ac34d` 推送至 `origin/codex/worker-stage-c`（保留 `20261126-103212` 与 `20261126-112953` 历史报告与日志）。
+  - 在干净工作区执行 `bash scripts/release-check.sh --skip-service`（报告 `20261126-121258`，`test_mode: serial`，exit 1，`RESULT: FAIL (1 failed step(s))`）：`npm run test:serial` **1991 项，1988 PASS / 3 FAIL / 0 SKIP / 0 CANCELLED，4266.845 秒**；`npm run check` **PASS**；`git diff --check` 干净。
+  - 3 项失败定位：① `#168` [entry-wiring-readiness-check.test.cjs:75](file:///home/cat/mcp/LocalBridge-Linux-RK3588/test/entry-wiring-readiness-check.test.cjs#L75) 因 `R3-release-result-current` 已 `cleared` 使阻塞门禁数由 6 降为 5（已同步更新该断言并定向复测通过）；② `#801`（旧 v3）与 `#913`（旧 v4）为无发布协调历史路径的 `LEDGER_OBSERVATION` 失败关闭竞争（未放宽 v3/v4 边界，不破坏安全不变量）。全仓 v5、`worker-systemd`、`worker-terminal`、`worker-native-product`、`worker-baseline-diff`、`worker-entry-lifecycle`、`mcp-feedback` 全部通过。
+- **阶段 C 轻量补测记录（2026-11-26 晚，G2 / F5）**：
+  - **G2（`/tmp` 与 `/dev/shm` 跨调用写入隔离，`20261126-r4`）**：**PASS**。两条独立 `run_command`（`5ec51e3c-...` 写入 5 字节探针、`6f870103-...` 校验双路径均不存在并输出 `G2_ISOLATED_OK`），同属 `W1=048f3115-...` 且 `sandboxed=true`。
+  - **F5（显式维护交接，`20261126-r5`）**：**核心结果通过，保留 2 项步骤证据缺口**。原作业 `64051434-c7c0-4726-9d77-4036e7aa8045`（`W1=65b7508e-151e-443e-9315-18759e03fe63`）完成返回 `exitCode=0`、`archiveState=complete`、`archivedLog.content="F5_DONE_20261126-r5\n"`、`f5_counter_20261126-r5` 严格 1 字节 `"x"`（无自动重放）；因接手时作业已结束，未截获交接前 `runtimeInstanceId_1` 对比与交接后释放前运行中间态快照，按实记录不夸大。
+  - 已将通用 3 终端启动模板（自动读取 `worker-ready.json` 与 `prototype.json`）及 §3 G2/F5 最小化补测步骤整合至 [CHATGPT_MCP_WORKER_OPTIN_TEST_PROMPT.md](file:///home/cat/mcp/LocalBridge-Linux-RK3588/docs/CHATGPT_MCP_WORKER_OPTIN_TEST_PROMPT.md)。
+  - 按用户授权执行 `npm run temp:prune`（`removed=414, failures=0`），复核 `npm run temp:clean` 全部归零（`fixed-root=0, legacy-1=0, legacy-2=0`）。当前本机非授权技术门禁已全部 `cleared`，后续仅余需用户明确决策/授权的门禁（`W1`/`W2`/`W5` 原生准入与 `ROLLOUT`、`R5`/`R6` 发布与公开授权）。
+- **分支集成与 `M-P2-NATIVE-01` 隔离实机取证（2026-11-26，集成主线 `codex/tailscale-funnel-readiness`）**：
+  - 按授权将 `codex/worker-stage-c`（`9e856c6`，6 提交/8 文件/0 `src/` 改动/0 敏感泄露）以 `--no-ff` 合并至 `codex/tailscale-funnel-readiness`（`6e4c0da`）并推送至 `origin`；`main`（`33fec0d`）保持未动。
+  - 加固 [native-product-triple-real-check.cjs](file:///home/cat/mcp/LocalBridge-Linux-RK3588/scripts/native-product-triple-real-check.cjs#L340-L370) `emergencyCleanup`：强制核验原 `InvocationID`、`MainPID`、`ControlGroup` 与共同截止 `T` 后方可执行单次 `stop`，任何缺失/换代/超时均拒绝停止并记录 `emergencyCleanupRefused`；同时显式记录 `timing`（45s 启动预算 / 51s 清理上限 / 共同截止 `T` / 实际耗时），新增 2 项确定性回归，[native-product-triple-real-check.test.cjs](file:///home/cat/mcp/LocalBridge-Linux-RK3588/test/native-product-triple-real-check.test.cjs) + [native-product-triple-evidence-check.test.cjs](file:///home/cat/mcp/LocalBridge-Linux-RK3588/test/native-product-triple-evidence-check.test.cjs) **30/30 PASS**。
+  - 执行已授权隔离实机取证（`allowStop=false`、0 残余 unit）：① 三角色组合 `ntr-3ee77cb0d004`（耗时 `17987ms`、`T=2026-11-26T14:10:30.761Z`、`admitted=false`）独立复核 **19/19 PASS**；② 缺失目标异常分支 `startup-absent-target-real-6dd47170c002e2c3dae5c5318d919146`（耗时 `622ms`、`noAbortStop=true`）独立复核 **20/20 PASS**。`outOfIsolationBoundary` 异常分支（`unit-retained`/`ActiveState=failed`/`generation-confusion`）、`admitted=true` 及真实 unit 版 C5/C6 专用执行器待专项授权后再实施。
+
+### 1.7 维护交接回执与原作业接续（2026-11-27，`M-P2-C6-MAINTENANCE-01`）
+
+- **接续基线**：分支 `codex/tailscale-funnel-readiness`、HEAD `d246c24`；保留并完善接手时 `scripts/native-product-c5c6-real-check.cjs` 与对应测试的未提交 C6 改动。稳定性有条件收口裁定继续有效，本批不重启历史 v3/v4 稳定性工程。
+- **产品实现**：[worker-product.cjs](src/worker-product.cjs) 的 `session.handoff()` 在原 10s / `T` 预算内持有 `jobs/.lock` 文件描述符，严格核对原 Worker 身份、0600、单链接、内容与 dev/ino；缺失、归属变化及同内容换 inode 均失败关闭。成功才返回 `maintenanceHandoff`，绑定原 session / execution / 授权 / Worker / 截止时间，记录前后 MCP 进程身份及 epoch、旧进程退出核验与归档锁身份；`status()` 返回独立副本。`controllerUnitReplaced=false` 明确该操作仅替换 MCP 子进程，契约同步于 [WORKER_PRODUCT_CONTRACT.md §5.1](docs/WORKER_PRODUCT_CONTRACT.md#51-两类交接必须区分)。
+- **接续与证据纠偏**：既有 C5/C6 执行器只提交一次 gated 作业，核验交接前后身份、交接后释放前的原 `jobId` 运行中状态、原权限 / `T` / Worker / 锁不变，再释放原作业并重新连接读取 `exitCode=0`、原 Worker 来源、`archiveState=complete` 与严格 1 字节 `x` 计数。普通 `stop` 不再伪称 C5 撤权/到期通过，未执行的 C5 与 C6 drift 矩阵明确 `not-tested` / `null`；正向接续通过也不返回完整 C5/C6 `verified`。
+- **工程收尾**：复用既有只读 preflight，透传原命令选项；执行器 scratch 改用 `mkTempDir('.lb-ns-')` 固定根。失败先走原 owner/E2 幂等清理，再保留原身份 / `T` / 51s 限制的兜底；清理后重新统计动作配额，清理与证据写入错误不再静默。没有执行真实 unit 或公网操作，没有 commit / push。
+- **修改文件与实测**：除上述 2 个实现文件和技术契约外，修改 `test/worker-product.test.cjs`、`test/worker-native-product.test.cjs`、`test/native-product-c5c6-real-check.test.cjs`。8 文件集中串行回归（这 3 个测试及 triple-real / triple-evidence / product-scope / product-contract / handoff-contract）**90/90 PASS，609.218s，exit 0**；报告/清理分支最终定向复测 **7/7 PASS，exit 0**；`npm run --silent check` **PASS**。真实 Node / HTTP MCP / 归档用于本机测试，manager / cgroup 为替身；本批无真实 C5/C6 unit 取证。原始日志及接手时改动副本位于 `/home/cat/.local/share/localbridge-test/tmp/.lb-regression-WpSoot/`。
+- **最终审计与目录盘点**：`git diff --check` **PASS**；P2 一致性审计 **28/29、`ready=false`**，唯一红项为 `no-production-source-changes`（`src/worker-product.cjs`）。历史 7 文件归因工具报告该新增改动 `unattributed`，不修改其历史登记或豁免规则；本批归因见本节。`temp:clean --plan` 为固定根 **1**（本批保留的证据目录）、两处 legacy **0**、删除 **0**；测试 fixture 已清理，底部审计与归因锚点原文保留。
+- **剩余问题**：C5 专用执行器尚缺独立 owner 死亡、撤权、到期场景；C6 真实 drift 矩阵及完整原生验收仍缺，历史网页 F5 两项步骤缺口保留。全仓发布基线仍为 §1.6 的 **1988/1991、RESULT: FAIL**，本批定向通过不覆盖该结论。新的未提交 `src/worker-product.cjs` 按既有规则保留审计红，不放宽门禁或擅自提交。唯一下一步为顶部的 **C5 独立 owner 故障与授权失效闭环**。
+
+### 1.8 独立 owner 故障与授权失效闭环（2026-11-27，`M-P2-C5-OWNER-SCOPE-01`）
+
+- **实际实现**：新增 `scripts/native-product-c5-owner.cjs`，通过仅限直接子进程的 IPC 装配原生产品组合；原 E2 许可只在原 owner 内使用，不传递、不重建。`scripts/native-product-c5c6-real-check.cjs` 在 C6 组合核实关闭后，顺序执行 owner 死亡、撤权、到期三套独立组合，各自保留自己的原始授权与 `T`；任一场景未核实即停止批次。默认仍 `--plan`，明确 ACK 后才能创建实机 owner；本批仅用替身 manager / cgroup。
+- **功能核验**：每个场景实际通过 HTTP MCP 启动一个 gated 作业，确认运行后触发失效，检查原角色与 MCP 进程退出、Worker 停止回执中原 `jobId` 已结束、计数器严格为 `x`，并尝试失效后执行探针且核验其未写入。原 terminal/product offer、owner 记录及共同截止保持不变；死亡场景要求无新 E2 claim / closed 记录，撤权/到期场景核对原 execution 的终止事件摘要与已核实关闭结果。独立真实 unit 退出/控制组观察复用既有 `driver.inspect()`，要求原身份、组空及 unit 已回收的缺失证据；保留 unit 不计通过。`existingOnly` 只打开原登记，不创建新登记或动作权限。
+- **产品修复**：`src/worker-product.cjs` 将主动维护失败和后台授权观察统一使用原授权失效原因：到期为 `expired`、禁用/命令撤权/写权限变化为 `revoked`，其他为 `stop`；保留首次终止优先级。修复此前主动交接失败先锁定 `stop`，后续 `stop('revoked')` 只能返回已缓存错误原因的问题；C5 以持久化事件摘要验证该修复。
+- **资源与边界**：只终止直接创建且核验过身份的 owner 子进程；死亡后观察方不接管、不补发 E2，不盲停角色 unit。证据缺失、执行记录被替换、配额证据不完整或越过每场景 51s 均保留未核实；错误清理后重新收集原 owner 动作记录，启动失败保留可得路径与 unit/命令证据。真实 C5/C6 未执行，`admitted=false` / `deploymentReady=false` / `c1c4EvidenceClaimed=false` 不变，未 commit / push。
+- **修改文件**：上述 3 个实现文件；新增 `test/fixtures/native-product-c5-owner.cjs` 与 `test/native-product-c5-owner.test.cjs`，更新 `test/native-product-c5c6-real-check.test.cjs`、`package.json` 检查登记、`docs/WORKER_PRODUCT_CONTRACT.md` 和本计划。保留接手时全部未提交改动，包括两个既有产品测试文件。
+- **实测结果**：6 文件按本批影响范围筛选的集中串行回归 **24/24 PASS，195.232s，exit 0**（三套独立 owner/作业、替换执行证据拒绝、授权门禁、失败后不另起 owner、C5 通过不提前标绿完整 C5/C6、维护契约、原生撤权/到期及终止优先级）；先前 C5 全路径复测 **12/12 PASS**；撤权配置改用既有私有文件原子替换后，定向复测 **1/1 PASS，18.611s**，对应脚本语法检查通过。`npm run --silent check` **PASS**。原始日志与接续前改动副本：`/home/cat/.local/share/localbridge-test/tmp/.lb-regression-oOfSCH/`。这是本机实际 Node / MCP / 作业证据，manager / cgroup 是替身，不提升原生验收等级，也不覆盖历史全仓发布 **1988/1991、RESULT: FAIL**。
+- **最终审计与清理**：P2 一致性审计 **28/29、`ready=false`**，唯一红项仍为未提交的 `src/worker-product.cjs`；历史 7 文件归因工具继续报告该改动 `unattributed`，本批归因见本节，不更改历史登记或豁免规则。`git diff --check` **PASS**；固定根保留 **2** 个前后批次证据目录，两个 legacy 根均 **0**，删除 **0**；本批 fixture 已清理，底部审计与归因锚点原文保留。
+- **剩余问题与下一步**：C5 代码和本机闭环已具备，真实三场景取证仍待授权；C6 拒绝异常矩阵尚未接入专用执行器。唯一下一步为顶部的 **C6 维护拒绝异常闭环**，完成后再准备真实 C5/C6 取证，持续保留历史网页 F5 两项缺口与原生未验收结论。
+
+
+### 1.9 C6 维护拒绝闭环与授权真实 unit 取证（2026-11-27，`M-P2-C6-REFUSAL-REAL-01`）
+
+- **产品实现与范围**：`src/worker-product.cjs` 从会话建立起持有原 `jobs/.lock` 描述符，维护前后核对原 inode / 内容 / Worker 身份，终止时释放；修复仅在维护开始后钉住锁，无法识别调用前同内容换锁的问题。独立 owner 执行器接通 C6 写权限撤回、配置截止篡改和同内容锁替换；每次仅启动一套组合，原许可留在原 owner，不恢复篡改配置、不重建 E2、不向替代 unit 补停。截止篡改先记录原 E2 `WORKER_TERMINAL_SCOPE_CHANGED` / `unverified`，再结束执行器直接创建且核实身份的原 owner，由既有角色自行退出，独立观察不改写清理结果。
+- **本机验证（manager/cgroup 替身，不能替代 C 层）**：owner / 专用执行器集中回归 **14/14 PASS，135.444s**；新增维护前与维护中同内容换锁两项通过；产品维护/非法锁/终止优先级回归有 **6 项实际匹配通过**（原 TAP 共 7 项，其中 1 项为空匹配文件，不计功能覆盖）；原生提前退出后 T 后拒绝专项 **1/1 PASS，26.727s**；最终执行器 / handoff / scope 契约串行回归 **18/18 PASS，28.712s**。初轮 C6 校验器错误读取 terminal offer 截止字段导致的失败日志保留，已修正后取得上述独立结果；不拼成一次全量通过。
+- **真实第一轮（本次用户明确授权；产品组合，`WPC-EV-02/04`；权限与 T 拒绝为维护前置条件）**：正常维护接续全部断言通过（旧/新 MCP 不同、同 Worker / jobId / 权限 / T / 归档锁、释放前仍运行、完成后归档可读且计数严格 `x`）；C5 owner 死亡 **18.760s**、命令撤权 **22.089s** 通过。T 后场景 **28.536s** 的执行拒绝、作业关闭与 unit 回收均成立，但原终止事件是 `stop`，旧验收器只接受 `expired`，故 `real-run.json` 保留 **unverified / exit 1**，未启动 C6 drift；没有把这份报告改写成通过。
+- **真实问题定位与针对性续跑**：原 Worker 提交器本就扣减提交预留，实测先于原 T 约 1.2s 被既有 `RuntimeMax` 结束，原 owner 随之锁定合法 `stop`；无需也未改生产时间常量。校验器改为分别证明原事件摘要与实际 T 后拒绝，记录 `observedTerminalReason` / `originalExpiryTerminationVerified`，不把 `stop` 改称 `expired`。只续跑受影响的 T 后拒绝 **28.321s** 与此前未执行的 C6 三场景：写撤权 **22.386s**、截止篡改 **18.621s**、换锁 **22.179s**，各场景安全断言均通过，原作业完成关闭、计数 `x`、无新许可与无可见替换 MCP。T 后场景实际终止原因仍 `stop`，`originalExpiryTerminationVerified=false`，不宣称 Worker 存活到 T 或由 T 触发退出。截止篡改 E2 仍 **unverified**，续跑汇总仍 **unverified**，只读拒绝矩阵验证通过不等于完整 Native 准入。
+- **独立实机复核与动作边界**：两轮 **8 套 / 24 个不同 UUID unit**；重新读取原登记、`systemctl show`、原进程身份、真实 systemd-v1 cgroup 路径、Worker 停止回执与原作业计数，**131/131 检查通过**，24 个 unit 均 `not-found`、原控制组路径均不存在、原进程无存活、原作业均已结束；独立观察没有替原 E2 补成功。共 8 次 stop、每 unit ≤1、`forbidden=0`、`overQuota=false`、`allowStop=false`；三个业务 unit 前后快照一致，未改长期配置/公网/隧道，未 commit / push。C5/C6 每个独立场景均小于 51s；两份报告的 93.253s / 91.521s 是顺序多场景总耗时，不是延长单场景或生产窗口。
+- **文件、证据与收尾**：本批修改 `src/worker-product.cjs`、`scripts/native-product-c5-owner.cjs`、`scripts/native-product-c5c6-real-check.cjs`、对应 owner / runner / product 测试、`docs/WORKER_PRODUCT_CONTRACT.md` 及本计划，保留接手时全部未提交改动。完整日志、接续前副本、两轮原始报告、业务快照、`independent-closure.json` 与续跑原命令位于 `/home/cat/.local/share/localbridge-test/tmp/.lb-regression-hJc6ik/`；第一轮原产品目录 `/home/cat/.local/share/localbridge-test/tmp/.lb-ns-IhmOGe/`。所有实机证据目录保留；固定根 **11** 个（前后批次证据），两个 legacy 根 **0**、删除 **0**，测试 fixture 已清理。`npm run --silent check` **PASS**，最终 runner 单文件语法检查 **PASS**，`git diff --check` **PASS**；P2 一致性审计 **28/29、ready=false**，唯一红项仍为未提交的 `src/worker-product.cjs`；历史七文件归因工具仍报该文件 `unattributed`，本批归因见本节，不改规则或擅自提交。计划更新一度缺少审计要求的 C2 边界原句，已补回“不构成 C2 准入结论”并复核；底部锚点逐字保留。
+- **剩余边界与唯一下一步**：本批不构成 C2 准入结论。安全拒绝和独立退出证据不覆盖未执行的 unit 换代、retained/failed 等异常写入矩阵，不覆盖历史 F5 两项步骤缺口，不改变 §1.6 的全仓 **1988/1991、RESULT: FAIL**，不构成 C1–C6 或完整 Native 准入通过。下一步为顶部的 **owner 维护失败诊断产品闭环**，使调用者能直接区分维护拒绝、原作业收尾与清理未核实，保持现有权限及失败冻结。
+
+
+### 1.10 owner 维护失败诊断产品闭环（2026-11-27，`M-P2-C6-DIAGNOSTICS-01`）
+
+- **结构化产品结果**：`src/worker-product.cjs` 在原 `WORKER_PRODUCT_UNVERIFIED` 错误上附带不可写、递归冻结的 `maintenanceFailure`，只读绑定原 session / execution / Worker / T，规范化 `admission` / `scope` / `archive-lock` / `replacement` / `verification` 阶段、固定子阶段及 `expired` / `revoked` / `changed` / `unverified` 授权状态。仅投影原 E2 的清理状态、退出事实与白名单失败原因，不复制异常消息、路径、凭据、permit 或任意额外字段；不新增协议权限或状态文件。
+- **一致性、原作业与资源管理**：已完成失败的错误、后续 `status()` 与正常返回的 `stop()` 诊断一致，关闭结果返回独立副本，调用者无法改写缓存。原 E2 的 `workerExitVerified=true` 才报告原作业 `stopped`，其余保留 `unknown`；截止篡改和丢 ACK 的原清理结果持续 `unverified` / `unknown`，后续独立退出不反向补成功。资源释放异常时仍保留已取得的 E2 事实，同时会话清理未核实，原 `stop()` 拒绝不被隐藏；资源释放仍在途时明确 `pending`，只有释放完成才能报告会话清理 `closed`；已关闭的原描述符不会因诊断再次释放。首次终止原因（含 panic）不被覆盖；busy 或原交接终止中的额外 closing 拒绝不污染有效操作，重复查询/拒绝不新增 stop、重试、许可或重放。
+- **跨进程接线与修改文件**：`scripts/native-product-c5-owner.cjs` 将原交接错误诊断、原终止结果及 `status()` 经既有私有 IPC 传回，清理拒绝时保留规范化错误与状态；`scripts/native-product-c5c6-real-check.cjs` 记录三者一致性。对应修改 `test/worker-product.test.cjs`、`test/worker-native-product.test.cjs`、`test/worker-handoff-contract.test.cjs`、`test/native-product-c5-owner.test.cjs`、`docs/WORKER_PRODUCT_CONTRACT.md` 及本计划。保留接手时全部 11 个文件的未提交成果，未 commit / push，未执行真实 unit、公网或长期配置操作。
+- **集中实测（本机；`WPC-EV-02` / 维护前置条件）**：截止篡改与维护前同内容换锁首轮 **2/2 PASS，34.174s**；5 文件按影响范围串行回归 **19/19 PASS，194.462s**（C6 三套独立 owner 的错误/status/stop 一致性与实际原作业、正常交接接续、忙拒绝、panic 优先级、丢 ACK、非法锁/维护中换锁、专用执行器）；最终 3 文件定向复测 **11/11 PASS，36.361s**，补验原截止之后的诊断，以及实际关闭描述符后注入 EIO 时保留 E2 已停止事实、会话仍未核实且不补停。该注入的 fixture cleanup `EIO` 诊断为预期，描述符已实际关闭、原角色已退出，未静默吞掉错误。在最后的在途时序修复后，资源释放阶段只读快照专项 **1/1 PASS，16.804s**，确认原 E2 已结束而描述符仍在释放时只报 `pending`、不提前核实。`npm run --silent check` **PASS**，最后修改的 `src/worker-product.cjs` 单文件语法检查 **PASS**；各批日志分开保存，不合并宣称全仓通过。
+- **证据、审计与临时目录**：原始 TAP、语法日志与接续前副本保留于 `/home/cat/.local/share/localbridge-test/tmp/.lb-regression-2IBhsu/`。`git diff --check` **PASS**；P2 一致性审计 **28/29、ready=false**，唯一红项仍为未提交 `src/worker-product.cjs`；历史七文件归因工具仍报 `unattributed`，本批归因见本节，不更改历史登记或审计规则。只读临时盘点固定根 **12** 个（既有实机/批次证据加本批证据），两处 legacy 均 **0**、删除 **0**；本批 fixture 清理完成，底部审计与归因锚点逐字保留。
+- **剩余问题与唯一下一步**：当前 owner API 诊断闭环已完成，正式本地入口的维护替换/客户端验收和 Native 未覆盖异常准入仍未完成；§1.9 的真实取证与未核实结果保持原样，本机通过不覆盖全仓 **1988/1991、RESULT: FAIL**。唯一下一步为顶部的 **Native 剩余准入缺口证据复核与决策收口**，不靠重复测试或扩建工具绕过产品/授权边界。
+
+---
+
+### 1.11 剩余准入证据复核与路线决策材料（2026-11-27，`M-P2-NATIVE-GAP-REVIEW-01`）
+
+- **交付与源码事实纠正**：新增 `docs/NATIVE_ACCEPTANCE_REVIEW_2026-11-27.md`，按 C1–C6 / 异常 / 独立验收列出有限差距，标明已证实、预期安全拒绝、未覆盖与范围外承诺。只修改 `scripts/rollout-design-review.cjs` 的 GATES/现状文案、`scripts/entry-wiring-readiness-check.cjs` 的 gaps 文案及技术契约的过时引用/D2/D4 状态；未改变 `runRolloutReadinessCheck()`、任何 gate 判定、blocking、schema、决策字段或生产实现，接手时 12 个文件的改动保留。
+- **复用证据与边界**：指定 C1–C4 `ntr-3ee77cb0d004` 只读独立复核 **19/19 verified**；单 unit absent-target 报告只读 **20/20 verified**，仍为 lab。C5/C6 两份报告的摘要与原 131/131 独立闭合记录一致；该独立复核只覆盖原进程/unit/cgroup/作业/配额，不能扩称全部语义验收。两份原报告仍 unverified，首轮错误断言不抹除；截止篡改 E2 不补成功，新诊断字段仍只有 §1.10 本机证据。每场景 <51s 不证明最坏失败收尾全部完成；不为 expired 标签重跑 T 后拒绝。
+- **当前真正缺口**：身份/代次/调用者/组的部分真实负向证据、有限失败收尾与 C6 异常、C2 准入主体/判定设计及完整独立验收仍缺；retained/failed 等是否纳入必要矩阵须先审查能否满足硬边界，不擅自追加全部排列组合。owner session 尚无正式本地维护接线，现有 opt-in 为 `attachPrototypeBackend()`，不是将 `createNativeProduct()` 直接作为 Jobs backend。历史 F5 两项快照和全仓 **1988/1991、RESULT: FAIL** 保留，不构成 C2 准入结论。
+- **集中验证与审计**：rollout-design / entry-wiring / p2-consistency 三文件串行回归 **47/47 PASS，28.680s，exit 0**；`npm run --silent check`、`git diff --check` **PASS**。只读入口检查仍有 **7 项 blocking**（W1/W2/W5/R1/R2/R5/R6），opt-in 已 wired 但未 selected。P2 审计 **28/29、ready=false**，唯一红项为原有未提交 `src/worker-product.cjs`；历史七文件归因仍 `unattributed`，不改判定/登记规则。证据与修改前副本目录 `/home/cat/.local/share/localbridge-test/tmp/.lb-regression-Qh4tXu/`；固定根 **13** 个（含本批证据），legacy **0/0**、删除 **0**，本批 fixture 已清理。确认两个既有决策/预检函数、入口 gate 逻辑及底部锚点原文不变；本批不新增测试/验证工具，不做新的真实 unit、公网、长期配置或 Git 写操作。
+- **唯一待裁定**：短期交付边界。推荐受限本地维护功能优先，但须明确批准在 Native 仍未完成时开发 D2 本地部分的例外；完整原生准入优先或保持冻结的范围、代价、风险与授权已在报告 §4 列明。用户裁定前不开始该例外开发；完整 Native、ROLLOUT/P3 和发布门禁保持。
+
+---
+
+### 1.12 受限本地 owner 维护入口（2026-11-27，`M-P2-LOCAL-OWNER-MAINTENANCE-01`）
+
+- **已获授权与交付**：用户明确选择“选项 1 本地维护功能优先，批准局部开发例外”；不再把该选择列为待决策。新增 `src/worker-owner-maintenance.cjs` 与 `scripts/owner-maintenance.cjs`，仅由原进程内真实 session/registry 开启私有入口；`src/worker-product.cjs` 用 WeakMap 验证原对象，`src/worker-native-product.cjs` 新增默认 false 的 `localMaintenance`，显式启用后返回描述文件路径与关闭句柄，factory session 的 stop 也关闭入口。入口不创建/守护/接管 owner，不接远程 MCP，不选择普通 Jobs 后端或安装常驻配置。
+- **完整本地功能与失败行为**：0700 原目录、0600 socket/描述文件、独立本地凭据绑定原 owner/session/execution/Worker/T；状态、原 ID 结果、ACK 交接及 stop/panic 均接到原 API。交接绑定预期 MCP runtime/epoch，保留原作业和单写归档；相同请求幂等，确认丢失只查询、不重发，busy/pending 不冒认 open，终止可抢占维护并保留首次原因。16 条交接记录之外保留一次终止槽，T 后拒绝新变更；原 E2 unknown/unverified 及维护诊断不补成功，停止未核实明确 failed、CLI exit 2。
+- **工程问题解决**：实测 Node/libuv 关闭 Unix socket 会按旧路径删除同名替换文件，现改为持有独立绑定目录 FD、独占发布 socket，关闭仅删除原 inode/原内容，同名替换物保留并报告错误；关闭资源错误不静默。补测发现 terminal 代码投影过窄会丢失 `WORKER_SYSTEMD_UNVERIFIED`，已保留原固定 WORKER 诊断代码及 unknown 事实，无重发 stop。原 owner 仍负责最终清理；入口本身不延长 owner 存活，正式宿主接线留给唯一下一步。
+- **文件与证据**：除上述实现，新增 `test/worker-owner-maintenance.test.cjs`，更新原生产品测试、`package.json` 语法登记、`docs/COMMANDS.md`、技术契约、决策报告及两项只读门槛说明；`rollout-design-review` 仅另记局部开发授权，不放开完整 ROLLOUT。接手时 15 个 dirty 文件的成果保留；其中不在本批范围的 7 个文件逐字核对未改。日志、修改前副本与汇总保留于 `/home/cat/.local/share/localbridge-test/tmp/.lb-regression-GZGpIV/`。
+- **集中实测**：新入口 **9/9 PASS，139.104s**（真实 Node/Unix HTTP/CLI/MCP/作业；manager/cgroup 替身），默认 native/product 与两类 handoff 契约 **6/6 PASS，55.445s**，rollout/entry/P2/temp 四文件 **53/53 PASS，21.562s**；`npm run --silent check`、`git diff --check` **PASS**。中间轮 **8/9** 的丢 ACK 投影失败报告保留，修复后取得最终 9/9，不合并冒称全仓通过。正常接续实测原 job 释放前仍运行、同 Worker/端口、旧新 MCP 不同、归档完整、计数严格 x；异常实测涵盖鉴权/身份/属性拒绝、幂等冲突/旧 epoch、满历史仍可终止、终止抢占、截止篡改、T 后拒绝、原 stop 丢 ACK 与替换文件保护。
+- **审计、边界与剩余问题**：P2 **28/29、ready=false**，唯一红项仍为 `no-production-source-changes`，当前涉及 `src/worker-native-product.cjs`、`src/worker-product.cjs` 与新增维护模块；历史归因工具仍 `unattributed`（新增模块/worker-product 未纳入历史七文件登记），本批归因见本节，不改规则或擅自提交。入口 7 项 blocking 不变；原决策/只读预检函数、入口 gate 判定与底部锚点保持原样。固定根 **14** 个、legacy **0/0**、删除 **0**，本批 fixture 已清理。没有真实 unit、公网、长期配置或 Git 写操作，本机通过不替代 Native/发布验收；剩余宿主生命周期整合由顶部唯一下一步承接。
+
+---
+
+### 1.13 原 owner 宿主生命周期（2026-11-27，`M-P2-LOCAL-OWNER-HOST-01`）
+
+- **实际交付**：新增 `src/worker-owner-host.cjs`，只托管原进程内登记的 session/registry，拒绝复刻/重复托管；`src/worker-native-product.cjs` 新增默认 false 的 `localOwnerHost`，必须搭配 `localMaintenance:true`。显式宿主交付路径、保活原入口，统一 CLI stop/panic、SIGTERM/SIGINT、原到期/撤权与关闭，完成后仅移除自己的信号监听器；不创建/发现/恢复 owner，不调用 `process.exit()`，不改默认启动或装配 Jobs backend。
+- **完成语义与资源**：`src/worker-product.cjs` 增加冻结的原关闭通知 `completion`（resolve 不等于成功）；宿主 completion 等待原归档 FD、入口与操作记录收尾，仅全部核实时成功，否则以冻结 outcome 明确拒绝。原 E2 成功但 FD/入口关闭失败仍保留原退出事实，不补成功；本地记录在原 E2 结束后最多排空 1 秒，未完成记 unverified，不延长 T 或原生动作预算。宿主 `maintenance.close()` 等同完整 stop；普通维护入口仍默认非保活、close 只关入口。
+- **关闭后可查询**：`src/worker-owner-maintenance.cjs` 独占发布 0600、最多 17 条/256 KiB 的终态记录，绑定原目录、offer/context、owner/session/execution/Worker/T，不存凭据、permit 或作业输出。同一描述文件路径在原 descriptor 已移除后提供离线 status/result，标明 `saved-owner-outcome`；原 owner 已退出也可读，不重放变更或绕过异常描述文件。`scripts/owner-maintenance.cjs` 在宿主整体 unverified 时 exit 2，包括查询历史成功交接。SIGKILL 等异常死亡不保证记录，缺失保持未知。
+- **工程修复与验证**：集中轮 **21/23 PASS、2 FAIL，347.234s**（既有维护 **9/9** 均通过）；修复回执独占发布时 nlink/ctime 转换的只读竞争，以及失败操作尚在读取最终状态就提前公开 failed、导致下一请求被 busy 拒绝的问题。最终宿主完整用例分组 **7/7，101.200s** + **7/7，97.814s**，均 exit 0；覆盖原作业真实交接/归档、双信号/到期/撤权、FD 失败、排空超时、同名重要文件保护、完整 16 条历史、固定回执替换拒绝及 owner 子进程自然退出后的 CLI 查询。默认 native/product/两类交接语义 **6/6，40.874s**；rollout/entry/P2/temp **53/53，19.507s**；`npm run --silent check`、`git diff --check` 通过。中间失败日志保留，不冒称全仓或真实 systemd 验收通过。
+- **文件与归因**：另新增 `test/worker-owner-host.test.cjs`、`test/fixtures/worker-owner-host-entry.cjs`，更新原生产品选项拒绝测试、`package.json` 语法登记、使用说明、契约 §5.7/D2、决策报告当前指针及两项门槛现状文案；不改 gate 判定。接手时 20 个 dirty 文件保留，其中本批范围外 8 个文件逐字未改。修改前副本、各轮 TAP、审计与汇总保留于 `/home/cat/.local/share/localbridge-test/tmp/.lb-regression-lGBtrT/`；底部审计锚点原样保留。
+- **剩余问题与边界**：P2 **28/29、ready=false**，唯一红项仍为 `no-production-source-changes`（当前四个 src 文件）；历史七文件归因工具仍 `unattributed`，本批归因见本节，不改规则或擅自提交。入口仍 7 项 blocking；固定根 **15** 个、legacy **0/0**、删除 **0**，本批 fixture 已清理。普通 Jobs/所有准入字段及原权限边界不变；仅本机进程/Unix socket/CLI/作业证据，manager/cgroup 为替身，无真实 unit、公网、长期配置或 Git 写操作。关闭后维护记录已有，原作业结果尚无独立只读通道，由顶部唯一下一步承接；日常启停接线、完整 Native/ROLLOUT、历史 F5/发布失败均保留。
+
+---
+
+### 1.14 关闭后原作业归档只读查询（2026-11-27，`M-P2-LOCAL-OWNER-RESULTS-01`）
+
+- **交付**：`scripts/owner-maintenance.cjs --job <原描述文件绝对路径> <原jobId>` 在已验证的原宿主关闭后读取已有归档，支持可选 UTF-8 字节分页。确认结果带 `saved-job-archive` 和原 Worker runtime。未确认结果为 `JOB_INTERRUPTED`，不提供部分输出。过期或归属不匹配为 `JOB_NOT_FOUND`，授权失效或证据异常时拒绝。
+- **实现**：`src/worker-owner-results.cjs` 复用归档格式、24 小时保留期和输出契约。检查原关闭回执、当前私有配置、原授权指纹及工作区根身份，返回前再次核对。原 T 经过后仍可在有效授权下读取归档。读取仅打开指定文件，已有写锁时拒绝查询，无归档初始化、写锁回收、清扫或作业重放。维护模块提供已验证的关闭范围，`src/config.cjs` 与 `src/job-archive.cjs` 提供现有的配置规范化及归档标识规则。
+- **验证**：既有宿主测试和子进程 fixture 覆盖运行中拒绝查询、CLI 或 SIGTERM 收尾后真正退出、原 Worker 结果和多字节分页，以及 T 后读取、保留期、跨 Worker、撤权、无快照和归档异常。最终定向 **3/3 PASS，57.811s**。归档、配置、门禁、审计和临时目录 **68/68 PASS，29.816s**。语法及 diff 检查通过。
+- **剩余事项**：P2 **28/29，ready=false**，七个未提交的 src 文件触发唯一红项 `no-production-source-changes`，历史归因工具仍报 `unattributed`。入口仍有 7 项阻塞。本机替身验证未覆盖真实 unit 或完整发布。固定根盘点 15 个，旧目录 0/0，删除 0。下一阶段推进顶部列出的显式日常 CLI 接线。
+
+---
+
+### 1.15 原 owner 日常 CLI 接线（2026-11-27，`M-P2-LOCAL-OWNER-CLI-01`）
+
+- `scripts/lb owner-maintenance` 直接运行既有 CLI，传递参数、JSON 与退出码。调用者指定原描述文件绝对路径，交接和停止沿用原 ACK 与会话绑定校验。更新 `docs/COMMANDS.md`、`docs/WORKER_PRODUCT_CONTRACT.md` 和 `lb --help`。普通服务盘点仍由 `lb maintenance` 提供。
+- 宿主定向 **2/2 PASS，37.038s**。测试从仓库外调用 `lb`，验证运行中状态、交接及 ACK 拒绝、缺失或相对路径拒绝、终止后用原请求 ID 查询，及 owner 进程退出后的作业归档分页和失败退出码。普通 `lb` 启停及入口门禁测试 **21/21 PASS**，使用本机替身。Bash 和 Node 语法检查及 diff 检查通过。
+- 首轮综合回归 **43/45**。两项失败源于上一批更新计划顶部后漏列原准入字段。恢复该摘要的既有边界说明后，重跑受影响的 P2 审计测试 **24/24 PASS，25.781s**。只读实查 P2 **28/29，ready=false**，唯一红项为既有七个未提交的源文件。归因仍为 `unattributed`，入口仍有七项阻塞。临时目录盘点固定根 15、旧目录 0/0、删除 0。真实 Native 与完整发布仍待验收。
+
+---
+
+### 1.16 关闭后原作业索引（2026-11-27，`M-P2-LOCAL-OWNER-JOB-INDEX-01`）
+
+- `scripts/lb owner-maintenance --jobs <原描述文件绝对路径>` 返回同一原 Worker 和工作区的 24 小时保留期内作业。按创建时间倒序，以 jobId 处理同时间戳。每项标明 `confirmed`、`interrupted` 或 `unverified`。索引仅返回元数据，作业输出由 `--job` 按需读取。
+- `src/worker-owner-results.cjs` 与单条查询共用原关闭、当前授权、归属及归档校验。读取索引只打开候选元数据并检查日志文件属性。最多 200 个作业，扫描上限 800 个目录项及 64 MiB 候选元数据，超限拒绝。更新 `scripts/owner-maintenance.cjs` 的参数与帮助、命令说明、产品契约和既有宿主验收。
+- 实际子进程退出后的端到端验收 **1/1 PASS**，覆盖运行中拒绝、原 T 后读取、时间排序、异主与过期过滤、中断和未核实记录、扫描上限、撤权及写锁拒绝。首轮失败来自测试对同时间戳排序的预期写反，修正后通过。归档、入口门禁与审计回归 **43/43 PASS**，语法和 diff 检查通过。
+- P2 实查 **28/29**，唯一红项为既有七个未提交的源文件。历史归因仍为 `unattributed`，入口仍有七项阻塞。证据限本机进程与管理器替身。唯一下一步见顶部。
+
+---
+
+### 1.17 维护前原作业只读概览（2026-11-27，`M-P2-LOCAL-OWNER-ACTIVE-JOBS-01`）
+
+- `scripts/lb owner-maintenance --active-jobs <原描述文件绝对路径>` 返回原 Worker 和当前 MCP runtime/epoch，以及至多四条 `jobId` 和 `running` 或 `stopping`。仅成功采样可以返回空列表。启动未确认、交接在途、撤权、到期、关闭或其他核验失败返回 `OWNER_ACTIVE_JOBS_UNVERIFIED` 和退出码 2。
+- `src/worker-prototype.cjs` 在私有 RPC 直接读取内存队列，沿用授权校验，不打开归档或写入查询审计。 `src/worker-product.cjs` 固定原 Worker socket 并复核身份、工作区、原 T 和 MCP 代次。维护入口限制同一时间一个概览查询，失败不占用变更记录槽或终止配额，关闭回执不保存概览。更新 Node CLI、命令说明及产品契约。
+- 宿主定向 **3/3 PASS**，验证空与运行快照、原作业跨交接、错误 Worker 身份、交接在途、撤权及关闭。Worker 原型、MCP、产品契约及门禁回归 **71/71 PASS**，涵盖私有 RPC 的认证、参数和成功读取期间无查询审计写入。语法和 diff 检查通过。
+- P2 实查 **28/29**，八个未提交源文件触发唯一红项。历史归因仍为 `unattributed`，入口仍有七项阻塞。固定根盘点 15、旧目录 0/0、删除 0。证据限本机进程与管理器替身。唯一下一步见顶部。
+
+---
+
+### 1.18 本地维护连接时限与终止通道保护（2026-11-27，`M-P2-LOCAL-OWNER-CONTROL-BOUNDS-01`）
+
+- `src/worker-owner-maintenance.cjs` 从接入即跟踪每条 socket，使用单调时钟限制接收和校验为 1 秒。每条连接只处理一个请求。未接纳的请求不占操作记录和配额，接纳后最多再等 1 秒传输响应。响应超时只关闭连接，原操作仍按原 ID 查询。关闭入口时销毁所有跟踪到的连接，包括没有收齐头部的连接。
+- 状态共用一次在途读取，作业概览同一时间只接纳一次。定向验收覆盖四条不完整头部或正文连接持续分段传输后释放、未登记原请求、概览等待时仍能查状态和终止、同一原请求返回原结果和 manager 仅收到 controller/worker 各一次停止。首轮头部夹具提前断开，改为有效但未结束的头部后边界用例 **1/1 PASS**。丢 ACK 定向 **2/2 PASS**，宿主与退出后查询 **2/2 PASS**，入口门槛与审计回归 **36/36 PASS**。语法和 diff 检查通过。
+- 更新命令说明与产品契约。P2 实查 **28/29**，唯一红项为八个未提交的源文件。历史归因仍为 `unattributed`，入口仍有七项阻塞。固定根盘点 15、旧目录 0/0、删除 0。证据限本机进程和管理器替身。唯一下一步见顶部。
+
+---
+
+### 1.19 关闭后回执的持久化确认（2026-11-27，`M-P2-LOCAL-OWNER-RECEIPT-DURABILITY-01`）
+
+- `src/worker-owner-maintenance.cjs` 通过固定的原目录句柄写入并刷盘临时文件，再独占链接正式名称。目录刷盘前保持双链接，查询端不接受。刷盘成功且复核原目录和文件身份后移除临时链接。刷盘失败时保留双链接及原 E2 退出事实，拒绝宿主 completion，保持不可查询。发布前只清理已核对的自有临时文件，同名替换物保留。正式文件名已刷盘，突然断电后临时链接的移除持久性尚未实机验证。
+- `test/worker-owner-host.test.cjs` 中，正常发布、部分写入失败、目录刷盘失败、刷盘期间同名替换四个场景全部通过（含父项 **5/5**）。首轮注入同时影响了原 E2 的目录刷盘，修正注入范围后，部分轻量夹具仍在进入回执流程前发生启动失败，最终使用原生管理器替身串行验收。既有回执容量、同名文件保护及 owner 退出后的 CLI 查询回归 **5/5 PASS**。门槛与审计 **36/36 PASS**，语法和 diff 检查通过。
+- 更新命令说明及产品契约。P2 实查 **28/29**，唯一红项为八个未提交的源文件。历史归因仍为 `unattributed`，入口仍有七项阻塞。证据限本机进程和管理器替身。唯一下一步见顶部。
+
+---
+
+### 1.20 关闭故障分阶段诊断（2026-11-27，`M-P2-LOCAL-OWNER-CLOSE-DIAGNOSTICS-01`）
+
+- `src/worker-owner-maintenance.cjs` 单独记录原 E2 的 `terminalCleanupVerified`，并按固定次序列出 `e2`、`session-resources`、`operation-results`、`control-cleanup`。回执发布失败时，进程内报告追加 `receipt-publication` 与 `receiptPublished=false`，保留此前阶段和原退出事实。离线读取校验阶段与结果一致，兼容缺少新增字段的旧回执。
+- 宿主模式的 stop 在回执可核实前对客户端保持 `pending`，内部停止操作仍按原过程收尾。CLI 只凭同一请求 ID 的回执报告关闭终态，发布失败时保留原 ID 并返回未知。普通非宿主入口仍返回原 E2 操作结果。
+- 宿主定向 **13/13 PASS**，包括 E2 丢确认、资源释放、操作记录排空、入口替换、部分写入及目录刷盘故障、旧回执兼容和不一致字段拒绝。目录刷盘失败用例验证 CLI exit 2，且进程内报告保留其余各阶段成功事实。门禁和审计 **36/36 PASS**，语法和 diff 检查通过。更新命令说明及技术契约。
+- P2 实查 **28/29**，唯一红项为八个未提交的源文件。历史归因仍为 `unattributed`，入口仍有七项阻塞。证据限本机进程和管理器替身。唯一下一步见顶部。
+
+---
+
+### 1.21 本地维护 CLI 查询等待时限收口（2026-11-27，`M-P2-LOCAL-OWNER-RESULT-WAIT-01`）
+
+- 正值 `--wait-ms` 共用一次单调截止。 `scripts/owner-maintenance.cjs` 和 `src/worker-owner-maintenance.cjs` 约束描述文件验证、初次请求、轮询间隔、HTTP 读取和离线回执回退。验证超时后完成的后台读取不能补发变更。丢确认后的自动等待仅查询同一 ID。到期附 `waitTimedOut=true`，保留已核实的 `pending` 或未知和原请求 ID。默认 0 只提交一次，无自动轮询。
+- 定向 **4 个用例通过**，覆盖慢结果响应、描述文件验证延迟、丢确认后仅查原 ID、owner 退出后的回执等待与随后正常读取。首轮轻量夹具启动失败，改用原生替身后纠正测试对夹具字段的假设，以 MCP 代次和原请求 ID 核验未重放。门槛与审计回归 **36/36 PASS**，语法和 diff 检查通过。更新命令说明及产品契约。
+- P2 实查 **28/29**，唯一红项为八个未提交的源文件。历史归因仍为 `unattributed`，入口仍有七项阻塞。固定根盘点 15、旧目录 0/0、删除 0。证据限本机进程与管理器替身。唯一下一步见顶部。
+
+---
+
+### 1.22 独立等待既有维护结果（2026-11-27，`M-P2-LOCAL-OWNER-RESUME-RESULT-01`）
+
+- `scripts/owner-maintenance.cjs` 的 `--result` 接受可选 `--wait-ms 0..51000`。正值复用单调截止并且仅查询原请求，省略或设为 0 保留单次查询。已核实记录中无此请求时立即拒绝，附原 ID。等待超时时保留已核实的 pending，尚无确认时返回 unknown。
+- `src/worker-owner-maintenance.cjs` 在 socket 已关闭、描述文件尚未移除时，仅等待已经核实的原描述文件及其 inode，随后读取同一关闭回执。描述文件在 stat 和 open 之间消失时重新核验回执。替换或不可信描述文件拒绝。显式只读等待使用所给截止，普通单次回执切换仍使用原有短窗口。
+- 最终定向 **4/4 PASS**，覆盖活跃 pending 到期、重新启动 CLI 在入口关闭中间态等待、描述文件移除竞争、超过原 1.5 秒窗口后取得回执、未知 ID 及参数拒绝。首轮暴露描述文件检查与打开之间的删除竞争，修复后复测通过。入口门禁与审计 **36/36 PASS**，语法与 diff 检查通过。定向日志见 `/home/cat/.local/share/localbridge-test/tmp/.lb-regression-UTClWa/resume.tap`。
+- P2 实查 **28/29**，唯一红项为八个未提交的源文件。历史归因仍为 `unattributed`，入口仍有七项阻塞。证据限本机进程和管理器替身。唯一下一步见顶部。
+
+---
+
+### 1.23 本地维护只读查询失败诊断（2026-11-27，`M-P2-LOCAL-OWNER-READ-DIAGNOSTICS-01`）
+
+- `src/worker-owner-maintenance.cjs` 为读取错误记录固定的阶段 descriptor、receipt、connection、binding、wait，原因白名单为 unavailable、unverified、failed、expired。 `scripts/owner-maintenance.cjs` 在状态和原请求读取失败时输出 `readDiagnostic`，原 ID 与 unknown 及退出码 2 保留。pending 等待到期也附 wait/expired。只投影白名单，不输出原始异常消息、路径或凭据。
+- 定向 **3 个用例通过**，覆盖描述文件权限、响应绑定、连接故障、回执缺失，以及等待到期与关闭交界后的独立查询。首轮连接故障被离线回退归为回执核验失败，现复核同一原入口仍存在时保留 connection/failed。门禁与审计 **36/36 PASS**，语法和 diff 检查通过。更新命令说明和技术契约。
+- P2 实查 **28/29**，唯一红项为八个未提交的源文件。历史归因仍为 `unattributed`，入口仍有七项阻塞。证据限本机进程和管理器替身。唯一下一步见顶部。
+
+---
+
+### 1.24 受限本地维护集成验收（2026-11-28，`M-P2-LOCAL-OWNER-INTEGRATION-01`）
+
+- 扩展现有 `test/worker-owner-host.test.cjs`。从显式原宿主装配开始，以 CLI 查询在途作业并提交交接，独立按原 ID 等待结果，验证同一作业接续且脚本只运行一次，关闭后从索引和日志恢复原作业。子进程用例验证 CLI 和 SIGTERM 关闭后 owner 退出，仍可读取回执和归档。
+- `src/worker-owner-maintenance.cjs` 修复在线状态响应到达后原入口已关闭的竞争。客户端复核路径并核实同一关闭回执后，返回该回执的已保存状态。通过暂停在线状态复核并完整关闭宿主的定向测试验证。
+- 宿主、维护控制、作业归档及跨进程归档串行 **41/41 PASS**。关闭交界修正后完整流程定向 **1/1 PASS**。入口门禁与 P2 规则回归 **36/36 PASS**，语法与 diff 检查通过。P2 实查 **28/29**，唯一红项为八个未提交的源文件，历史归因仍为 `unattributed`，入口仍有七项阻塞。日志和审计结果见 `/home/cat/.local/share/localbridge-test/tmp/.lb-regression-KAmXzx/`。证据限本机进程和管理器替身。
+- 日常使用的剩余缺口是启动装配。`lb owner-maintenance` 要求已有原宿主提供私有描述文件，`lb start` 的显式 Worker 后端仍走独立的原型挂接。正式原生宿主目前由调用方在进程内装配。下一批先补独立的私有前台启动接线。
+
+### 1.25 私有前台启动接线（2026-11-29，`M-P2-LOCAL-OWNER-FOREGROUND-START-01`）
+
+- 新增 `scripts/owner-start.cjs`，显式接收工作区 ID、新私有状态目录、预构建 READY 目录与真实运行确认。校验 0700 目录、0600 单链接配置、Unix socket 长度和 READY 产物，从原配置读取绝对截止及授权指纹。新目录须仅有 `prototype.json`，旧会话证据保留。
+- 接入原生工厂及原宿主。就绪输出可交给维护 CLI 的描述文件路径。启动过程中收到信号会跳过就绪输出，取得原会话后等待原宿主收尾。运行中信号和维护 stop 走原终止路径。启动失败和收尾未核实以退出码 2 报告，确认关闭后退出码为 0。更新命令说明、产品契约及语法检查入口。
+- 替身管理器前台定向 **6/6 PASS**，覆盖参数确认、授权与私有状态拒绝、启动失败、就绪输出失败、CLI 和 SIGTERM 收尾、启动中 SIGINT。子进程退出后仍可按原描述文件查回执和作业。原生工厂原路径回归 **2/2 PASS**，入口、P2、ROLLOUT 与临时目录规则回归 **53/53 PASS**。`npm run check` 和 `git diff --check` 通过。
+- P2 实查 **28/29**，既有八个未提交源文件触发唯一红项，历史归因仍为 `unattributed`，入口仍有七项阻塞。真实 unit 取证见顶部。
+
+### 1.26 私有前台入口隔离真实 unit 验收（2026-11-29，`M-P2-LOCAL-OWNER-FOREGROUND-REAL-01`）
+
+- 按本次授权，在本机 systemd 245 的用户管理器中使用一次性私有工作区。首轮只读预检 **7/7**，前台就绪并可查询在线状态。验收脚本误以为 guard 应在就绪时为 `active`，因此提前按 SIGTERM 收尾。前台退出码 0，三个临时 unit 已回收，维护 CLI stop 未执行。原报告保留为 `unverified`。
+- 对照 E2 源码和首轮 journal，确认 guard 在前台就绪时处于 `activating/start`，原终止流程才发出并核验 READY。在首轮 unit 全部回收后，按原契约以新目录定向续跑一次。预检 **7/7**，**17.155 秒**交付描述文件，在线状态为 `open`。维护 CLI 以一个原请求 ID 提交一次 stop 并返回 `complete`，前台正常退出，整轮 **21.841 秒**。
+- 独立复核三个 unit 均为 `not-found`，原 systemd-v1 控制组路径均已撤销。前台 owner、MCP 子进程和三个原角色共五个进程身份均已结束。三个业务 unit 的前后快照一致。维护描述文件已移除，原路径的 `--status` 和 `--result` 均返回 `saved-owner-outcome`，原请求 ID 和原期限一致。
+- 原报告位于 `/home/cat/.local/share/localbridge-test/tmp/.lb-ns-nS5q2I/report.json`，通过报告位于 `/home/cat/.local/share/localbridge-test/tmp/.lb-ns-ReNoBo/report.json`。本批验收覆盖独立前台的真实启动与关闭。准入判定及剩余异常范围见顶部。
+- `npm run check` 与 `git diff --check` 通过。P2 实查 **28/29**，既有八个未提交源文件触发唯一红项，历史归因仍为 `unattributed`，入口仍有七项阻塞。
+
+### 1.27 原生准入设计与最小异常验收范围（2026-11-29，`M-P2-NATIVE-ADMISSION-DESIGN-01`）
+
+- 在 [原生验收复核 §5](docs/NATIVE_ACCEPTANCE_REVIEW_2026-11-27.md#5-原生准入判定与最小异常验收范围2026-11-29) 确定三个判定及责任。原 owner 在首次开放 MCP 前核对原三角色，guard 此时处于 `activating/start`。原终止流程在 claim/lease 发布后，另行核对 manager 接受 READY。项目 owner 根据独立复核和必要的 C1–C6 证据裁定产品准入。
+- 最小矩阵保留代次、调用者、组、READY 和有界终止的拒绝断言。优先真实异常候选为原 controller 单次实际提交后受控丢 ACK，待单独授权。真实同名换代、持久残留和 retained/failed 仍按证据可得性记录，保留未覆盖项。设计明确启动与 E2 的各自时钟边界、原配额和失败冻结。
+- 只读复核 C1–C4 正向 **19/19**、单 unit absent-target **20/20**，C5/C6 原报告摘要与先前独立闭合 **131/131** 一致。独立前台实机结论沿用 §1.26。本批改动为设计及计划文档。`npm run check`、`git diff --check` 通过。P2 审计 **28/29**，唯一红项为既有未提交源码，入口仍有七项阻塞。
+
+### 1.28 首次开放前的原生实时核验（2026-11-29，`M-P2-NATIVE-PREOPEN-VERIFY-01`）
+
+- `src/worker-terminal.cjs` 用原 E2 offer、执行对象及许可绑定的原生 driver，依次核验 Worker、controller 和 guard。前两者须为 `active/running`，guard 须为 `activating/start`。核验前后复查原执行仍待命。
+- `src/worker-product.cjs` 在 controller 已准备、尚未首次开放时执行核验，再检查完整授权。查询受原生装配预算、开放预算及 T 约束。失败沿用原终止权限收尾，`scripts/owner-start.cjs` 投影 `pre-open` 和固定原因。产品契约和准入复核记录同步。
+- 本机前台及原生产品集中定向 **8/9**。撤权用例原断言假定 controller 保持 prepared 且 Worker 一定需要 stop。修正断言以覆盖 watchdog 先关闭或 Worker 已退出的次序，受影响用例定向 **1/1 PASS**。最终六项拒绝用例覆盖代次、调用方与角色控制组、guard 阶段、授权及预算。正常前台启停和 E2 等待 READY 用例通过。systemd driver **67/67**、实验组合兼容 **2/2**、`npm run check` 与 `git diff --check` 通过。
+- P2 实查 **28/29**，唯一红项为九个未提交源文件，历史归因仍为 `unattributed`，入口仍有七项阻塞。新增核验的证据限管理器替身。真实丢 ACK 取证的范围见顶部。
+
+### 1.29 原 controller stop 提交后丢 ACK 的隔离实机验收（2026-11-29，`M-P2-NATIVE-STOP-ACK-REAL-01`）
+
+- 只读预检 **7/7**。RK3588 用户级 systemd 仅运行本次三个 UUID transient unit。使用现有前台管理器注入点，真实查询和内核读正常传递。**19.445 秒**交付描述文件，维护状态为 `open`。Worker、controller 为 `active/running`，guard 为 `activating/start`。
+- 现有维护 CLI 提交一个 stop 请求，原 controller 的 `systemctl --user --no-block stop` 执行一次并返回 0，随后仅对 E2 模拟回复丢失。Worker/guard 的 manager stop 均为零。E2 记录 `controller` 阶段 `WORKER_SYSTEMD_STOP_UNCERTAIN`、`status=unknown`，保留原 claim/lease，未生成核实关闭记录。维护 CLI 与前台均以退出码 2 报告未核实。原描述文件路径和原请求 ID 仍可查保存结果，唯一未核实阶段为 `e2`。
+- **41.805 秒**内独立确认三个 unit 均 `not-found`，对应控制组均已撤销，原 owner、MCP 和三角色的五个进程身份均已退出。三个业务 unit 前后快照一致。负向验收通过，原 E2 结果保留未核实。
+- 取证报告与命令记录位于 `/home/cat/.local/share/localbridge-test/tmp/.lb-ns-Wr50Sj/`。`npm run check` 与 `git diff --check` 通过。P2 实查 **28/29**，唯一红项为九个既有未提交源文件，历史归因为 `unattributed`，入口仍有七项阻塞。
+
+### 1.30 分级证据标准裁定（2026-11-29，`M-P2-NATIVE-ADMISSION-SCOPE-DECISION-01`）
+
+- 用户明确选择方案 2。[原生验收复核 §5](docs/NATIVE_ACCEPTANCE_REVIEW_2026-11-27.md) 登记三类分支各自的替身断言、实机对应证据和未覆盖状态。现有实机报告观察到原代次及控制组最终回收，丢 ACK 的原 E2 结果仍为 `unknown`。
+- 真实同名换代、持续至轮询截止的真实残留、真实 retained/failed 终态均标为未覆盖。裁定适用于证据进入独立审查，准入及发布结论保留既有门禁。
+- 对照两份原实机报告，换代、残留组及回收分支定向测试 **10/10 PASS**（含子用例）。`npm run check`、`git diff --check` 通过。P2 实查 **28/29**，唯一红项为既有未提交源码，入口仍有七项阻塞。
+
+### 1.31 C1–C6 分级证据独立审查（2026-11-29，`M-P2-NATIVE-ADMISSION-INDEPENDENT-REVIEW-01`）
+
+- [原生验收复核 §6](docs/NATIVE_ACCEPTANCE_REVIEW_2026-11-27.md) 逐项记录身份归属、终止 READY、组空与退出、owner 失效和真实维护交接的支持证据及限制。只读复核三角色正向 **19/19**、单 unit 缺失目标 **20/20（lab）**。对照原前台报告、丢 ACK 原动作记录及 claim/lease，C5/C6 报告摘要与既有 **131/131** 资源和配额复核一致。
+- 审查建议接受已证实的受限能力，保留未观察的真实同名换代、持久残留和 retained/failed，以及丢 ACK、截止篡改的原 E2 未核实。产品验收及 C2 准入各待裁定。生产代码及门禁沿用审查前版本。
+- `npm run check`、`git diff --check` 通过。P2 实查 **28/29**，唯一红项为既有未提交源码，入口仍有七项阻塞。
+
+---
+
+## 2. 近期已完成里程碑速览（2026-11-19 ~ 2026-11-22）
+
+| 日期 | Milestone | 状态 | 核心交付与边界（详情见 `docs/project_plan_backup.md`） |
+|---|---|---|---|
+| 2026-11-22 | `M-P2-LOCAL-REGRESSION-01` | 已完成盘点 | 新增 `npm run test:serial`，两轮串行全仓从 1901/1936 收敛到 1934/1937；修复权限（0600）、bwrap `/tmp` 语义、审计 CLI 契约与多类 fixture 清理 |
+| 2026-11-22 | `M-P2-ENTRY-WORKER-LIFECYCLE-01` | 已完成 | 新增共享入口生命周期 `src/worker-entry-lifecycle.cjs` 接入 `server.cjs`/`bridge.cjs`/`worker-mcp.cjs`，补齐 HTTP 监听关闭、panic、维护 detach 与 Bridge 状态，21/21 回归通过 |
+| 2026-11-22 | `M-TEST-TEMP-MIGRATION-02` | 已完成 | 测试与 scratch 迁移至 `mkTempDir(prefix)` 固定根 `~/.local/share/localbridge-test/tmp/`（116 项白名单前缀），保留 `system-tmp` 与 `credential-state` 例外并新增静态防回退 |
+| 2026-11-21 | `M-P2-PROGRESS-CONSISTENCY-01` | 已完成 | 纠偏 `entry-wiring-readiness-check.cjs` W3/W4 过度阻塞与 `native-evidence-inventory-check.cjs` 台账状态；交付 `scripts/baseline-evidence-capture.cjs` |
+| 2026-11-20 | `CHATGPT-MCP-BASELINE-ROUND2-01` | 第二轮归档 | 网页版第二轮续测 26 次调用（0 FAIL / 3 REFUSED / 10 NOT_TESTED），归档副本 `docs/CHATGPT_MCP_BASELINE_REPORT_ROUND2.md` |
+| 2026-11-19 | `M-P2-RELEASE-SCOPE-01` | 已完成 | 正式化版本 `0.5.2`（`private: true` 不变），历史材料排除出发布范围（见 `docs/RELEASE_CHECKLIST.md`），固化 R6 公开仓库前置门禁 |
+| 2026-11-19 | `M-P2-ENTRY-WORKER-OPTIN-01` | 已完成 | 按 D2/D3 新增 `src/worker-backend-optin.cjs`，三生产入口（`lb` / `bridge` / `server`）支持 local-only 显式 opt-in，失败关闭且默认仍普通 `Jobs` |
+| 2026-11-19 | `M-P2-NATIVE-C1-C4-REAL-01` | 已完成取证 | 按 D1 完成隔离三角色真实产品组合取证（`ntr-b9a8cbb80915`，19/19 独立复核）；`admitted=false` / `deploymentReady=false` 不变，不构成 C1–C4 验收通过结论 |
+
+---
+
+## 3. 后续开发路线（A→D）与跨阶段不变边界
+
+- **阶段 A（补基线取证）**：本地取证工具 `scripts/baseline-evidence-capture.cjs` 已交付；待 owner 在私有终端抓原始 `tools/list` / `_meta.localbridge.requestId` / `structuredContent.error` 及隔离工作区 J1 权限拒绝。
+- **阶段 B（Native 生命周期剩余闭环）**：`M-P2-NATIVE-STABILITY-01` 已按裁定有条件收口。C5/C6 指定取证、D2 独立前台启停、首次开放前核验、原 controller 丢 ACK 实机负向验收及 C1–C6 分级证据审查已完成。受限能力的验收结论待项目 owner 裁定。完整 Native 和截止篡改 E2 未核实保留。
+- **阶段 C（Worker 对比测试）**：第三轮网页验收与 G2 已归档，F5 核心结果通过，保留两项步骤证据缺口；后续只补缺失证据，不默认重跑整轮。
+- **阶段 D（发布收口 / ROLLOUT / P3）**：`AUTO-RESULT` 已刷新，串行全仓仍 FAIL。D2 已获本地局部开发例外，显式原 owner 日常维护入口已交付，普通服务与原生产品的启停整合、双隧道及完整客户端验收仍缺；不从本机代码通过推导新的真实 unit/公网授权或完整 ROLLOUT。发布前解决/裁定剩余失败、按 `RELEASE_CHECKLIST.md` 复核；D6 公开仍须用户单独点名。
+- **不变边界**：`admitted=false`、`deploymentReady=false`、`c1c4EvidenceClaimed=false`、默认普通 `Jobs`、`private: true`、51 秒绝对窗口与 `allowStop=false` 均保持不变；`P3` 与 `M-P2-ROLLOUT-01` 不提前实施。
+
+---
+
+## 4. 自动化审计与归因基线锚点（勿删）
+
+> 以下记录由 `scripts/p2-consistency-audit.cjs` 与 `scripts/source-change-baseline-check.cjs` 只读校验，精简计划时必须完整保留原文关键标记；各批次完整详录见 `docs/project_plan_backup.md`。
+
+- **ROLLOUT 设计决策（M-ROLLOUT-DESIGN-01）**：用户于 2026-11-10 对完整 C3-B 三角色真实窗口、放宽 51 秒上限及修改生产时间常量三项裁定为**全部否决**（三项均否），优先转向 `M-P2-ROLLOUT-01` 设计评审，不切换正式后端。
+- **D1 授权与产品语义边界**：D1 已由用户于 2026-11-19 点名授权（解除 BLOCKED 进行一次隔离 C1–C4 真实产品组合取证，产品语义保持 `admitted=false` / `deploymentReady=false`，51 秒绝对窗口未放宽，已取证但不构成 C1–C4 验收通过结论）。
+- **公开仓库前置裁定**：用户于 2026-11-19 决定**暂不公开仓库**，`private: true` 保持不变，须待 Worker 服务功能开发完毕 → ChatGPT 插件接入自定义 MCP 测试 → 确认功能一切正常后，由用户单独授权公开。
+- **生产源码改动裁定解除与归因基线**：用户已于 2026-11-19 解除既有裁定，允许提交这 7 个 src/；判定规则未改，红随提交自然消失。7 项历史归因登记批次与文件如下：
+  - `M-P2-NATIVE-STARTUP-ABORT-01`：`src/worker-native-startup-abort.cjs`、`src/worker-native-product.cjs`、`src/worker-native-startup.cjs`、`src/worker-systemd.cjs`
+  - `M-P2-ENTRY-WORKER-OPTIN-01`：`src/worker-backend-optin.cjs`、`src/server.cjs`、`src/bridge.cjs`
+- **历史连续批次编号索引（第一批至第十四批，详录见 `docs/project_plan_backup.md`）**：
+
+**2026-11-10 第一批：收尾与统一验证（已完成）。**
+**2026-11-10 第二批：遗留失败清理（已完成）。**
+**2026-11-10 第三批：工作区路径失效容错与修复闭环（M-AVAIL-01，已完成）。**
+**2026-11-10 第四批：全失效工作区启动边界与运维可见性闭环（M-AVAIL-02，已完成）。**
+**2026-11-10 第五批：实机 manager 通知接受与单元身份验收（M-P2-REAL-01，已完成）。**
+**2026-11-10 第六批：双真实 transient unit 协同与有界清理验收（M-P2-REAL-02，已完成）。**
+**2026-11-10 第七批：C3-B 真实窗口授权材料与独立证据复核（M-P2-C3B-PLAN-01，已完成）。**
+**2026-11-10 第八批：C3-B 隔离停止矩阵与期限撤权真实验收（M-P2-REAL-03，已完成）。**
+**2026-11-10 第九批：三 unit 真实身份验收与 C3-B 窗口冲突评估（M-P2-REAL-04，已完成）。**
+**2026-11-10 第十批：M-P2-ROLLOUT-01 设计评审（M-ROLLOUT-DESIGN-01，已完成）。**
+**2026-11-10 第十一批：P2 阶段性收尾与一致性审计（M-P2-CONSISTENCY-01，已完成）。**
+**2026-11-11 第十二批：M-P2-STABILITY-01 worker 登记竞争稳定性收尾（已完成）。**
+**2026-11-11 第十三批：文档纠偏（M-P2-REG-03 决策落地，已完成）。**
+**2026-11-11 第十四批：运行环境来源核查（只读，已完成）。**
