@@ -230,3 +230,29 @@ scripts/lb owner-maintenance --job <descriptor> <原jobId> --log-offset 0 --log-
 2026-11-19 后续裁定（`M-P2-RELEASE-SCOPE-01`）：用户解除 `no-production-source-changes` 既有裁定并允许提交，7 个 `src/` 变更已按显式白名单做**本地** `git commit`；审计判定规则一字未改，工作区 `src/` 干净后该检查自然变绿（`--audit` 现返回 `exit=0`）。`-dev` 版本号正式化为 `0.5.2`（`package.json`、`src/server.cjs`、`src/atspi_helper.py`），`private: true` 保持不变。历史取证评审材料不纳入发布范围，排除清单见 `docs/RELEASE_CHECKLIST.md` 第四节。**暂不公开仓库、也未推送 `origin`**：公开须等 Worker 服务功能开发完毕 → ChatGPT 插件接入自定义 MCP 服务测试 → 确认功能一切正常 → 用户单独点名授权，四者缺一不可；门槛链新增 `R6-public-repository-preconditions` 恒定阻塞、D6 决策点，审计新增第 29 项 `public-repository-preconditions`。`p2-consistency-audit --audit` 现为 **29 项**，`entry-wiring-readiness-check --check` 现为 **12 条门槛**（R5/R6 恒定阻塞），`npm run check` 清单 168 项。状态以 `PROJECT_PLAN.md` 顶部「当前」段为准。
 
 2026-11-19 新增交付物 `docs/CHATGPT_MCP_BASELINE_TEST_PROMPT.md`：给网页版 ChatGPT 的可整段复制提示词，用于在正式启用 Worker 后端之前系统验收普通 Jobs 默认路径的各项能力（A–L 共 12 组场景 + 事实附录），并冻结「Worker 接入前基线快照」供后续 Worker 测试逐项对比。owner 侧前置是隔离测试工作区、`lb coding-check` / `lb coding-start`（交互键入精确 `PUBLIC`、`--expect-review` 等于 `reviewDigest`）与自定义 MCP 连接选 No authentication；提示词本身禁止启用 Worker opt-in、禁止输出 token、禁止改权限/开公网/提交 Git，网页未展示原始字段时不得伪造服务返回值。测试**尚未执行**，其报告只是人工复核输入，不构成公开仓库授权；四道公开前置条件见 `docs/RELEASE_CHECKLIST.md` 第四节。
+
+---
+
+## 通用 Linux 观察/构建与 RK3588 硬件测试（私有 v2 工作区显式配置）
+
+以下三项扩展能力**默认全部关闭**，仅在**私有 v2 `workspaces.json`** 中显式配置后生效；公网入口（`publicReadOnly` / `publicIngress`）、短期 Coding 窗口与实验性 Worker 路径均不注册：
+
+- **`linuxObservation`**：启用 `list_capabilities`、`inspect_environment`、`query_diagnostics`（需在修改配置后重新初始化 MCP 会话）。示例：`{"hostObserve":true,"sources":[{"id":"app","unit":"example.service","manager":"system","status":true,"journal":true}]}`。
+- **`buildProfiles`**：启用 `run_build`（独立于 `commands` / Bash，断网沙箱构建并生成 `receipt.json`）。管理员须在工作区预建 `requiredUid` 所有的 `0700` 输出目录。
+- **`hardwareTests`**：启用一体化 `run_hardware_test`（支持 `v4l2` / `rknn` / `rga` 逻辑设备、场景与 ISO 期限授权），作业以 `hw-` 前缀复用 `get_command_output` / `list_commands` / `cancel_command`，并在 `list_capabilities` 中追踪 `not_tested` / `verified` / `expired` 状态。
+
+### RK3588 硬件适配器显式 opt-in 环境变量（默认关闭）
+
+默认启动服务时不挂载真实硬件适配器，任何 `run_hardware_test` 请求均 fail-closed 返回 `HARDWARE_ADAPTER_UNAVAILABLE`。仅在非公网、非 Worker 模式下同时设置下列环境变量时才启用受控 RK3588 适配器接线（`src/rk3588-hardware-optin.cjs`）：
+
+```bash
+LOCALBRIDGE_RK3588_HARDWARE=1 \
+LOCALBRIDGE_RK3588_HARDWARE_ACK=I_UNDERSTAND_RK3588_HARDWARE_ACCESS \
+LOCALBRIDGE_RK3588_HARDWARE_KINDS=v4l2,rknn,rga \
+node src/server.cjs
+```
+
+- 缺失或错误 ACK 拒绝启动（`RK3588_HARDWARE_ACK_REQUIRED`）；
+- 与公网入口组合拒绝启动（`RK3588_HARDWARE_PUBLIC_REFUSED`）；
+- 与实验性 Worker 后端组合拒绝启动（`RK3588_HARDWARE_WORKER_REFUSED`）。
+- 许可协议见仓库根目录 [LICENSE](../LICENSE)（MIT）。

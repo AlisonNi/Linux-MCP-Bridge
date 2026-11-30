@@ -1,8 +1,8 @@
 # LocalBridge Linux / RK3588
 
-> **开发版（development / reference implementation）**：在 Linux aarch64 开发板（RK3588）上，把指定的项目目录以 MCP（Model Context Protocol）方式安全地暴露给远程 AI 编码助手。Coding 优先，桌面控制为可选能力。
+> **开发版（development / reference implementation）**：在 Linux aarch64 开发板（RK3588）上，把指定的项目目录以 MCP（Model Context Protocol）方式安全地暴露给远程 AI 编码助手。覆盖**基础 Coding MCP**、**通用 Linux 观察/诊断/构建 MCP** 与 **Embedded Linux（RK3588）硬件测试 MCP** 三大基础方向；所有扩展能力默认关闭，默认普通 Jobs（实验性 Worker 仅显式 opt-in）。
 
-**English abstract:** A workspace-scoped MCP bridge for Linux aarch64 (RK3588). It serves a per-workspace token-authenticated Streamable HTTP MCP endpoint on `127.0.0.1:6793`, with optional Cloudflare Quick/Named Tunnel or Tailscale Funnel transport. It provides file search, paged reads, version-checked writes, read-only Git operations, sandboxed command execution, and optional X11 + AT-SPI desktop control. The default bind is loopback; web clients that send an `Origin` header are rejected by design.
+**English abstract:** A workspace-scoped MCP bridge for Linux aarch64 (RK3588) covering three foundational tracks: (1) Coding MCP (file search, paged reads, version-checked writes/patches, read-only Git, sandboxed command execution, optional X11 + AT-SPI desktop control), (2) General Linux MCP (opt-in bounded host observation, restricted systemd unit status/journal diagnostics, and sandboxed build profiles with ELF/receipt verification), and (3) Embedded Linux / RK3588 MCP (opt-in isolated V4L2/RKNN/RGA hardware test boundary, unified capability discovery, and fail-closed hardware adapter opt-in). Serves a per-workspace token-authenticated Streamable HTTP MCP endpoint on `127.0.0.1:6793` with optional Cloudflare Tunnel or Tailscale Funnel transport. Default execution uses ordinary Jobs; experimental Worker backend and RK3588 hardware adapters are strictly opt-in and off by default.
 
 ---
 
@@ -69,6 +69,17 @@ LocalBridge 是一个**工作区级**的 MCP 网桥服务：
 
 - Cloudflare Quick Tunnel（地址随机变化）、Named Tunnel（固定 HTTPS）与 Tailscale Funnel（固定 `*.ts.net` 主机名）三种模式。
 - 公网启动前执行路径/权限预检并需键入 `PUBLIC` 确认；公开期限 1–72 小时（默认 12），到期服务自动停止；`panic` 可立即全断。
+
+**通用 Linux 观察、诊断与构建（默认关闭，仅私有 v2 工作区显式启用）**
+
+- **只读观察与受限诊断**：在私有 v2 工作区配置 `linuxObservation` 后启用 `list_capabilities`、`inspect_environment`、`query_diagnostics`，提供有界系统快照以及白名单 unit 的状态与当前启动日志（正文默认关闭，公网与 Worker 路径不注册）。
+- **构建 Profile 与产物身份**：在私有 v2 工作区配置 `buildProfiles` 后启用 `run_build`（独立于 Bash），在断网 `bubblewrap` 沙箱中执行 `configure`/`build`/`test`，输出带源码/Profile 摘要与 ELF 架构校验的 `receipt.json`，复用 `get_command_output` / `list_commands` / `cancel_command`。
+
+**Embedded Linux / RK3588 硬件测试边界（默认关闭，显式 opt-in）**
+
+- **一体化 `run_hardware_test`**：在私有 v2 工作区配置 `hardwareTests` 后启用 `run_hardware_test`，统一调度 V4L2、RKNN、RGA 逻辑设备与场景授权，复用 `hw-*` 作业查询/取消及锁组互斥/未确认清理冻结（`DEVICE_QUARANTINED`）。
+- **统一能力发现**：`list_capabilities` 与 `workspace_info` 区分 `support`、`access` 与实时 `verification`（`not_tested` / `verified` / `expired`）。
+- **Fail-closed 硬件适配器开关**：默认不挂载真实硬件适配器（调用返回 `HARDWARE_ADAPTER_UNAVAILABLE`）；仅在非公网、非 Worker 路径下显式设置 `LOCALBRIDGE_RK3588_HARDWARE=1` 与 `LOCALBRIDGE_RK3588_HARDWARE_ACK=I_UNDERSTAND_RK3588_HARDWARE_ACCESS` 才启用受控适配器接线，详见 [docs/COMMANDS.md](docs/COMMANDS.md)。
 
 **桌面控制（可选）**
 

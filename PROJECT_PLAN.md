@@ -2,7 +2,7 @@
 
 > 本页保留开发断点、近期证据和实施顺序。如需查询较久远的开发记录，请查阅 [docs/project_plan_backup.md](docs/project_plan_backup.md)。[2026-11-30 精简前快照](docs/project_plan_backup.md#2026-11-30-计划精简前快照)包含原计划全文和原节号。
 
-**2026-11-30 当前：已完成当前工作区的本地分类提交收口与审计门禁复核（§1.11，仅本地提交未推送）。** P2 一致性审计恢复 **29/29 全绿**，源码归因基线未提交 `src/` 归零，入口门禁由 7 项收窄至仅剩 5 项需 owner 裁定/推送/公开的阻塞项。当前聚焦 RK3588 平台，批次 1–4 均已闭合。默认普通 Jobs，`admitted=false`、`deploymentReady=false`、`c1c4EvidenceClaimed=false`、`allowStop=false`、`private: true` 和 51 秒绝对窗口维持既有边界。`M-P2-NATIVE-01` 尚未完成，隔离实机验证不构成 C2 准入结论。ROLLOUT/P3 继续按现有门禁推进。
+**2026-11-30 当前：已完成工程收口（RK3588 硬件适配器显式 opt-in 接线、三大方向文档更新与 MIT `LICENSE`）并记录产品与发布裁定（§1.12，仅本地提交未推送）。** P2 一致性审计维持 **29/29 全绿**。下一步待补完 ChatGPT 网页端自定义 MCP 实测后，按用户裁定将原 `main` 重命名为 `basic`，并以“默认普通 Jobs + 实验性 opt-in Worker”形态推送公开至 `main`（不行则 `master`）。当前默认普通 Jobs，`admitted=false`、`deploymentReady=false`、`c1c4EvidenceClaimed=false`、`allowStop=false`、`private: true` 和 51 秒绝对窗口维持既有边界。`M-P2-NATIVE-01` 尚未完成，隔离实机验证不构成 C2 准入结论。ROLLOUT/P3 继续按现有门禁推进。
 
 ## 1. 近期状态与证据
 
@@ -97,6 +97,13 @@ node --test --test-concurrency=1 test/{server,mcp-feedback,command-policy,files,
   - 本笔 `docs(plan)`: 同步 `PROJECT_PLAN.md` 与 `docs/project_plan_backup.md`（2 文件）
 - **提交前测试与审计复核**：提交前 Worker/Owner/Native 8 文件串行复测 **108/109 通过**，唯一失败为既有 `test/worker-native-product.test.cjs:138`（`native pre-open refuses revoked authorization after registration`）时序波动（两次复现分别报 `UNVERIFIED` 与 `undefined`，属既有历史波动，非本批 RK3588 回归）。代码提交后复核：`p2-consistency-audit --audit` 恢复 **29/29 全绿**（`exit 0`）；`source-change-baseline-check --baseline` 报告 `sourceChanges: 0`、`unregistered: 0`；`entry-wiring-readiness-check --check` 在工作区清空后仅余 5 项需 owner 裁定/推送/公开的阻塞门禁（`W1`、`W2`、`W5`、`R5`、`R6`）。`private: true` 与各项安全/准入边界保持不变，未执行 `git push`。
 
+### 1.12 工程收口与首版公开发布裁定（2026-11-30）
+
+- **RK3588 硬件适配器显式 opt-in 接线**：新增 [`src/rk3588-hardware-optin.cjs`](src/rk3588-hardware-optin.cjs) 并在 [`src/server.cjs`](src/server.cjs) 的 `start()` 中薄接线。默认关闭（返回 `null`，`run_hardware_test` 维持 fail-closed `HARDWARE_ADAPTER_UNAVAILABLE`）；仅在非公网、非 Worker 模式下同时设置 `LOCALBRIDGE_RK3588_HARDWARE=1` 与精确 `LOCALBRIDGE_RK3588_HARDWARE_ACK=I_UNDERSTAND_RK3588_HARDWARE_ACCESS` 才启用受控适配器工厂。
+- **三大方向文档与开源许可**：更新 [`README.md`](README.md) 与 [`docs/COMMANDS.md`](docs/COMMANDS.md)，完整覆盖基础 Coding MCP、通用 Linux 观察/诊断/构建 MCP 与 Embedded Linux（RK3588）硬件测试 MCP 三大方向及所有默认关闭/显式 opt-in 边界；仓库根目录新增 MIT [`LICENSE`](LICENSE)。
+- **产品与发布裁定记录**：用户于 2026-11-30 确认首版公开发布形态为**默认普通 Jobs + 实验性 opt-in Worker**；待补完 **ChatGPT 网页端自定义 MCP 实测**确认一切正常后，将原 `main` 分支重命名为 `basic`，再把当前三大方向 + 默认普通 Jobs/实验性 Worker 形态推送至 `main`（不行则 `master`）。本轮因网页端实测尚未执行，**暂未重命名分支、未改 `private: true`、未执行 `git push`**。
+- **验证**：[opt-in 用例](test/rk3588-hardware-optin.test.cjs)（3/3）与 `rk3588-unified-hardware`/`hardware-mcp`/`server` 合计 **11/11 通过**，`npm run check` 与 `git diff --check` 通过，本地提交后 `p2-consistency-audit --audit` 维持 **29/29 全绿**。
+
 ## 2. 三方向架构与实施顺序
 
 三方向共用 MCP 鉴权、工作区、工具契约、作业查询与审计。采用 **能力 Profile + 内置适配器 + 独立设备 Broker**。Profile 控制部署可供能力，工作区授权限定可调用动作，探测和实测各自给出证据。
@@ -124,7 +131,7 @@ node --test --test-concurrency=1 test/{server,mcp-feedback,command-policy,files,
 - **A/C · 客户端证据**：仅补原始 MCP 协议字段、隔离拒绝和 F5 两项快照缺口。已有报告见 §1，旧计划 §1.6 的取证细节见[归档](docs/project_plan_backup.md#2026-11-30-计划精简前快照)。
 - **B · Native**：owner 先裁定是否接受已复核的受限验收范围。C2 产品准入另行裁定。保留 E2 未核实与分级证据。旧计划 §1.11、§1.13、§1.26、§1.29、§1.31 的材料见[归档](docs/project_plan_backup.md#2026-11-30-计划精简前快照)。
 - **D · 发布**：D2 局部例外限受限本机 owner 路径。正式入口整合、双隧道与完整客户端验收继续按既有门禁推进。解决或裁定历史全仓失败后再按发布清单复核。真实 unit、公网、生产后端选择、推送与公开分别授权。
-- **架构路线交接**：当前仅聚焦 RK3588 平台，批次 1–4 含真机 V4L2/RKNN/RGA 验收、双宿主账户部署、统一能力发现/一体化 MCP 闭环与本地提交收口（§1.1–1.11）均已闭合，工作区干净、P2 审计 **29/29**；批次 5（RK3568 等多平台扩展）暂缓。下一步可按需：① 排查/收敛历史串行全仓回归遗留及 `worker-native-product.test.cjs:138` 时序波动；② 由 owner 逐项裁定剩余 5 项入口/发布门禁（`W1`/`W2`/`W5`/`R5` 推送/`R6` 公开）。
+- **架构路线交接**：工程收口（§1.12）已完成，工作区干净、P2 审计 **29/29**。下一步由 owner 补完 ChatGPT 网页端自定义 MCP 实测（参考 `docs/CHATGPT_MCP_BASELINE_TEST_PROMPT.md`）；确认功能一切正常后，按 2026-11-30 裁定执行原 `main → basic` 重命名、解除 `private: true` 并将当前形态推送公开至 `main`（或 `master`）。
 
 ## 4. 自动化审计与归因基线锚点（勿删）
 

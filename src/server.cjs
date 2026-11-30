@@ -29,6 +29,7 @@ const { describeCommandRecovery } = require('./command-recovery.cjs');
 const { registerLinuxTools } = require('./linux-observation.cjs');
 const { BuildJobs, buildInput } = require('./build.cjs');
 const { HardwareTestJobs, hardwareTestInput } = require('./hardware-test.cjs');
+const { resolveRk3588HardwareAdapter } = require('./rk3588-hardware-optin.cjs');
 const VERSION = '0.5.2';
 
 function makeServer(workspace, active, audit, jobs, owner, desktop, runtimeInstanceId, getAccessWindow, allowLinux, builds, hardware) {
@@ -494,8 +495,9 @@ async function start({ configPath = process.env.LOCALBRIDGE_CONFIG_PATH, auditPa
   await audit.checkLocation(workspaces.map(w => w.root));
   await audit.record({ event: 'bridge.starting' });
   const publicWorkspace = workspaces.find(w => w.publicReadOnly) || null;
+  const hardwareAdapterFactory = resolveRk3588HardwareAdapter({ publicIngress, publicWorkspace, commandBackend });
   const bridge = createApp({ ...appOptions({ configPath: effectiveConfig, audit, auditPath,
-    getServiceDeadline, publicWorkspace, commandBackend }), publicIngress });
+    getServiceDeadline, publicWorkspace, commandBackend }), publicIngress, hardwareAdapterFactory });
   let http;
   try {
     http = await new Promise((resolve, reject) => {
