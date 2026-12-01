@@ -3,7 +3,7 @@
 const path = require('node:path');
 const { z } = require('zod');
 const { openNativeWorkerState } = require('./worker-submission.cjs');
-const { startWorkerMcp } = require('./worker-mcp.cjs');
+const { startNativeProductMcp } = require('./worker-mcp.cjs');
 const { OFFER, readPrivate, offerSchema, secretHash, createProductScope, key } = require('./worker-product-scope.cjs');
 const { processIdentity } = require('./worker-prototype.cjs');
 const { probeProductMcp } = require('./worker-product-wire.cjs');
@@ -18,7 +18,7 @@ async function childMain(directory) {
       // MCP child replacement succeeded; the owner re-verifies scope, port and
       // child identity before reporting `open`.
       const result = instance ? await (kind === 'handoff' ? instance.maintenanceHandoff() : instance.stop()) : { verified: true };
-      send({ type: 'finished', operationId, verified: result.verified === true, detached: result.detached === true });
+      send({ type: 'finished', operationId, verified: result.verified === true || result.appDetached === true, detached: result.detached === true });
       process.exitCode = 0;
     } catch { send({ type: 'failed', operationId }); process.exitCode = 1; }
     finally { if (process.connected) process.disconnect(); }
@@ -39,11 +39,11 @@ async function childMain(directory) {
       if (secretHash(message.secret) !== offer.childSecretHash) throw new Error('DENIED'); secret = message.secret;
       const check = createProductScope(registry, offer, 'child'), config = await check();
       failureStep = 'child-start';
-      instance = await startWorkerMcp({ configPath: path.join(directory, 'prototype.json'), socketPath: path.join(directory, 'worker.sock'),
-        expectedRuntimeInstanceId: registry.context.workerRuntimeInstanceId, until: offer.deadline, port: message.port });
+      instance = await startNativeProductMcp({ registry, port: message.port });
       if (ending) { await instance.stop(); return; }
       failureStep = 'child-verify';
-      await check(); const info = await probeProductMcp(instance.port, config.workspace, offer.deadline, registry.context.workerRuntimeInstanceId);
+      await check(); const info = await probeProductMcp(instance.port, config.workspace, offer.deadline,
+        registry.context.workerRuntimeInstanceId, instance.backend.generationId);
       send({ type: 'ready', operationId: message.operationId, ...info, processIdentity: key(await processIdentity()) });
       timer = setInterval(() => {
         if (ending || poll) return;

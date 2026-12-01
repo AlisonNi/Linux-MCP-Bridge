@@ -6,7 +6,7 @@ const fs = require('node:fs/promises');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const { openInstanceRegistry, createInstanceManager, ROLES } = require('../src/worker-instances.cjs');
-const { createSystemdInstanceDriver } = require('../src/worker-systemd.cjs');
+const { createSystemdInstanceDriver, createNativeExitObserver } = require('../src/worker-systemd.cjs');
 const { processIdentity } = require('../src/worker-prototype.cjs');
 const missing = () => { throw Object.assign(new Error('fixture missing'), { code: 'ENOENT' }); };
 async function fixture(t, hierarchy = 'systemd-v1', selfRole = null) {
@@ -86,6 +86,132 @@ async function fixture(t, hierarchy = 'systemd-v1', selfRole = null) {
   f.native = options => createInstanceManager({ registry, driver: f.driver({ allowStop: true, ...options }) });
   return f;
 }
+
+async function exitObserverFixture(t, owner) {
+  const f = await fixture(t, 'unified-v2');
+  const { hash, key } = require('../src/worker-product-scope.cjs');
+  const write = (name, value) => fs.writeFile(path.join(f.directory, name), JSON.stringify(value), { mode: 0o600 });
+  const launch = { owner: key(owner || await processIdentity()), launchId: crypto.randomUUID() };
+  const generations = f.generations();
+  await write('launch-owner.json', launch);
+  await write('launch-status.json', { launchId: launch.launchId, generations });
+  await write('native-product-v1.json', { version: 1, mode: 'native-product-v1', contextHash: hash(f.context),
+    launchHash: hash(launch), generations, capabilityHash: 'a'.repeat(64), transportDirectory: path.join(f.directory, 'transport'),
+    cleanupMs: 60000, guardStartupSlackMs: 5000, observationMs: 70000 });
+  for (const [role, entry] of Object.entries(f.entries)) {
+    Object.assign(f.state.get(entry.unit).props, { SubState: 'running', Type: role === 'guard' ? 'notify' : 'exec',
+      NotifyAccess: role === 'guard' ? 'main' : 'none', TimeoutStartUSec: '5s',
+      InactiveExitTimestampMonotonic: '100', ActiveEnterTimestampMonotonic: '101' });
+    await write('native-' + role + '-request.json',
+      role === 'worker' ? { runtimeMaxUs: 1800000000 } : { runtimeUs: role === 'guard' ? 60000000 : 1800000000 });
+  }
+  const observer = await createNativeExitObserver({ registry: f.registry, command: f.command, readText: f.readText, readdir: f.readdir });
+  return { f, observer, write };
+}
+
+test('native exit observer distinguishes a retained terminal from a collected unit without changing E2 records', async t => {
+  const { f, observer, write } = await exitObserverFixture(t);
+  const unit = f.entries.controller.unit, state = f.state.get(unit);
+  const original = { executionId: crypto.randomUUID(), status: 'unknown' };
+  await write('terminal-result-v1.json', original);
+  assert.deepEqual(Object.keys(observer), ['observe']);
+  await assert.rejects(observer.observe('arbitrary.service'), { code: 'WORKER_SYSTEMD_SCOPE_REFUSED' });
+  assert.equal(f.calls.length, 0);
+  const group = f.mount + f.entries.controller.observed.controlGroup;
+  state.alive = false;
+  Object.assign(state.props, { ActiveState: 'failed', SubState: 'failed', MainPID: '0' });
+  f.readHook = file => file === group + '/cgroup.events' ? 'populated 0\nfrozen 0\n' : undefined;
+  const retained = await observer.observe('controller');
+  assert.equal(retained.exitVerified, true);
+  assert.equal(retained.before.ActiveState, 'failed');
+  assert.deepEqual(retained.before, retained.after);
+  assert.deepEqual([retained.processBefore, retained.processAfter, retained.groupState, retained.populated], ['exited', 'exited', 'empty', 0]);
+  assert.equal(retained.generationId, f.entries.controller.generationId);
+
+  state.exists = false;
+  Object.assign(state.props, { LoadState: 'not-found', ActiveState: 'inactive', SubState: 'dead', InvocationID: '', ControlGroup: '' });
+  f.readHook = file => { if (file === group + '/cgroup.procs') return missing(); };
+  f.listHook = dir => { if (dir === group) return missing(); };
+  const collected = await observer.observe('controller');
+  assert.equal(collected.exitVerified, true);
+  assert.equal(collected.before.LoadState, 'not-found');
+  assert.equal(collected.groupState, 'absent');
+  assert.equal(f.calls.length, 4);
+  assert.ok(f.calls.every(c => c.args[1] === 'show' && c.args[2] === unit));
+  assert.ok(f.calls.every(c => c.options.signal instanceof AbortSignal));
+  assert.deepEqual(await f.registry.read('terminal-result-v1.json'), original);
+  assert.equal(await f.registry.read('terminal-closed-v1.json'), null);
+  assert.equal(await f.registry.read('lease.json'), null);
+});
+
+test('native exit observer preserves uncertainty for residual, replacement and unreadable observations', async t => {
+  const { f, observer } = await exitObserverFixture(t);
+  const expected = f.entries.controller.observed, state = f.state.get(expected.unit), group = f.mount + expected.controlGroup;
+  state.alive = false;
+  Object.assign(state.props, { ActiveState: 'inactive', SubState: 'dead', MainPID: '0' });
+  f.listHook = dir => dir === group ? [{ name: 'nested', isDirectory: () => true, isSymbolicLink: () => false }] : undefined;
+  f.readHook = file => file === group + '/nested/cgroup.procs' ? '711000\n' : undefined;
+  const residual = await observer.observe('controller');
+  assert.deepEqual([residual.outcome, residual.exitVerified, residual.groupState], ['present', false, 'populated']);
+  for (const errorCode of ['EACCES', 'EIO']) {
+    f.readHook = file => {
+      if (file === group + '/nested/cgroup.procs') throw Object.assign(new Error('private fixture text'), { code: errorCode });
+    };
+    const unreadable = await observer.observe('controller');
+    assert.deepEqual([unreadable.outcome, unreadable.exitVerified, unreadable.groupFailure], ['unverified', false, errorCode]);
+    assert.equal(JSON.stringify(unreadable).includes('private fixture text'), false);
+  }
+  f.listHook = null;
+  f.readHook = file => file.endsWith('/mountinfo') ? '' : undefined;
+  const hierarchy = await observer.observe('controller');
+  assert.deepEqual([hierarchy.outcome, hierarchy.exitVerified, hierarchy.groupFailure], ['unverified', false, 'UNVERIFIED']);
+  f.readHook = file => file === group + '/cgroup.events' ? 'populated 1\n' : undefined;
+  const changed = await observer.observe('controller');
+  assert.deepEqual([changed.exitVerified, changed.populated, changed.code], [false, 1, 'WORKER_SYSTEMD_SNAPSHOT_CHANGED']);
+  f.readHook = null;
+  state.props.InvocationID = 'f'.repeat(32);
+  const replacement = await observer.observe('controller');
+  assert.deepEqual([replacement.outcome, replacement.exitVerified, replacement.code], ['unverified', false, 'WORKER_SYSTEMD_GENERATION_CHANGED']);
+  assert.ok(f.calls.every(c => c.args[1] === 'show' && c.args[2] === expected.unit));
+});
+
+test('native exit observer can verify the pinned role after owner exit, but refuses manifest drift', async t => {
+  const { spawn } = require('node:child_process'), { once } = require('node:events');
+  const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' });
+  const exit = once(child, 'exit');
+  t.after(async () => { if (child.exitCode === null && child.signalCode === null) child.kill('SIGTERM'); await exit; });
+  await once(child, 'spawn');
+  const { f, observer, write } = await exitObserverFixture(t, await processIdentity(child.pid));
+  child.kill('SIGTERM'); await exit;
+  const state = f.state.get(f.entries.controller.unit);
+  state.alive = false;
+  Object.assign(state.props, { ActiveState: 'inactive', SubState: 'dead', MainPID: '0' });
+  assert.equal((await observer.observe('controller')).exitVerified, true);
+  const manifest = await f.registry.read('native-product-v1.json');
+  await write('native-product-v1.json', { ...manifest, capabilityHash: 'b'.repeat(64) });
+  const refused = await observer.observe('controller');
+  assert.deepEqual([refused.outcome, refused.exitVerified, refused.code], ['unverified', false, 'WORKER_SYSTEMD_SCOPE_REFUSED']);
+  assert.equal(f.calls.length, 2);
+});
+
+test('native exit observer discards timed-out work before dispatching a late show', async t => {
+  const { f, observer } = await exitObserverFixture(t);
+  let release, unblock;
+  const held = new Promise(resolve => { release = resolve; });
+  const entered = new Promise(resolve => { unblock = resolve; });
+  f.readHook = async file => {
+    if (!file.endsWith('/boot_id')) return;
+    unblock(); await held;
+  };
+  const pending = observer.observe('controller');
+  await entered;
+  const timedOut = await pending;
+  assert.equal(timedOut.code, 'WORKER_SYSTEMD_TIMEOUT');
+  assert.equal(timedOut.exitVerified, false);
+  release();
+  await new Promise(resolve => setTimeout(resolve, 30));
+  assert.equal(f.calls.length, 0);
+});
 
 test('native driver: rejects forged registries and disables stop before any native access by default', async t => {
   assert.throws(() => createSystemdInstanceDriver({ registry: { inspect() {} } }), /OPTIONS_INVALID/);
@@ -247,6 +373,16 @@ test('native driver: inactive cleared InvocationID requires old process gone and
   assert.equal((await f.driver().inspect(e)).unit, null);
   s.residual = true;
   await assert.rejects(f.driver().inspect(e), /GENERATION_CHANGED/);
+  assert.ok(f.calls.every(c => c.args[1] === 'show'));
+});
+
+test('native driver: a matching InvocationID without a manager cgroup cannot authorize a residual stop', async t => {
+  const f = await fixture(t), e = f.entries.worker.observed, state = f.state.get(e.unit);
+  const manager = f.native(), lease = await manager.acquire(f.generations());
+  state.alive = false; state.residual = true;
+  Object.assign(state.props, { ActiveState: 'failed', MainPID: '0', ControlGroup: '' });
+  await assert.rejects(f.driver().inspect(e), { code: 'WORKER_SYSTEMD_GROUP_UNVERIFIED' });
+  await assert.rejects(manager.stop('worker', lease), /GROUP_UNVERIFIED|ACTION_UNCERTAIN/);
   assert.ok(f.calls.every(c => c.args[1] === 'show'));
 });
 

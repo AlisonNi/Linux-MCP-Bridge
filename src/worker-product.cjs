@@ -22,7 +22,7 @@ const fail = () => { throw new Error('WORKER_PRODUCT_UNVERIFIED'); };
 const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
 const failureStep = value => ['child-close', 'child-ready', 'child-scope', 'child-start', 'child-verify', 'scope'].includes(value) ? value : 'scope';
 const readonly = value => { for (const child of Object.values(value)) if (child && typeof child === 'object') readonly(child); return Object.freeze(value); };
-async function startLocalProductSession({ registry, execution, permit, startupBudget = () => Infinity } = {}) {
+async function startLocalProductSession({ registry, execution, permit, startupBudget = () => Infinity } = {}, startup) {
   const origin = Date.now(), mono = process.hrtime.bigint();
   const scope = await inspectTerminalProductExecution(registry, execution, permit);
   const native = isNativeTerminalExecution(registry, execution, permit);
@@ -123,7 +123,10 @@ async function startLocalProductSession({ registry, execution, permit, startupBu
     await live(child.processIdentity);
     const proc = await fs.readFile('/proc/' + child.processIdentity.pid + '/status', 'utf8');
     if (Number(proc.match(/^PPid:\s+(\d+)/m)?.[1]) !== offer.roles.controller.pid) fail();
-    const config = await check(), info = await probeProductMcp(child.port, config.workspace, offer.deadline, registry.context.workerRuntimeInstanceId);
+    const config = await check();
+    const workerGenerationId = (await registry.inspect()).entries.find(e => e.role === 'worker' && e.state === 'bound')?.generationId;
+    if (!workerGenerationId) fail();
+    const info = await probeProductMcp(child.port, config.workspace, offer.deadline, registry.context.workerRuntimeInstanceId, workerGenerationId);
     if (info.runtimeInstanceId !== child.runtimeInstanceId) fail();
     port = child.port; return { phase: 'open', ...info, mcpProcessIdentity: child.processIdentity, epoch: child.epoch,
       sessionId: offer.sessionId, handoffSemantics: OWNER_HANDOFF_SEMANTICS, experimental: true, deploymentReady: false };
@@ -195,7 +198,13 @@ async function startLocalProductSession({ registry, execution, permit, startupBu
   } catch (error) {
     let controllerPhase;
     try { controllerPhase = (await readPrivate(registry.directory, STATE)).phase; } catch { /* No raw errors. */ }
-    await stop('stop');
+    // The original stop latch owns cleanup once the session can close its child.
+    // Its completion also records a failed archive FD release without masking
+    // the failure that brought us here.
+    startup.close = async () => {
+      try { await stop('stop'); } catch { /* Completion preserves the result. */ }
+      return completion;
+    };
     throw Object.assign(new Error('WORKER_PRODUCT_UNVERIFIED'), { productStage: stage, causeCode: /^WORKER_[A-Z_]+$/.test(error.code || error.message) ? error.code || error.message : 'UNVERIFIED', ...(transportObservation ? { transportObservation } : {}), ...(error.productFailureStage ? { productFailureStage: error.productFailureStage } : {}),
       ...(['prepared', 'preparing', 'open', 'terminal', 'closed', 'unverified', 'detached'].includes(controllerPhase) ? { controllerPhase } : {}) });
   }
@@ -311,18 +320,42 @@ async function discardPrepared(options) {
   let scope;
   try { scope = await inspectTerminalProductExecution(registry, execution, permit); } catch { return; }
   // Only the ORIGINAL, still-unused in-process capability; never reconstruct or retry E2.
+  let terminal;
   try {
-    const result = Date.now() >= Date.parse(registry.context.deadline) ? await execution.expire(permit) :
+    terminal = Date.now() >= Date.parse(registry.context.deadline) ? await execution.expire(permit) :
       await execution.run(permit, { executionId: execution.executionId, eventId: crypto.randomUUID(), reason: 'stop' });
-    if (result.status !== 'stopped') return;
-    const end = Math.min(Date.now() + (isNativeTerminalExecution(registry, execution, permit) ? 5000 : 1500), Date.parse(registry.context.deadline) + policy.observationMs);
-    while (!await gone(key(scope.binding.guard.processIdentity))) { if (Date.now() >= end) return; await pause(20); }
-    await execution.observeClosed(permit);
+    if (terminal.status === 'stopped') {
+      const end = Math.min(Date.now() + (isNativeTerminalExecution(registry, execution, permit) ? 5000 : 1500), Date.parse(registry.context.deadline) + policy.observationMs);
+      while (!await gone(key(scope.binding.guard.processIdentity))) {
+        if (Date.now() >= end) return { result: { terminal } };
+        await pause(20);
+      }
+      terminal = await execution.observeClosed(permit);
+      return { result: { phase: terminal.verified ? 'closed' : 'unverified', terminal }, resourceCleanupVerified: true };
+    }
   } catch { /* Preserve unknown original outcome; never retry. */ }
+  return { result: { terminal } };
 }
 async function createLocalProductSession(options) {
-  try { return await startLocalProductSession(options); }
-  catch (error) { if (options) await discardPrepared(options); throw error; }
+  const startup = { close: () => discardPrepared(options) };
+  try { return await startLocalProductSession(options, startup); }
+  catch (error) {
+    if (!options) throw error;
+    const cleanup = await startup.close();
+    if (!isNativeTerminalExecution(options.registry, options.execution, options.permit)) throw error;
+    const terminal = cleanup?.result?.terminal;
+    const resourceCleanupVerified = cleanup?.resourceCleanupVerified === true;
+    const verified = resourceCleanupVerified && cleanup.result.phase === 'closed' &&
+      terminal?.verified === true && terminal?.released === true;
+    Object.defineProperty(error, 'startupCleanup', { enumerable: true, value: Object.freeze({
+      phase: verified ? 'closed' : 'unverified', verified, resourceCleanupVerified,
+      terminalStatus: ['stopped', 'unknown', 'not-started'].includes(terminal?.status) ? terminal.status : 'unverified',
+      controllerExitVerified: terminal?.controllerExitVerified === true,
+      workerExitVerified: terminal?.workerExitVerified === true,
+      guardExitVerified: terminal?.guardExitVerified === true
+    }) });
+    throw error;
+  }
 }
 async function prepareLocalProductSession(options) {
   const start = process.hrtime.bigint(), wall = Date.now();

@@ -15,8 +15,10 @@ const commandRecoverySchema = z.object({
   automaticReplay: z.literal(false)
 }).strict().describe('Advisory backend recovery contract, not permission or proof that a job is alive. Maintenance survival requires an explicit local handoff within the original authorization. Recovered results never imply recovered processes.');
 
-function describeCommandRecovery({ workerPrototype, executionRuntimeInstanceId, commandsEnabled, archiveEnabled, archiveAvailable } = {}) {
-  if ([workerPrototype, commandsEnabled, archiveEnabled, archiveAvailable].some(value => typeof value !== 'boolean') ||
+function describeCommandRecovery({ workerPrototype, explicitMaintenanceHandoff = workerPrototype,
+  executionRuntimeInstanceId, commandsEnabled, archiveEnabled, archiveAvailable } = {}) {
+  if ([workerPrototype, explicitMaintenanceHandoff, commandsEnabled, archiveEnabled, archiveAvailable].some(value => typeof value !== 'boolean') ||
+      explicitMaintenanceHandoff && !workerPrototype ||
       archiveAvailable && !archiveEnabled || !z.string().uuid().safeParse(executionRuntimeInstanceId).success)
     throw new Error('COMMAND_RECOVERY_OPTIONS_INVALID');
   return {
@@ -24,7 +26,7 @@ function describeCommandRecovery({ workerPrototype, executionRuntimeInstanceId, 
     executionOwner: workerPrototype ? 'worker-process' : 'mcp-process', executionRuntimeInstanceId,
     sourceRuntimeComparison: workerPrototype ? 'commandBackend.workerRuntimeInstanceId' : 'runtimeInstanceId',
     runningJobs: { acrossMcpSessions: true, acrossOrdinaryServiceRestart: false,
-      acrossExplicitMaintenanceHandoff: workerPrototype, acrossExecutionOwnerRestart: false, acrossDeviceRestart: false },
+      acrossExplicitMaintenanceHandoff: explicitMaintenanceHandoff, acrossExecutionOwnerRestart: false, acrossDeviceRestart: false },
     results: { archiveEnabled, archiveAvailable, confirmedResultsRecoverable: archiveAvailable, unconfirmedResultCode: 'JOB_INTERRUPTED' },
     automaticReplay: false
   };

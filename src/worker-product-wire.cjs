@@ -7,12 +7,14 @@ async function socketIdentity(file) {
   if (!s.isSocket() || s.uid !== process.getuid() || (s.mode & 0o777) !== 0o600 || s.nlink !== 1) fail();
   return { dev: String(s.dev), ino: String(s.ino) };
 }
-async function productRpc(file, secret, input, expected) {
+async function productRpc(file, secret, input, expected, { signal, beforeSend } = {}) {
   const before = await socketIdentity(file);
+  signal?.throwIfAborted();
   if (expected && JSON.stringify(before) !== JSON.stringify(expected)) fail();
   const text = JSON.stringify(input); if (Buffer.byteLength(text) > 4096) fail();
+  beforeSend?.();
   const value = await new Promise((resolve, reject) => {
-    const request = http.request({ socketPath: file, path: '/product', method: 'POST', agent: false,
+    const request = http.request({ socketPath: file, path: '/product', method: 'POST', agent: false, signal,
       headers: { authorization: 'Bearer ' + secret, 'content-type': 'application/json', 'content-length': Buffer.byteLength(text) } }, response => {
       let data = '', length = 0;
       response.on('data', b => { length += b.length; if (length > 4096) response.destroy(new Error('LIMIT')); else data += b; });
@@ -21,6 +23,8 @@ async function productRpc(file, secret, input, expected) {
         const value = JSON.parse(data);
         if (response.statusCode !== 200) {
           const error = new Error('WORKER_PRODUCT_UNVERIFIED');
+          if (response.statusCode === 403 && value.error === 'WORKER_NATIVE_ROLE_UNVERIFIED')
+            error.code = 'WORKER_NATIVE_ROLE_UNVERIFIED';
           if (['request', 'authentication', 'envelope', 'terminal-role', 'scope', 'state'].includes(value.failureStage)) error.productFailureStage = value.failureStage;
           return reject(error);
         }
@@ -31,9 +35,10 @@ async function productRpc(file, secret, input, expected) {
     request.once('close', () => clearTimeout(timer)); request.once('error', reject); request.end(text);
   });
   if (JSON.stringify(await socketIdentity(file)) !== JSON.stringify(before)) fail();
+  signal?.throwIfAborted();
   return value;
 }
-async function probeProductMcp(port, workspace, deadline, workerRuntimeInstanceId) {
+async function probeProductMcp(port, workspace, deadline, workerRuntimeInstanceId, workerGenerationId) {
   const url = 'http://127.0.0.1:' + port + '/mcp/' + workspace.token;
   let sid, id = 0;
   async function request(method, params) {
@@ -48,7 +53,13 @@ async function probeProductMcp(port, workspace, deadline, workerRuntimeInstanceI
     const connection = (await request('tools/call', { name: 'connection_info', arguments: {} })).structuredContent;
     const info = (await request('tools/call', { name: 'workspace_info', arguments: {} })).structuredContent;
     if (!outputSchema('connection_info').safeParse(connection).success || !outputSchema('workspace_info').safeParse(info).success ||
-        connection.commandBackend?.workerRuntimeInstanceId !== workerRuntimeInstanceId || connection.commandMode !== 'sandbox' ||
+        connection.commandPersistence !== 'worker-native' || connection.commandBackend?.kind !== 'native-worker-mcp-v1' ||
+        connection.commandBackend?.workerRuntimeInstanceId !== workerRuntimeInstanceId ||
+        (workerGenerationId && connection.commandBackend?.workerGenerationId !== workerGenerationId) ||
+        connection.commandBackend?.explicitMaintenanceHandoff !== true ||
+        connection.commandBackend?.handoffSemantics !== 'owner-child-replace' ||
+        connection.commandRecovery?.runningJobs?.acrossExplicitMaintenanceHandoff !== true ||
+        connection.commandMode !== 'sandbox' ||
         connection.hostShellAllowed !== false || connection.accessWindow?.expiresAt !== deadline || info.id !== workspace.id ||
         info.root !== workspace.root || info.write !== workspace.write || info.commands !== true || info.shell !== false || info.desktop !== false) fail();
     return { runtimeInstanceId: connection.runtimeInstanceId, workerRuntimeInstanceId, port };

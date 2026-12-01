@@ -28,6 +28,17 @@ async function once(registry, file, value) {
   const dir = await fs.open(registry.directory, constants.O_RDONLY | constants.O_DIRECTORY);
   try { await dir.sync(); } finally { await dir.close(); }
 }
+function nativeControlCommandArgs(spec, directory, product) {
+  const { role } = spec, guard = role === 'guard';
+  const props = ['Type=' + (guard ? 'notify' : 'exec'), 'NotifyAccess=' + (guard ? 'main' : 'none'),
+    'KillMode=control-group', 'SendSIGKILL=yes', 'Restart=no', 'UMask=0077', 'NoNewPrivileges=yes',
+    'TimeoutStartSec=' + spec.startupUs + 'us', 'TimeoutStopSec=' + (guard ? '5s' : '15s'),
+    'RuntimeMaxSec=' + spec.runtimeUs + 'us', 'WorkingDirectory=' + directory, 'Environment=PATH=/usr/bin:/bin',
+    'UnsetEnvironment=NODE_OPTIONS NODE_PATH LD_PRELOAD LD_LIBRARY_PATH BASH_ENV ENV'];
+  return ['--user', '--collect', '--no-ask-password', '--no-block', '--unit=' + spec.unit,
+    ...props.map(p => '--property=' + p), '--', process.execPath,
+    product ? path.join(__dirname, 'worker-native-role.cjs') : ENTRY, role, directory];
+}
 function createNativeControlSubmitter({ registry, role, command, clock = sampleClock, bindingPolicy = null, registrationPolicy = null, registrationReleaseCoordination = false, registrationPublicationCoordination = false, nativeProductPermit } = {}) {
   if (process.platform !== 'linux' || process.getuid() === 0 || !isInstanceRegistry(registry) || !ROLES.includes(role) || typeof command !== 'function' || typeof clock !== 'function' || ![null, BINDING_POLICY].includes(bindingPolicy)) fail('OPTIONS_INVALID');
   if (typeof registrationReleaseCoordination !== 'boolean' || registrationReleaseCoordination && registrationPolicy !== LIR1_REGISTRATION_POLICY) fail('OPTIONS_INVALID');
@@ -69,13 +80,7 @@ function createNativeControlSubmitter({ registry, role, command, clock = sampleC
         if (!same(current, original) || !same(await registry.read(name(role, 'request')), spec) || await registry.read(name(role, 'entered')) ||
             fresh.wallMs < now.wallMs || left.mono < budget.mono || left.mono >= budget.mono + 1500000n ||
             budget.mono + 1500000n + BigInt(role === 'guard' ? spec.startupUs : runtimeUs) > left.cutoff + (product ? BigInt(role === 'guard' ? policy.guardStartupSlackMs * 1000 : policy.cleanupMs * 1000) : 0n) || signal?.aborted) fail('DISPATCH_CHANGED');
-        const props = ['Type=' + (role === 'guard' ? 'notify' : 'exec'), 'NotifyAccess=' + (role === 'guard' ? 'main' : 'none'),
-          'KillMode=control-group', 'SendSIGKILL=yes', 'Restart=no', 'UMask=0077', 'NoNewPrivileges=yes',
-          'TimeoutStartSec=' + spec.startupUs + 'us', 'TimeoutStopSec=' + (role === 'guard' ? '5s' : '15s'),
-          'RuntimeMaxSec=' + runtimeUs + 'us', 'WorkingDirectory=' + registry.directory, 'Environment=PATH=/usr/bin:/bin',
-          'UnsetEnvironment=NODE_OPTIONS NODE_PATH LD_PRELOAD LD_LIBRARY_PATH BASH_ENV ENV'];
-        const args = ['--user', '--collect', '--no-ask-password', '--no-block', '--unit=' + spec.unit, ...props.map(p => '--property=' + p),
-          '--', process.execPath, product ? path.join(__dirname, 'worker-native-role.cjs') : ENTRY, role, registry.directory];
+        const args = nativeControlCommandArgs(spec, registry.directory, !!product);
         const result = await Promise.race([Promise.resolve().then(() => {
           if (abort.signal.aborted) fail('ABORTED');
           return command('/usr/bin/systemd-run', args, { timeout: 1000, maxBuffer: 4096, encoding: 'utf8', signal: abort.signal,
@@ -319,4 +324,4 @@ async function inspectNativeControlStart(registry, role, { allowBound = false, n
     fail('DISCOVERY_PROCESS_CHANGED');
   return { ...initial, spec, outcome, entered, requestHash: hash(spec) };
 }
-module.exports = { createNativeControlSubmitter, startNativeControl, inspectNativeControlStart, controlBindingHash, BINDING_POLICY, REGISTRATION_POLICY, IR1_REGISTRATION_POLICY };
+module.exports = { nativeControlCommandArgs, createNativeControlSubmitter, startNativeControl, inspectNativeControlStart, controlBindingHash, BINDING_POLICY, REGISTRATION_POLICY, IR1_REGISTRATION_POLICY };

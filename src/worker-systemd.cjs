@@ -11,13 +11,15 @@ const { parseGroups, parseUnit, PROPERTIES } = require('../scripts/worker-deploy
 const { createActivationVerifier, sampleClock, parseSystemdDurationUs } = require('./worker-activation.cjs');
 const { LIMITS } = require('./worker-systemd-policy.cjs');
 const execute = promisify(execFile);
-const drivers = new WeakSet(), nativeDrivers = new WeakMap();
+const drivers = new WeakSet(), nativeDrivers = new WeakMap(), exitInspectors = new WeakMap();
 const EXTRA = ['Transient', 'SendSIGKILL', 'UMask'];
 const STAGED = ['Type', 'NotifyAccess', 'TimeoutStartUSec'];
 const ACTIVATION = ['SubState', 'InactiveExitTimestampMonotonic', 'ActiveEnterTimestampMonotonic'];
 const REASONS = ['stop', 'panic', 'expired', 'revoked', 'controller-exit'];
 const fail = code => { throw Object.assign(new Error(code), { code }); };
 const inside = (parent, child) => parent === child || child.startsWith(parent + '/');
+const exitSnapshot = ({ LoadState, ActiveState, SubState, MainPID, InvocationID, ControlGroup }) =>
+  ({ LoadState, ActiveState, SubState, MainPID, InvocationID, ControlGroup });
 function text(value) {
   if (typeof value !== 'string' || Buffer.byteLength(value) > 65536 || value.includes('\0')) fail('WORKER_SYSTEMD_INPUT_UNVERIFIED');
   return value;
@@ -103,13 +105,13 @@ function createSystemdInstanceDriver({ registry, allowStop = false, guardSelfObs
     }
     check(); return entry;
   }
-  async function query(expected, check, until, activation = false, via = command) {
+  async function query(expected, check, until, activation = false, via = command, signal) {
     check(); const extra = stagedGuardPolicy && expected.unit.startsWith('localbridge-guard-v2-') ? [...EXTRA, ...STAGED] : [...EXTRA];
     if (activation) for (const key of [...STAGED, ...ACTIVATION]) if (!extra.includes(key)) extra.push(key);
     const args = ['--user', 'show', expected.unit, ...[...PROPERTIES, ...extra].flatMap(key => ['-p', key])];
     let output;
     try { output = (await via('/usr/bin/systemctl', args,
-      { timeout: Math.max(1, Math.ceil(until - performance.now())), maxBuffer: 65536, encoding: 'utf8' })).stdout; }
+      { timeout: Math.max(1, Math.ceil(until - performance.now())), maxBuffer: 65536, encoding: 'utf8', ...(signal && { signal }) })).stdout; }
     catch (e) {
       if (e.code !== 1 || typeof e.stdout !== 'string') fail('WORKER_SYSTEMD_QUERY_FAILED');
       const absent = parse(e.stdout, expected.unit, extra);
@@ -146,7 +148,7 @@ function createSystemdInstanceDriver({ registry, allowStop = false, guardSelfObs
     if (['Z', 'X'].includes(next[0])) { check(); fail('WORKER_SYSTEMD_SNAPSHOT_CHANGED'); }
     check(); return true;
   }
-  async function groupEmpty(expected, check) {
+  async function groupEmpty(expected, check, evidence) {
     const mounts = text(await readText('/proc/self/mountinfo')), locations = [];
     const decode = value => value.replace(/\\([0-7]{3})/g, (_, n) => String.fromCharCode(parseInt(n, 8)));
     for (const line of mounts.trim().split('\n')) {
@@ -163,18 +165,26 @@ function createSystemdInstanceDriver({ registry, allowStop = false, guardSelfObs
     if (locations.length !== 1) fail('WORKER_SYSTEMD_CGROUP_UNVERIFIED');
     const { mount, directory } = locations[0];
     text(await readText(path.join(mount, 'cgroup.procs'))); check();
-    const pending = [directory]; let count = 0;
+    const pending = [directory]; let count = 0, rootAbsent = false;
     while (pending.length) {
       check(); if (++count > 128) fail('WORKER_SYSTEMD_CGROUP_UNVERIFIED');
       const current = pending.pop(); let entries;
       try {
         const procs = text(await readText(path.join(current, 'cgroup.procs'))).trim();
-        if (procs) { if (!/^\d+(?:\s+\d+)*$/.test(procs)) fail('WORKER_SYSTEMD_CGROUP_UNVERIFIED'); return false; }
+        if (procs) {
+          if (!/^\d+(?:\s+\d+)*$/.test(procs)) fail('WORKER_SYSTEMD_CGROUP_UNVERIFIED');
+          if (evidence) evidence.groupState = 'populated';
+          return false;
+        }
         entries = await readdir(current);
       } catch (e) {
         if (e.code !== 'ENOENT') throw e;
         try { await readdir(current); }
-        catch (missing) { if (missing.code === 'ENOENT') continue; throw missing; }
+        catch (missing) {
+          if (missing.code !== 'ENOENT') throw missing;
+          if (current === directory) rootAbsent = true;
+          continue;
+        }
         fail('WORKER_SYSTEMD_CGROUP_UNVERIFIED');
       }
       if (!Array.isArray(entries) || entries.length > 128) fail('WORKER_SYSTEMD_CGROUP_UNVERIFIED');
@@ -184,27 +194,58 @@ function createSystemdInstanceDriver({ registry, allowStop = false, guardSelfObs
         if (e.isDirectory()) pending.push(path.join(current, e.name));
       }
     }
-    check(); return true;
+    if (evidence && !rootAbsent && expected.managerHierarchy === 'unified-v2') {
+      check();
+      try {
+        const events = text(await readText(path.join(directory, 'cgroup.events')));
+        const populated = events.match(/^populated [01]$/gm);
+        if (populated?.length !== 1) fail('WORKER_SYSTEMD_CGROUP_UNVERIFIED');
+        evidence.populated = Number(populated[0].at(-1));
+        if (evidence.populated === 1) fail('WORKER_SYSTEMD_SNAPSHOT_CHANGED');
+      } catch (error) {
+        if (error.code !== 'ENOENT') throw error;
+        evidence.populated = null;
+      }
+    }
+    check(); if (evidence) evidence.groupState = rootAbsent ? 'absent' : 'empty'; return true;
   }
-  async function inspect(expected, check, until) {
-    const entry = await scope(expected, check), before = await query(expected, check, until);
-    const alive = await processAlive(expected, check), empty = await groupEmpty(expected, check);
-    const after = await query(expected, check, until);
-    if (!same(before, after) || alive !== await processAlive(expected, check)) fail('WORKER_SYSTEMD_SNAPSHOT_CHANGED');
+  async function inspect(expected, check, until, evidence, signal) {
+    const entry = await scope(expected, check), before = await query(expected, check, until, !!evidence, command, signal);
+    if (evidence) evidence.before = exitSnapshot(before);
+    const alive = await processAlive(expected, check);
+    if (evidence) evidence.processBefore = alive ? 'live' : 'exited';
+    const empty = await groupEmpty(expected, check, evidence).catch(error => {
+      if (evidence) evidence.groupFailure = ['EACCES', 'EPERM', 'EIO'].includes(error.code) ? error.code : 'UNVERIFIED';
+      throw error;
+    });
+    const after = await query(expected, check, until, !!evidence, command, signal);
+    if (evidence) evidence.after = exitSnapshot(after);
+    if (!same(before, after)) fail('WORKER_SYSTEMD_SNAPSHOT_CHANGED');
+    const aliveAfter = await processAlive(expected, check);
+    if (evidence) evidence.processAfter = aliveAfter ? 'live' : 'exited';
+    if (alive !== aliveAfter) fail('WORKER_SYSTEMD_SNAPSHOT_CHANGED');
     await scope(expected, check);
     const gone = before.LoadState === 'not-found';
     if (!gone) {
       policy(before, stagedGuardPolicy, nativeProduct);
       if (nativeProduct) {
-        await require('./worker-native-product-scope.cjs').readNativeProduct(registry);
+        if (!evidence) await require('./worker-native-product-scope.cjs').readNativeProduct(registry);
         const spec = await registry.read('native-' + entry.role + '-request.json');
         if (parseSystemdDurationUs(before.RuntimeMaxUSec) !== BigInt(entry.role === 'worker' ? spec.runtimeMaxUs : spec.runtimeUs))
           fail('WORKER_SYSTEMD_POLICY_UNVERIFIED');
       }
-      const inactiveCleared = !alive && empty && ['inactive', 'failed'].includes(before.ActiveState) &&
+      const terminal = ['inactive', 'failed'].includes(before.ActiveState);
+      const inactiveCleared = !alive && empty && terminal &&
         !before.InvocationID && !before.ControlGroup && before.MainPID === '0';
       if (!inactiveCleared && (before.InvocationID !== expected.invocationId || before.ControlGroup && before.ControlGroup !== expected.controlGroup ||
           Number(before.MainPID) !== (alive ? expected.processIdentity.pid : 0))) fail('WORKER_SYSTEMD_GENERATION_CHANGED');
+      if (!alive && empty && !terminal) {
+        // Only an in-flight shutdown can be resampled by the existing bounded
+        // read-only poll. An empty group does not make a loaded active unit terminal.
+        if (before.ActiveState === 'deactivating') fail('WORKER_SYSTEMD_SNAPSHOT_CHANGED');
+        fail('WORKER_SYSTEMD_EXIT_STATE_UNVERIFIED');
+      }
+      if ((alive || !empty) && before.ControlGroup !== expected.controlGroup) fail('WORKER_SYSTEMD_GROUP_UNVERIFIED');
     } else if (before.InvocationID || Number(before.MainPID) || before.ControlGroup) fail('WORKER_SYSTEMD_GENERATION_CHANGED');
     if (!alive && empty) return { unit: null, lastInvocationId: expected.invocationId, groupEmpty: true,
       evidence: gone ? 'registered-identity-and-native-absence' : 'native-unit-and-empty-group' };
@@ -445,6 +486,73 @@ function createSystemdInstanceDriver({ registry, allowStop = false, guardSelfObs
       });
     }
   });
-  drivers.add(driver); if (nativeProduct) nativeDrivers.set(driver, registry); return driver;
+  drivers.add(driver);
+  if (nativeProduct) {
+    nativeDrivers.set(driver, registry);
+    exitInspectors.set(driver, (expected, evidence, verify, signal) => operation(async (check, until) => {
+      const bounded = () => { if (signal.aborted) fail('WORKER_SYSTEMD_TIMEOUT'); check(); };
+      await verify(); bounded();
+      const result = await inspect(expected, bounded, until, evidence, signal);
+      await verify(); bounded();
+      return result;
+    }));
+  }
+  return driver;
 }
-module.exports = { isNativeProductDriver: (driver, registry) => nativeDrivers.has(driver) && nativeDrivers.get(driver) === registry, createSystemdInstanceDriver, isSystemdInstanceDriver: driver => drivers.has(driver) };
+// Pin the original bound roles while their owner is alive. The observation can
+// outlive that owner, but it never creates a replacement capability or changes
+// what the original execution recorded.
+async function createNativeExitObserver({ registry, command, readText, readdir } = {}) {
+  if (!isInstanceRegistry(registry) || typeof command !== 'function') fail('WORKER_SYSTEMD_OPTIONS_INVALID');
+  const { readNativeProduct, readNativeProductEvidence } = require('./worker-native-product-scope.cjs');
+  const manifest = await readNativeProduct(registry);
+  const ledger = await registry.inspect();
+  const originals = new Map();
+  for (const [role, generationId] of Object.entries(manifest.generations)) {
+    const entry = ledger.entries.find(e => e.role === role && e.generationId === generationId && e.state === 'bound');
+    if (!entry?.observed) fail('WORKER_SYSTEMD_SCOPE_REFUSED');
+    originals.set(role, entry);
+  }
+  const units = new Set([...originals.values()].map(entry => entry.unit));
+  const properties = new Set([...PROPERTIES, ...EXTRA, ...STAGED, ...ACTIVATION]);
+  const driver = createSystemdInstanceDriver({ registry, nativeProduct: true, stagedGuardPolicy: true, readText, readdir,
+    command(exe, args, options) {
+      const [manager, verb, unit, ...fields] = args;
+      if (exe !== '/usr/bin/systemctl' || manager !== '--user' || verb !== 'show' || !units.has(unit) ||
+          !fields.length || fields.length % 2 || !fields.every((field, i) => i % 2 ? properties.has(field) : field === '-p'))
+        fail('WORKER_SYSTEMD_SCOPE_REFUSED');
+      return command(exe, args, options);
+    } });
+  const verify = async () => {
+    if (!same((await readNativeProductEvidence(registry)).manifest, manifest)) fail('WORKER_SYSTEMD_SCOPE_REFUSED');
+  };
+  return Object.freeze({
+    async observe(role, { signal } = {}) {
+      const original = originals.get(role);
+      if (!original) fail('WORKER_SYSTEMD_SCOPE_REFUSED');
+      const evidence = {}, started = sampleClock(), cutoff = new AbortController();
+      const boundedSignal = signal ? AbortSignal.any([signal, cutoff.signal]) : cutoff.signal;
+      const timer = setTimeout(() => cutoff.abort(), 1000);
+      let result, code = null, onAbort;
+      try {
+        if (boundedSignal.aborted) fail('WORKER_SYSTEMD_TIMEOUT');
+        const aborted = new Promise((_, reject) => {
+          onAbort = () => reject(Object.assign(new Error('WORKER_SYSTEMD_TIMEOUT'), { code: 'WORKER_SYSTEMD_TIMEOUT' }));
+          boundedSignal.addEventListener('abort', onAbort, { once: true });
+        });
+        result = await Promise.race([exitInspectors.get(driver)(original.observed, evidence, verify, boundedSignal), aborted]);
+        if (boundedSignal.aborted) fail('WORKER_SYSTEMD_TIMEOUT');
+      } catch (error) {
+        code = boundedSignal.aborted ? 'WORKER_SYSTEMD_TIMEOUT' :
+          /^WORKER_SYSTEMD_[A-Z_]+$/.test(error.code || '') ? error.code : 'WORKER_SYSTEMD_UNVERIFIED';
+      } finally {
+        clearTimeout(timer);
+        if (onAbort) boundedSignal.removeEventListener('abort', onAbort);
+      }
+      const exitVerified = code === null && result?.unit === null;
+      return { role, generationId: original.generationId, original: original.observed, started, finished: sampleClock(),
+        outcome: code ? 'unverified' : exitVerified ? 'exited' : 'present', exitVerified, code, ...evidence };
+    }
+  });
+}
+module.exports = { isNativeProductDriver: (driver, registry) => nativeDrivers.has(driver) && nativeDrivers.get(driver) === registry, createSystemdInstanceDriver, createNativeExitObserver, isSystemdInstanceDriver: driver => drivers.has(driver) };

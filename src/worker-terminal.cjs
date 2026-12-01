@@ -149,12 +149,14 @@ async function socketIdentity(file) {
   return inode(s);
 }
 function rolePath(registry, role) { return path.join(registry.directory, 'terminal-' + role + '-v1.sock'); }
-async function rpc(registry, role, capability, body, expected) {
+async function rpc(registry, role, capability, body, expected, { signal, beforeSend } = {}) {
   const file = rolePath(registry, role), before = await socketIdentity(file);
+  signal?.throwIfAborted();
   if (!same(before, expected)) fail('SOCKET_UNVERIFIED');
   const text = encoded(body);
+  beforeSend?.();
   const value = await new Promise((resolve, reject) => {
-    const req = http.request({ socketPath: file, path: '/terminal', method: 'POST', agent: false,
+    const req = http.request({ socketPath: file, path: '/terminal', method: 'POST', agent: false, signal,
       headers: { authorization: 'Bearer ' + capability, 'content-type': 'application/json', 'content-length': Buffer.byteLength(text) } }, res => {
       let n = 0, data = ''; res.on('data', b => { n += b.length; if (n > 4096) res.destroy(new Error('LIMIT')); else data += b; });
       res.on('error', reject); res.on('end', () => { try { if (res.statusCode !== 200) fail('RPC_UNVERIFIED'); resolve(JSON.parse(data)); } catch (e) { reject(e); } });
@@ -360,11 +362,12 @@ async function prepareExecution({ registry, driver, prepareRoles, clock = sample
   let event, result, recorded, finalResult, claimRecord, executionUntil, executionMono, actionMayHaveCompleted = false, notifyAttempted = false, readyObserved = false;
   let stage = 'armed', failure, nativeFailureCode, publishUntil, publishMono;
   const setupStart = budget.now(), setupWall = setupStart.wall + 5000, setupMono = setupStart.mono + 5000000n;
+  const setupRemaining = () => Math.min(budget.before(), budget.left(setupWall, setupMono));
   const sockets = {}, exits = { controllerExitVerified: false, workerExitVerified: false, guardExitVerified: false };
   async function check(grace = 'observe', readonly = false) {
     if (poisoned && !readonly) fail('CLOSED');
     if (grace === 'publish') { budget.left(executionUntil, executionMono); budget.left(publishUntil, publishMono); }
-    else if (grace === 'standby') { budget.before(); budget.left(setupWall, setupMono); }
+    else if (grace === 'standby') setupRemaining();
     else if (grace === 'execute') budget.left(executionUntil, executionMono); else budget.observe();
     await registry.check(); await live(scope.owner.owner);
     await project(registry, scope, armed);
@@ -378,14 +381,15 @@ async function prepareExecution({ registry, driver, prepareRoles, clock = sample
   async function bounded(fn, ms, phase = 'execute') {
     await check(phase); const abort = new AbortController(); let timer;
     try {
-      const left = phase === 'publish' ? Math.min(budget.left(executionUntil, executionMono), budget.left(publishUntil, publishMono)) : phase === 'execute' ? budget.left(executionUntil, executionMono) : phase === 'standby' ? Math.min(budget.before(), budget.left(setupWall, setupMono)) : budget.observe();
+      const left = phase === 'publish' ? Math.min(budget.left(executionUntil, executionMono), budget.left(publishUntil, publishMono)) : phase === 'execute' ? budget.left(executionUntil, executionMono) : phase === 'standby' ? setupRemaining() : budget.observe();
       const value = await Promise.race([Promise.resolve().then(() => fn(abort.signal)), new Promise((_, reject) => {
         timer = setTimeout(() => { abort.abort(); poisoned = true; reject(Object.assign(new Error('TIMEOUT'), { code: 'WORKER_TERMINAL_TIMEOUT' })); }, Math.max(1, Math.min(ms, left)));
       })]); await check(phase); return value;
     } finally { clearTimeout(timer); }
   }
-  const call = (role, kind, e, phase, publication) => bounded(() => rpc(registry, role, offer.capability,
-    { version: 1, executionId: offer.executionId, kind, ...(e ? { event: e } : {}), ...(publication ? { publication } : {}) }, sockets[role]), 1000, phase);
+  const call = (role, kind, e, phase, publication) => bounded(signal => rpc(registry, role, offer.capability,
+    { version: 1, executionId: offer.executionId, kind, ...(e ? { event: e } : {}), ...(publication ? { publication } : {}) },
+    sockets[role], phase === 'standby' ? { signal, beforeSend: setupRemaining } : undefined), 1000, phase);
   function authorize(value) { if (value !== permit) fail('PERMIT_INVALID'); }
   async function observation(role, gone, phase = 'execute') {
     const expected = scope.binding[role], v = await bounded(signal => driver.inspect(expected, { signal }), 1000, phase);
@@ -399,18 +403,23 @@ async function prepareExecution({ registry, driver, prepareRoles, clock = sample
   await once(registry, OFFER, offer);
   // No permit is returned on a partial handshake, and no automatic rollback/retry.
   await check('standby');
-  const setup = budget.now(); let setupTimer, setupAbort = new AbortController();
+  let setupTimer; const setupAbort = new AbortController();
   try {
-    await Promise.race([Promise.resolve().then(() => prepareRoles({ executionId: offer.executionId, signal: setupAbort.signal })),
-      new Promise((_, reject) => { setupTimer = setTimeout(() => { setupAbort.abort(); reject(new Error('TIMEOUT')); }, Math.min(5000, budget.before())); })]);
+    const setupLeft = setupRemaining();
+    await Promise.race([Promise.resolve().then(() => prepareRoles({ executionId: offer.executionId, signal: setupAbort.signal, setupRemaining })),
+      new Promise((_, reject) => { setupTimer = setTimeout(() => {
+        const error = Object.assign(new Error('TIMEOUT'), { code: 'WORKER_TERMINAL_TIMEOUT' });
+        setupAbort.abort(error); reject(error);
+      }, Math.ceil(setupLeft)); })]);
     for (const role of ['controller', 'guard']) {
       sockets[role] = await socketIdentity(rolePath(registry, role));
       const answer = await call(role, 'arm', null, 'standby');
       if (answer?.armed !== true || answer.executionId !== offer.executionId || answer.role !== role) fail('ARM_UNVERIFIED');
     }
-    const end = budget.now(); if (end.wall - setup.wall >= 5000 || end.mono - setup.mono >= 5000000n) fail('EXPIRED');
-    await check('standby'); armed = true;
-  } finally { clearTimeout(setupTimer); }
+    await check('standby');
+    setupRemaining();
+    armed = true;
+  } finally { clearTimeout(setupTimer); if (!armed) setupAbort.abort(); }
   function summary(status) { return freeze({ version: 1, executionId: offer.executionId, ...(event ? { eventId: event.eventId, requestHash: hash(event) } : {}),
     status, ...(native && nativeFailureCode ? { nativeFailureCode } : {}), received: !!event, notifyAttempted, readyObserved, ...exits, actionMayHaveCompleted, verified: false,
     ...(status !== 'stopped' ? { failureStage: stage, ...(failure ? { failure } : {}) } : {}), admitted: false, deploymentReady: false, evidence: native ? 'native-adapter-local-unaccepted' : 'local-injected-only' }); }

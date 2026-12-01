@@ -28,14 +28,19 @@ const schema = z.object({ version: z.literal(1), mode: z.literal('native-product
   generations: z.object({ worker: z.string().uuid(), controller: z.string().uuid(), guard: z.string().uuid() }).strict(),
   capabilityHash: z.string().regex(/^[a-f0-9]{64}$/), transportDirectory: z.string(),
   cleanupMs: z.literal(60000), guardStartupSlackMs: z.literal(5000), observationMs: z.literal(70000) }).strict();
-async function readNativeProduct(registry) {
+async function readNativeProductEvidence(registry) {
   await registry.check();
   const value = schema.parse(await readPrivate(registry.directory, FILE));
   const owner = await registry.read('launch-owner.json'), status = await registry.read('launch-status.json');
   if (value.contextHash !== hash(registry.context) || value.launchHash !== hash(owner) ||
       !same(value.generations, status?.generations) || status.launchId !== owner?.launchId ||
       !path.isAbsolute(value.transportDirectory) || path.normalize(value.transportDirectory) !== value.transportDirectory) fail();
-  await live(owner.owner); return value;
+  return { manifest: value, owner: owner.owner };
+}
+async function readNativeProduct(registry) {
+  const { manifest, owner } = await readNativeProductEvidence(registry);
+  await live(owner);
+  return manifest;
 }
 async function issueNativeProduct(registry, transportDirectory, secret) {
   if (typeof secret !== 'string' || !/^[a-f0-9]{64}$/.test(secret)) fail();
@@ -82,4 +87,4 @@ function nativeActivationVerifier({ anchor, context, policy = DEFAULT_NATIVE_POL
     return { phaseVerified: true, readinessVerified: false, role, phase, deadline: context.deadline, deploymentReady: false, evidence: 'native-product-timing-snapshot' };
   };
 }
-module.exports = { FILE, DEFAULT_NATIVE_POLICY, NATIVE_ACCEPTANCE_WINDOW_MS, nativeProductPolicy, readNativeProduct, issueNativeProduct, verifyNativeProductPermit, nativeActivationVerifier };
+module.exports = { FILE, DEFAULT_NATIVE_POLICY, NATIVE_ACCEPTANCE_WINDOW_MS, nativeProductPolicy, readNativeProduct, readNativeProductEvidence, issueNativeProduct, verifyNativeProductPermit, nativeActivationVerifier };

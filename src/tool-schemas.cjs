@@ -87,10 +87,17 @@ const schemas = {
       artifacts: object({ pythonClient: object({ path: text, sourceId: text.nullable(), version: text.nullable() }),
         controller: object({ path: text, sourceId: text.nullable(), version: text.nullable() }) })
         .describe('Separate optional script snapshots captured at server startup; not included in sourceId. pythonClient describes the device reference script, not the client uploaded to an Agent.') }),
-    commandPersistence: z.enum(['memory', 'worker-prototype']), jobOwnership: z.literal('workspace'), interactiveShell: bool,
+    commandPersistence: z.enum(['memory', 'worker-prototype', 'worker-native']), jobOwnership: z.literal('workspace'), interactiveShell: bool,
     commandRecovery: commandRecoverySchema.optional(),
-    commandBackend: object({ kind: z.literal('isolated-worker-mcp-v1'), experimental: z.literal(true), workerRuntimeInstanceId: text,
-      authorizationExpiresAt: text, explicitMaintenanceHandoff: z.literal(true), processSurvivesDeviceRestart: z.literal(false), automaticReplay: z.literal(false) }).optional(),
+    commandBackend: z.discriminatedUnion('kind', [
+      object({ kind: z.literal('isolated-worker-mcp-v1'), experimental: z.literal(true), workerRuntimeInstanceId: text,
+        authorizationExpiresAt: text, explicitMaintenanceHandoff: z.literal(true), processSurvivesDeviceRestart: z.literal(false), automaticReplay: z.literal(false) }),
+      object({ kind: z.literal('native-worker-mcp-v1'), experimental: z.literal(true), workerRuntimeInstanceId: text, workerGenerationId: text,
+        authorizationExpiresAt: text, explicitMaintenanceHandoff: bool, processSurvivesDeviceRestart: z.literal(false), automaticReplay: z.literal(false) }),
+      object({ kind: z.literal('native-worker-archive-v1'), experimental: z.literal(true), workerRuntimeInstanceId: text,
+        authorizationExpiresAt: text, explicitMaintenanceHandoff: z.literal(false), shutdownVerified: z.literal(true), readOnlyRecovery: z.literal(true),
+        processSurvivesDeviceRestart: z.literal(false), automaticReplay: z.literal(false) })
+    ]).optional(),
     errorContract: object({ toolFailure: text, domainCode: text, category: text, recovery: text, commandFailure: text, transportFailure: text }),
     resultArchive: object({ enabled: bool, available: bool, processSurvivesRestart: z.literal(false).describe('Restart of the command owner still loses running processes: MCP for the default backend, worker for the experimental backend. Explicit controller handoff is reported separately.'), automaticReplay: z.literal(false) }),
     commandsAvailable: bool, commandsEnabled: bool, hostShellAllowed, commandMode: mode, commandLimits: object({ maxRunning: integer, maxTimeoutSeconds: integer,

@@ -9,6 +9,7 @@ const { z } = require('zod');
 const { loadConfig, matchWorkspace } = require('./config.cjs');
 const { Jobs, LIMITS } = require('./jobs.cjs');
 const { JobArchive } = require('./job-archive.cjs');
+const { openCommandSubmissions } = require('./worker-command-submissions.cjs');
 const { AuditLog } = require('./audit.cjs');
 const agent = require('./agent.cjs');
 const { outputSchema } = require('./tool-schemas.cjs');
@@ -21,6 +22,9 @@ async function processIdentity(pid = process.pid) {
   return { pid, bootId: (await readProcText('/proc/sys/kernel/random/boot_id')).trim(), startTime: fields[19], state: fields[0] };
 }
 const jobId = z.string().min(1).max(80);
+const submissionIdentity = { runtimeInstanceId: z.string().uuid(), submissionId: z.string().uuid() };
+const runArguments = z.object({ command: z.string().min(1).max(LIMITS.maxCommandChars), cwd: z.string().default('.'),
+  timeoutSeconds: z.number().int().min(1).max(600).default(60), waitMs: z.number().int().min(0).max(10000).default(0) }).strict();
 const activeJobRowsSchema = z.array(z.object({
   jobId: z.string().regex(/^[a-zA-Z0-9_-]{1,80}$/),
   status: z.enum(['running', 'stopping'])
@@ -28,14 +32,18 @@ const activeJobRowsSchema = z.array(z.object({
 const schemas = {
   info: z.object({}).strict(), list: z.object({}).strict(),
   'active-jobs': z.object({}).strict(),
-  run: z.object({ command: z.string().min(1).max(LIMITS.maxCommandChars), cwd: z.string().default('.'),
-    timeoutSeconds: z.number().int().min(1).max(600).default(60), waitMs: z.number().int().min(0).max(10000).default(0) }).strict(),
+  run: runArguments,
+  'submit-command': runArguments.extend(submissionIdentity),
+  'command-submission': z.object(submissionIdentity).strict(),
   output: z.object({ jobId, tailChars: z.number().int().min(0).max(65536).optional(), headChars: z.number().int().min(0).max(4096).optional(),
     waitMs: z.number().int().min(0).max(10000).default(0), logOffset: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER).optional(),
     logBytes: z.number().int().min(4).max(65536).optional() }).strict(),
   cancel: z.object({ jobId }).strict(), stop: z.object({ reason: z.enum(['stop', 'panic']).default('stop') }).strict()
 };
-const requestSchema = z.object({ action: z.enum(Object.keys(schemas)), arguments: z.record(z.unknown()).default({}) }).strict();
+const nativeBindingSchema = z.object({ runtimeInstanceId: z.string().uuid(), generationId: z.string().uuid() }).strict();
+const requestSchema = z.object({ action: z.enum(Object.keys(schemas)), arguments: z.record(z.unknown()).default({}),
+  nativeBinding: nativeBindingSchema.optional() }).strict();
+const effectfulActions = new Set(['run', 'cancel', 'stop', 'submit-command']);
 async function loadPrototype(file) {
   const st = await fs.lstat(file);
   const invalid = check => Object.assign(new Error('PROTOTYPE_CONFIG_INVALID'), { code: 'PROTOTYPE_CONFIG_INVALID',
@@ -51,7 +59,7 @@ async function loadPrototype(file) {
   if (list.length !== 1 || list[0].publicReadOnly || list[0].shell || list[0].desktop) throw new Error('PROTOTYPE_SANDBOX_ONLY');
   return { workspace: list[0], deadline };
 }
-async function startPrototype(configPath, { runtimeInstanceId = crypto.randomUUID(), verifyStartup, checkExecution } = {}) {
+async function startPrototype(configPath, { runtimeInstanceId = crypto.randomUUID(), verifyStartup, checkExecution, submissionScope } = {}) {
   if (checkExecution !== undefined && typeof checkExecution !== 'function') throw new Error('PROTOTYPE_EXECUTION_CHECK_INVALID');
   if (verifyStartup !== undefined && typeof verifyStartup !== 'function') throw new Error('PROTOTYPE_STARTUP_CHECK_INVALID');
   if (!z.string().uuid().safeParse(runtimeInstanceId).success) throw new Error('PROTOTYPE_RUNTIME_ID_INVALID');
@@ -67,9 +75,10 @@ async function startPrototype(configPath, { runtimeInstanceId = crypto.randomUUI
   try { await fs.lstat(socketPath); throw new Error('PROTOTYPE_SOCKET_EXISTS'); } catch (e) { if (e.code !== 'ENOENT') throw e; }
   const audit = new AuditLog(path.join(directory, 'worker-audit.jsonl'));
   await audit.checkLocation([workspace.root]);
-  const archive = new JobArchive(path.join(directory, 'jobs')); archive.initialize([workspace.root]);
   const identity = await processIdentity(), rootIdentity = await fs.stat(workspace.root);
   if (verifyStartup) await verifyStartup({ workspace, deadline, rootIdentity, runtimeInstanceId });
+  const submissions = submissionScope && openCommandSubmissions(directory, { ...submissionScope, runtimeInstanceId });
+  const archive = new JobArchive(path.join(directory, 'jobs')); archive.initialize([workspace.root]);
   let stopping = false, stopPromise, checking = false, inFlight = 0;
   const assertExecution = () => {
     if (checkExecution) { try { if (checkExecution() !== true) throw new Error('DENIED'); } catch { throw new Error('PERMISSION_DENIED'); } }
@@ -87,10 +96,26 @@ async function startPrototype(configPath, { runtimeInstanceId = crypto.randomUUI
     if (current.deadline !== deadline || !w.enabled || !w.commands || w.id !== workspace.id || w.root !== workspace.root || w.token !== workspace.token || w.write !== workspace.write ||
         rootNow.dev !== rootIdentity.dev || rootNow.ino !== rootIdentity.ino)
       throw new Error('PERMISSION_DENIED');
+    if (stopping || Date.now() >= deadline) throw new Error('PERMISSION_DENIED');
+    assertExecution();
     return w;
   };
+  const submissionOutput = async (current, submissionId, id) => {
+    try {
+      const result = await jobs.getOutput(current, id, {}, { prune: false });
+      if (result.sourceRuntimeInstanceId !== runtimeInstanceId) throw new Error('WORKER_IDENTITY_MISMATCH');
+      return result;
+    }
+    catch (error) {
+      await active();
+      if (!/^(JOB_INTERRUPTED|JOB_NOT_FOUND)\b/.test(error.message)) throw error;
+      throw Object.assign(new Error('JOB_INTERRUPTED: no confirmed command outcome'), {
+        details: { submissionId, jobId: id }, actionMayHaveCompleted: true
+      });
+    }
+  };
   const server = http.createServer(async (req, res) => {
-    const requestId = crypto.randomUUID(); let action;
+    const requestId = crypto.randomUUID(); let action, submitted;
     const send = (status, body) => { if (!res.destroyed && !res.headersSent) res.writeHead(status, { 'Content-Type': 'application/json' }).end(JSON.stringify(body)); };
     try {
       if (req.method !== 'POST' || req.url !== '/rpc' || req.headers.origin) return send(404, { error: { code: 'NOT_FOUND' } });
@@ -104,6 +129,11 @@ async function startPrototype(configPath, { runtimeInstanceId = crypto.randomUUI
         const parsed = requestSchema.safeParse(JSON.parse(Buffer.concat(chunks).toString('utf8')));
         if (!parsed.success) throw new Error('INVALID_ARGUMENT: action and arguments required');
         action = parsed.data.action;
+        const binding = parsed.data.nativeBinding;
+        if (binding && (!submissions || binding.runtimeInstanceId !== runtimeInstanceId || binding.generationId !== submissionScope.generationId))
+          throw Object.assign(new Error('WORKER_IDENTITY_MISMATCH'), { actionMayHaveCompleted: false });
+        const submit = action === 'submit-command', lookup = action === 'command-submission';
+        if ((submit || lookup) && !submissions) throw new Error('INVALID_ARGUMENT: action requires Native Worker');
         const args = schemas[action].safeParse(parsed.data.arguments);
         if (!args.success) throw new Error('INVALID_ARGUMENT: inspect the local prototype schema');
         const current = await active();
@@ -117,26 +147,52 @@ async function startPrototype(configPath, { runtimeInstanceId = crypto.randomUUI
           return send(200, { result: { runtimeInstanceId, workspaceId: current.id, root: current.root,
             deadline: new Date(deadline).toISOString(), processIdentity: identity, jobs: activeJobRowsSchema.parse(rows) }, requestId });
         }
-        await audit.record({ event: 'worker.requested', workspaceId: current.id, tool: 'worker_' + action, requestId });
-        await jobs.prepare(current);
+        const auditTool = 'worker_' + action.replaceAll('-', '_');
+        try { await audit.record({ event: 'worker.requested', workspaceId: current.id, tool: auditTool, requestId }); }
+        catch (error) {
+          if (submit || lookup) throw Object.assign(new Error('AUDIT_UNAVAILABLE'), { actionMayHaveCompleted: false });
+          throw error;
+        }
+        if (!submit && !lookup) await jobs.prepare(current);
         let result;
         if (action === 'info') result = { prototype: MARKER, runtimeInstanceId, workspaceId: workspace.id, root: workspace.root,
           processIdentity: identity, deadline: new Date(deadline).toISOString(), processSurvivesControllerDisconnect: true,
           processSurvivesDeviceRestart: false, automaticReplay: false, commandMode: 'sandbox',
+          ...(submissions ? { nativeCommandGenerationId: submissionScope.generationId } : {}),
           resultArchive: { available: archive.available, limits: archive.limits, metaReserve: archive.metaReserve } };
         if (action === 'run') result = await jobs.run(current, args.data.command, args.data);
+        if (submit || lookup) {
+          const { runtimeInstanceId: expectedRuntime, submissionId } = args.data;
+          const scoped = await active();
+          const record = submit ? submissions.reserve(expectedRuntime, submissionId, args.data) : submissions.read(expectedRuntime, submissionId);
+          if (!record) throw new Error('JOB_NOT_FOUND');
+          result = record.fresh ? await jobs.run(scoped, args.data.command, args.data, { jobId: record.jobId, authorize: active }) :
+            await submissionOutput(scoped, submissionId, record.jobId);
+          if (submit) {
+            submitted = { submissionId, jobId: record.jobId };
+            if (!record.fresh) result.nextAction = result.completed ? 'inspect_result' : 'get_command_output';
+          }
+          await active();
+        }
         if (action === 'output') result = await jobs.getOutput(current, args.data.jobId, args.data);
         if (action === 'cancel') result = jobs.cancel(current.id, args.data.jobId, current.root);
         if (action === 'list') { const list = jobs.list(current.id, current.root); result = { count: list.length, jobs: list, incompleteArchivedJobIds: jobs.incomplete(current) }; }
         if (action === 'stop') result = { stopping: true, reason: args.data.reason };
-        await audit.record({ event: 'worker.ok', workspaceId: current.id, tool: 'worker_' + action, requestId, jobId: result.jobId || null });
+        try { await audit.record({ event: 'worker.ok', workspaceId: current.id, tool: auditTool, requestId, jobId: result.jobId || null }); }
+        catch (error) {
+          if (!submitted) throw error;
+          await active();
+          throw new Error('AUDIT_UNAVAILABLE');
+        }
+        if (submit || lookup) await active();
         send(200, { result, requestId });
         if (action === 'stop') void stop(args.data.reason === 'panic' ? 'panic' : 'bridge_stopped').catch(() => {});
       } finally { inFlight--; }
     } catch (error) {
-      const readOnly = !['run', 'cancel', 'stop'].includes(action);
+      const readOnly = !effectfulActions.has(action);
       const message = error instanceof SyntaxError ? 'INVALID_ARGUMENT: valid JSON required' : error.message;
-      const result = agent.errorResult(message, { readOnly, details: error.details });
+      const result = agent.errorResult(message, { readOnly, actionMayHaveCompleted: submitted ? true : error.actionMayHaveCompleted,
+        details: message === 'AUDIT_UNAVAILABLE' && submitted ? submitted : error.details });
       send(200, { ...result.structuredContent, requestId });
     }
   });
@@ -167,7 +223,8 @@ async function startPrototype(configPath, { runtimeInstanceId = crypto.randomUUI
       if (checking || stopping) return; checking = true;
       try {
         if (Date.now() >= deadline) { void stop('expired').catch(() => {}); return; }
-        try { await active(); } catch { void stop('revoked').catch(() => {}); return; }
+        try { await active(); }
+        catch { void stop(Date.now() >= deadline ? 'expired' : 'revoked').catch(() => {}); return; }
         archive.cleanup();
       } catch { void stop('archive_unavailable').catch(() => {}); }
       finally { checking = false; }
@@ -179,16 +236,17 @@ async function startPrototype(configPath, { runtimeInstanceId = crypto.randomUUI
 }
 
 class WorkerClient {
-  constructor(socketPath, token, { requestTimeoutMs = 15000 } = {}) {
+  constructor(socketPath, token, { requestTimeoutMs = 15000, nativeBinding } = {}) {
     if (!Number.isInteger(requestTimeoutMs) || requestTimeoutMs < 100 || requestTimeoutMs > 15000)
       throw new Error('WORKER_CLIENT_TIMEOUT_INVALID');
     this.socketPath = socketPath; this.token = token; this.requestTimeoutMs = requestTimeoutMs;
+    this.nativeBinding = nativeBinding === undefined ? undefined : Object.freeze(nativeBindingSchema.parse(nativeBinding));
   }
   call(action, args = {}) {
-    const data = JSON.stringify({ action, arguments: args });
+    const data = JSON.stringify({ action, arguments: args, nativeBinding: this.nativeBinding });
     return new Promise((resolve, reject) => {
       let request, response, timer, settled = false;
-      const effectful = ['run', 'cancel', 'stop'].includes(action);
+      const effectful = effectfulActions.has(action);
       const finish = (error, result) => {
         if (settled) return;
         settled = true; clearTimeout(timer);
@@ -197,7 +255,9 @@ class WorkerClient {
       };
       const fail = code => {
         const error = new Error(code); error.code = code;
-        error.actionMayHaveCompleted = effectful; finish(error);
+        error.actionMayHaveCompleted = effectful;
+        if (action === 'submit-command') error.details = { submissionId: args.submissionId };
+        finish(error);
       };
       // Total request budget, including trickling responses; never cancel/replay the job.
       timer = setTimeout(() => fail('WORKER_TIMEOUT_UNCERTAIN'), this.requestTimeoutMs);

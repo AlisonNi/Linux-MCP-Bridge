@@ -102,10 +102,10 @@ class Jobs {
     this.beforeSpawn = beforeSpawn;
     this.ready = Promise.resolve();
   }
-  async prepare(workspace) {
+  async prepare(workspace, archiveOptions) {
     await this.ready;
     if (!this.archive?.available) return;
-    const records = this.archive.matching(workspace), retainedIds = new Set(records.map(r => r.jobId));
+    const records = this.archive.matching(workspace, archiveOptions), retainedIds = new Set(records.map(r => r.jobId));
     for (const [id, job] of this.jobs) if (job.historyRecovered && job.workspaceId === workspace.id && !retainedIds.has(id)) this.jobs.delete(id);
     // Recover only confirmed results, never processes or commands. Root identity is part of ownership.
     for (const record of records) {
@@ -124,17 +124,17 @@ class Jobs {
         archiveState: s.archiveState, historyRecovered: true, sourceRuntimeInstanceId: record.runtimeInstanceId });
     }
   }
-  incomplete(workspace) {
-    return this.archive?.matching(workspace).filter(r => !r.snapshot && !this.jobs.has(r.jobId)).map(r => r.jobId) || [];
+  incomplete(workspace, archiveOptions) {
+    return this.archive?.matching(workspace, archiveOptions).filter(r => !r.snapshot && !this.jobs.has(r.jobId)).map(r => r.jobId) || [];
   }
-  async getOutput(workspace, id, options = {}) {
-    await this.prepare(workspace);
+  async getOutput(workspace, id, options = {}, archiveOptions) {
+    await this.prepare(workspace, archiveOptions);
     const readLog = () => {
       if (options.logOffset === undefined) return undefined;
       if (!this.archive?.available) throw new Error('JOB_ARCHIVE_UNAVAILABLE: log paging is unavailable');
-      return this.archive.read(workspace, id, options.logOffset, options.logBytes ?? 65536);
+      return this.archive.read(workspace, id, options.logOffset, options.logBytes ?? 65536, archiveOptions);
     };
-    if (this.incomplete(workspace).includes(id)) {
+    if (this.incomplete(workspace, archiveOptions).includes(id)) {
       const archivedLog = readLog();
       const error = new Error('JOB_INTERRUPTED: no confirmed final result; command will not be replayed');
       error.details = { jobId: id, ...(archivedLog ? { archivedLog } : {}) }; throw error;
@@ -146,7 +146,7 @@ class Jobs {
   running() { return [...this.jobs.values()].filter(j => !j.done); }
   hasRunning() { return this.starting > 0 || this.running().length > 0; }
 
-  async run(workspace, command, { cwd = '.', timeoutSeconds = LIMITS.defaultTimeoutSeconds, allowUnsandboxed = false, waitMs = 0 } = {}) {
+  async run(workspace, command, { cwd = '.', timeoutSeconds = LIMITS.defaultTimeoutSeconds, allowUnsandboxed = false, waitMs = 0 } = {}, submission) {
     const policy = commandPolicy(workspace);
     if (!workspace || !workspace.enabled || !policy.enabled) throw new Error('PERMISSION_DENIED: commands disabled for this workspace');
     if (typeof command !== 'string' || !command.trim() || command.length > LIMITS.maxCommandChars || command.includes('\0'))
@@ -157,12 +157,12 @@ class Jobs {
       const privateDirectories = [...this.privateStateDirectories, ...(this.archive ? [this.archive.directory] : [])];
       const argv = bwrap ? [bwrap, ...sandboxArgs(workspace.root, dir, os.homedir(), privateDirectories), '--', SHELL, '-c', command] : [SHELL, '-c', command];
       return { argv, env: childEnv(), executionMode: policy.mode, sandboxed: !!bwrap };
-    });
+    }, submission);
     return { ...result, ...(allowUnsandboxed === true ? { ignoredFields: ['allowUnsandboxed'] } : {}) };
   }
 
   // Internal launcher for trusted prepared argv and ordinary Bash jobs.
-  async launch(workspace, { cwd = '.', timeoutSeconds, waitMs = 0, kind }, prepare) {
+  async launch(workspace, { cwd = '.', timeoutSeconds, waitMs = 0, kind }, prepare, submission) {
     await this.ready;
     if (!Number.isInteger(timeoutSeconds) || timeoutSeconds < 1 || timeoutSeconds > LIMITS.maxTimeoutSeconds)
       throw new Error('INVALID_TIMEOUT: 1-' + LIMITS.maxTimeoutSeconds + ' seconds');
@@ -174,7 +174,7 @@ class Jobs {
       const dir = await files.resolve(workspace.root, cwd, { allowRoot: true });
       if (!(await fsp.stat(dir)).isDirectory()) throw new Error('INVALID_CWD: directory required');
       this.prune();
-      const id = (kind === 'build' ? 'build-' : '') + randomUUID();
+      const id = submission?.jobId ?? (kind === 'build' ? 'build-' : '') + randomUUID();
       const { argv, env, executionMode, sandboxed, metadata, finalize, fds = [] } = await prepare(dir, id);
       try { this.beforeSpawn(); } catch (error) { finalize?.(false); throw error; }
       let archiveSession;
@@ -183,7 +183,13 @@ class Jobs {
         catch (e) { throw new Error(String(e.message).startsWith('JOB_ARCHIVE_FULL') ? e.message : 'JOB_ARCHIVE_UNAVAILABLE: command was not started'); }
       }
       let child;
-      try { child = spawn(argv[0], argv.slice(1), { cwd: dir, env, stdio: ['ignore', 'pipe', 'pipe', ...fds], detached: true }); }
+      try {
+        if (submission) {
+          await submission.authorize();
+          this.beforeSpawn();
+        }
+        child = spawn(argv[0], argv.slice(1), { cwd: dir, env, stdio: ['ignore', 'pipe', 'pipe', ...fds], detached: true });
+      }
       catch (e) { archiveSession?.finish(null); finalize?.(false); throw e; }
       job = { id, workspaceId: workspace.id, child, pid: child.pid, output: '', outputHead: '', stdoutTail: '', stderrTail: '',
         truncated: false, outputChars: 0, stdoutChars: 0, stderrChars: 0, waiters: new Set(),

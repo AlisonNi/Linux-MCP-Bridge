@@ -129,7 +129,7 @@ function validatePlan(plan, registry, state) {
       p.TimeoutStopUSec !== 15000000 || p.UMask !== 0o077 || !Number.isSafeInteger(p.RuntimeMaxUSec) ||
       p.RuntimeMaxUSec <= 0 || p.RuntimeMaxUSec > 1800000000) fail('PLAN_INVALID');
 }
-function commandArgs(spec, directory) {
+function nativeWorkerCommandArgs(spec, directory) {
   // CLI setters use Sec names in v245, while systemctl show exposes USec properties.
   const props = ['Type=exec', 'KillMode=control-group', 'SendSIGKILL=yes', 'Restart=no', 'UMask=0077', 'NoNewPrivileges=yes',
     'TimeoutStartSec=1500ms', 'TimeoutStopSec=15s', 'RuntimeMaxSec=' + spec.runtimeMaxUs + 'us',
@@ -168,7 +168,7 @@ function createNativeWorkerSubmitter({ registry, command, clock = sampleClock } 
         const options = { timeout: 1000, maxBuffer: 4096, encoding: 'utf8', signal: abort.signal,
           env: { PATH: '/usr/bin:/bin', XDG_RUNTIME_DIR: '/run/user/' + process.getuid(),
             DBUS_SESSION_BUS_ADDRESS: 'unix:path=/run/user/' + process.getuid() + '/bus' } };
-        const result = await Promise.race([Promise.resolve().then(() => { if (abort.signal.aborted) fail('ABORTED'); return command('/usr/bin/systemd-run', commandArgs(spec, registry.directory), options); }),
+        const result = await Promise.race([Promise.resolve().then(() => { if (abort.signal.aborted) fail('ABORTED'); return command('/usr/bin/systemd-run', nativeWorkerCommandArgs(spec, registry.directory), options); }),
           new Promise((_, reject) => { timer = setTimeout(() => { abort.abort(); reject(new Error('TIMEOUT')); }, 1000); })]);
         if (!result || typeof result.stdout !== 'string' || typeof result.stderr !== 'string' ||
             result.exitCode !== undefined && result.exitCode !== 0 || result.code !== undefined && result.code !== 0 ||
@@ -245,4 +245,4 @@ async function inspectNativeWorkerStart(registry, { allowBound = false } = {}) {
       state.entry.state === 'bound' && !same(state.entry.observed.processIdentity, entered.processIdentity)) fail('DISCOVERY_PROCESS_CHANGED');
   return { ...state, spec, outcome, entered, requestHash: hash(spec) };
 }
-module.exports = { UNPARSED_BINDING_LEASE, nativeLaunchScope: scope, nativeLaunchBudget: budget, createNativeWorkerSubmitter, openNativeWorkerState, claimNativeWorker, inspectNativeWorkerStart };
+module.exports = { UNPARSED_BINDING_LEASE, nativeLaunchScope: scope, nativeLaunchBudget: budget, nativeWorkerCommandArgs, createNativeWorkerSubmitter, openNativeWorkerState, claimNativeWorker, inspectNativeWorkerStart };

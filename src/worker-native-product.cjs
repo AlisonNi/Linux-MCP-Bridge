@@ -11,6 +11,28 @@ const { socketIdentity, productRpc } = require('./worker-product-wire.cjs');
 const { sampleClock } = require('./worker-activation.cjs');
 const { releaseStartupAbort, assertStartupHandoff } = require('./worker-native-startup-abort.cjs');
 const fail = () => { throw new Error('WORKER_NATIVE_PRODUCT_UNVERIFIED'); };
+async function prepareNativeRole({ registry, role, secret, executionId, manifestHash, signal, setupRemaining }) {
+  const file = path.join(registry.directory, 'native-product-' + role + '.sock'), socket = await socketIdentity(file);
+  const beforeSend = () => { signal.throwIfAborted(); setupRemaining(); };
+  const rpc = kind => {
+    beforeSend();
+    return productRpc(file, secret, { version: 1, executionId, kind }, socket, { signal, beforeSend });
+  };
+  let reply;
+  try { reply = await rpc('prepare'); }
+  catch (error) {
+    // A lost response permits a status query for this execution only.
+    if (error.code === 'WORKER_NATIVE_ROLE_UNVERIFIED') throw error;
+  }
+  while (true) {
+    beforeSend();
+    if (reply && (reply.executionId !== executionId || reply.role !== role || reply.manifestHash !== manifestHash ||
+        !['pending', 'prepared'].includes(reply.status))) fail();
+    if (reply?.status === 'prepared') return;
+    await new Promise(resolve => setTimeout(resolve, 10));
+    reply = await rpc('status');
+  }
+}
 // startupAbort is the explicitly bounded startup-only authority. It is armed
 // before the first real submit and released immediately after a verified
 // startup, i.e. BEFORE prepareNativeTerminalExecution() can publish an E2 offer.
@@ -32,23 +54,28 @@ function createNativeProduct({ registry, driver, command, transportDirectory, cl
       if (!startup.startupRegisteredVerified) throw Object.assign(new Error('WORKER_NATIVE_PRODUCT_STARTUP_UNVERIFIED'), { startup });
       // Strict handoff: close the startup-only authority and prove a verified
       // startup result exists while no E2 offer/claim/lease has been published.
-      if (abortPermit) { releaseStartupAbort(abortPermit, 'startup-verified'); await assertStartupHandoff(abortPermit); }
-      const manifest = await readNativeProduct(registry), remaining = operationBudget(10000, Date.parse(registry.context.deadline));
-      const execution = await prepareNativeTerminalExecution({ registry, driver, clock, prepareRoles: async ({ executionId, signal }) => {
-        for (const role of ['controller', 'guard']) {
-          const file = path.join(registry.directory, 'native-product-' + role + '.sock'), socket = await socketIdentity(file);
-          let reply;
-          // Lost prepare ACK only permits status queries; never a second preparation.
-          try { reply = await productRpc(file, secret, { version: 1, executionId, kind: 'prepare' }, socket); } catch { /* Query the same operation. */ }
-          while (true) {
-            remaining(); if (signal.aborted) fail();
-            if (reply && (reply.executionId !== executionId || reply.role !== role || reply.manifestHash !== hash(manifest) || !['pending', 'prepared'].includes(reply.status))) fail();
-            if (reply?.status === 'prepared') break;
-            await new Promise(resolve => setTimeout(resolve, 10));
-            reply = await productRpc(file, secret, { version: 1, executionId, kind: 'status' }, socket);
+      let execution, remaining, stage = 'startup-handoff';
+      try {
+        if (abortPermit) { releaseStartupAbort(abortPermit, 'startup-verified'); await assertStartupHandoff(abortPermit); }
+        stage = 'terminal-setup';
+        const manifestHash = hash(await readNativeProduct(registry));
+        remaining = operationBudget(10000, Date.parse(registry.context.deadline));
+        execution = await prepareNativeTerminalExecution({ registry, driver, clock, prepareRoles: async ({ executionId, signal, setupRemaining }) => {
+          for (const role of ['controller', 'guard']) {
+            stage = role + '-prepare';
+            await prepareNativeRole({ registry, role, secret, executionId, manifestHash, signal, setupRemaining });
           }
-        }
-      } });
+          stage = 'terminal-arm';
+        } });
+      } catch (error) {
+        const cause = error.code || error.message;
+        const causeCode = ['WORKER_NATIVE_ROLE_UNVERIFIED', 'WORKER_TERMINAL_TIMEOUT', 'WORKER_TERMINAL_EXPIRED',
+          'WORKER_TERMINAL_RPC_UNVERIFIED', 'WORKER_TERMINAL_ARM_UNVERIFIED'].includes(cause) ? cause : 'UNVERIFIED';
+        // No usable terminal permit left prepareNativeTerminalExecution. Keep
+        // partial state for inspection and never reacquire startup authority.
+        throw Object.assign(new Error('WORKER_NATIVE_PRODUCT_PREPARATION_UNVERIFIED'), { nativePreparation:
+          Object.freeze({ stage, causeCode, startupAbortReleased: !!abortPermit, terminalPermitIssued: false, cleanupVerified: false }) });
+      }
       const session = await createLocalProductSession({ registry, execution, permit: execution.permit, startupBudget: remaining });
       try { remaining(); } catch (error) { await session.stop(); throw error; }
       if (!localMaintenance) return session;

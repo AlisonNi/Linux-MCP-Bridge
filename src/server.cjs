@@ -34,6 +34,8 @@ const VERSION = '0.5.2';
 
 function makeServer(workspace, active, audit, jobs, owner, desktop, runtimeInstanceId, getAccessWindow, allowLinux, builds, hardware) {
   const backend = jobs.description ? jobs.description() : null;
+  const archiveOnly = backend?.kind === 'native-worker-archive-v1';
+  const native = backend?.kind === 'native-worker-mcp-v1' || archiveOnly;
   const buildEnabled = builds && !workspace.publicReadOnly && workspace.buildProfiles?.length;
   const hardwareEnabled = hardware && !workspace.publicReadOnly && !!workspace.hardwareTests;
   const buildJob = id => buildEnabled && id.startsWith('build-');
@@ -48,7 +50,7 @@ function makeServer(workspace, active, audit, jobs, owner, desktop, runtimeInsta
     return result;
   };
   const server = new McpServer({ name: 'localbridge-linux', version: VERSION }, {
-    instructions: agent.instructions(workspace, { workerPrototype: !!backend }),
+    instructions: agent.instructions(workspace, { workerPrototype: !!backend && !native, workerNative: native }),
     maxToolInputElements: MAX_TOOL_INPUT_ELEMENTS
   });
   const tools = new Map();
@@ -59,7 +61,7 @@ function makeServer(workspace, active, audit, jobs, owner, desktop, runtimeInsta
     const output = outputSchema(name);
     const invoke = async (args, { requestId } = {}) => {
       const started = Date.now();
-      let began = false, actionCompleted = false, release;
+      let began = false, actionCompleted = false, release, jobId;
       try {
         await audit.record({ event: 'tool.requested', workspaceId: workspace.id, tool: name, requestId });
         began = true;
@@ -71,8 +73,9 @@ function makeServer(workspace, active, audit, jobs, owner, desktop, runtimeInsta
         if ((!backend && permission === 'shell') || name === 'connection_info') await jobs.prepare(w);
         const result = await action(args, w);
         actionCompleted = true;
-        const jobId = typeof result?.jobId === 'string' && /^[a-zA-Z0-9_-]{1,80}$/.test(result.jobId) ? result.jobId : null;
+        jobId = typeof result?.jobId === 'string' && /^[a-zA-Z0-9_-]{1,80}$/.test(result.jobId) ? result.jobId : null;
         await audit.record({ event: 'tool.ok', workspaceId: workspace.id, tool: name, requestId, jobId, ms: Date.now() - started });
+        if (native && !await active().catch(() => null)) return agent.errorResult('PERMISSION_DENIED', { actionMayHaveCompleted: !annotations.readOnlyHint });
         if (result && result.__image) return { content: [{ type: 'image', data: result.__image.data, mimeType: result.__image.mimeType },
           { type: 'text', text: JSON.stringify(result.metadata || {}) }] };
         // Decorate only the live response, never persist a stale deadline in job archives.
@@ -84,9 +87,15 @@ function makeServer(workspace, active, audit, jobs, owner, desktop, runtimeInsta
           'DESKTOP_LEASE_EXPIRED', 'STALE_REF', 'OUTSIDE_LEASE', 'PASSWORD_FIELD', 'NOT_EDITABLE', 'NO_ACTION', 'DISABLED', 'DESKTOP_UNAVAILABLE',
           'NOT_ACCESSIBLE', 'NO_X11_WINDOW', 'TARGET_CHANGED', 'NO_SCREENSHOT', 'GEOMETRY_CHANGED', 'OUT_OF_BOUNDS', 'KEY_UNAVAILABLE',
           'WAIT_TIMEOUT', 'AMBIGUOUS', 'CAPTURE_'].some(x => String(e.message || '').startsWith(x));
+        const auditFailure = async () => {
+          let details;
+          if (native && name === 'run_command' && await active().catch(() => null))
+            details = jobId ? { jobId } : e.details;
+          return agent.errorResult('AUDIT_UNAVAILABLE: inspect state before retrying', { actionMayHaveCompleted: !annotations.readOnlyHint, details });
+        };
         try { await audit.record({ event: 'tool.error', workspaceId: workspace.id, tool: name, requestId, outcome: uncertain ? 'inspect_state' : 'rejected' }); }
-        catch { return agent.errorResult('AUDIT_UNAVAILABLE: inspect state before retrying', { actionMayHaveCompleted: !annotations.readOnlyHint }); }
-        if (actionCompleted) return agent.errorResult('AUDIT_UNAVAILABLE: inspect state before retrying', { actionMayHaveCompleted: !annotations.readOnlyHint });
+        catch { return auditFailure(); }
+        if (actionCompleted) return auditFailure();
         return backend ? jobs.errorResult(e, annotations.readOnlyHint)
           : agent.errorResult(e.message || 'TOOL_ERROR', { readOnly: annotations.readOnlyHint, details: e.details });
       } finally { release?.(); }
@@ -95,10 +104,11 @@ function makeServer(workspace, active, audit, jobs, owner, desktop, runtimeInsta
     tools.set(name, { description, input, output, annotations, invoke, registered });
   }
   tool('connection_info', 'Read first: runtime identity, accessWindow close-time budget, limits, errorContract and command recovery. Save progress when endingSoon. Distinguish tool errors from executed commands with nonzero exit codes.', {}, (_a, w) => ({ version: VERSION, transport: 'streamable-http', sessionIdleSeconds: 1800,
-    runtimeInstanceId, agentExperienceVersion: 9, buildInfo, commandPersistence: backend ? 'worker-prototype' : 'memory',
+    runtimeInstanceId, agentExperienceVersion: 9, buildInfo, commandPersistence: native ? 'worker-native' : backend ? 'worker-prototype' : 'memory',
     commandRecovery: describeCommandRecovery({ workerPrototype: !!backend,
+      explicitMaintenanceHandoff: backend?.explicitMaintenanceHandoff ?? false,
       executionRuntimeInstanceId: backend ? backend.workerRuntimeInstanceId : runtimeInstanceId,
-      commandsEnabled: commandPolicy(w).enabled, archiveEnabled: !!jobs.archive, archiveAvailable: jobs.archive?.available === true }),
+      commandsEnabled: archiveOnly ? false : commandPolicy(w).enabled, archiveEnabled: !!jobs.archive, archiveAvailable: jobs.archive?.available === true }),
     ...(backend ? { commandBackend: backend } : {}), jobOwnership: 'workspace', interactiveShell: false,
     errorContract: { toolFailure: 'isError=true with structuredContent.error; also serialized in content[1]',
       domainCode: 'error.code', category: 'error.category', recovery: 'error.recovery',
@@ -109,9 +119,9 @@ function makeServer(workspace, active, audit, jobs, owner, desktop, runtimeInsta
       ...(jobs.archive ? { ...jobs.archive.limits, maxLogPageBytes: 65536, logCapacityBytes: jobs.archive.limits.perJobBytes - jobs.archive.metaReserve } : {}),
       processSurvivesRestart: false, automaticReplay: false },
     agentWorkflow: ['Inspect workspace_info and project instructions', 'Search and read relevant files', 'Edit using the latest SHA-256 version', 'Run commands and poll jobId to completion', 'Report actual exit code, changes and remaining issues'],
-    shellAvailable: commandPolicy(w).enabled, commandsAvailable: commandPolicy(w).enabled,
-    commandsEnabled: commandPolicy(w).enabled, hostShellAllowed: commandPolicy(w).host, commandMode: commandPolicy(w).mode,
-    gitAvailable: true, desktopAvailable: w.desktop, commandLimits: { maxRunning: LIMITS.maxRunning, maxTimeoutSeconds: LIMITS.maxTimeoutSeconds,
+    shellAvailable: archiveOnly ? false : commandPolicy(w).enabled, commandsAvailable: archiveOnly ? false : commandPolicy(w).enabled,
+    commandsEnabled: archiveOnly ? false : commandPolicy(w).enabled, hostShellAllowed: archiveOnly ? false : commandPolicy(w).host, commandMode: archiveOnly ? 'disabled' : commandPolicy(w).mode,
+    gitAvailable: true, desktopAvailable: archiveOnly ? false : w.desktop, commandLimits: { maxRunning: LIMITS.maxRunning, maxTimeoutSeconds: LIMITS.maxTimeoutSeconds,
       maxWaitMs: 10000, outputTailChars: LIMITS.maxOutputChars, outputHeadChars: 4096 },
     recovery: 'Commands belong to the workspace and survive session changes; after reconnecting use list_commands and get_command_output to check previous jobs instead of re-running them. The desktop lease belongs to this MCP session and ends when it closes or expires. Never replay an uncertain write, command or UI action; inspect state first.' }));
   tool('workspace_info', 'Read before coding: file paths and sandbox command cwd share this configured workspace root. Files there persist across independent tool calls and sessions; sandbox /tmp is private per command. Permissions describe technical capability, not authorization for an unrelated user task.', {}, (_a, w) => ({
@@ -124,8 +134,8 @@ function makeServer(workspace, active, audit, jobs, owner, desktop, runtimeInsta
       scenarios: w.hardwareTests.scenarios.map(s => ({ id: s.id, kind: s.kind })),
       grants: w.hardwareTests.grants.map(g => ({ id: g.id, deviceId: g.deviceId, scenarioId: g.scenarioId, expiresAt: g.expiresAt }))
     } } : {}),
-    read: true, write: w.write, commands: commandPolicy(w).enabled, shell: w.shell, commandMode: commandPolicy(w).mode,
-    commandsEnabled: commandPolicy(w).enabled, hostShellAllowed: commandPolicy(w).host,
+    read: true, write: archiveOnly ? false : w.write, commands: archiveOnly ? false : commandPolicy(w).enabled, shell: archiveOnly ? false : w.shell, commandMode: archiveOnly ? 'disabled' : commandPolicy(w).mode,
+    commandsEnabled: archiveOnly ? false : commandPolicy(w).enabled, hostShellAllowed: archiveOnly ? false : commandPolicy(w).host,
     developmentContext: { workspaceId: w.id, projectPath: '.', commandCwd: '.', filesPersistAcrossCalls: true,
       filesPersistAcrossSessions: true, fileToolsAndSandboxShareRoot: commandPolicy(w).mode === 'sandbox',
       taskBoundary: 'Configured workspace/token; a subdirectory alone does not further restrict authorized Bash.',
@@ -162,6 +172,7 @@ function makeServer(workspace, active, audit, jobs, owner, desktop, runtimeInsta
     path: z.string(), startLine: z.number().int().min(1).default(1), endLine: z.number().int().min(1).optional(),
     maxBytes: z.number().int().min(1).max(524288).default(524288)
   }, (a, w) => files.readFile(w.root, a.path, a));
+  if (!archiveOnly) {
   tool('write_file', 'Create or replace one file in this workspace; it is visible to later file, sandbox command and Git calls. Existing file needs its latest sha256 version; new file needs expectedVersion=new. On STALE_FILE read again and reconcile.', {
     path: z.string(), content: z.string(), expectedVersion: z.string(), createParents: z.boolean().default(false)
   }, (a, w) => files.writeFile(w.root, a.path, a.content, a.expectedVersion, { createParents: a.createParents }), 'write');
@@ -171,6 +182,7 @@ function makeServer(workspace, active, audit, jobs, owner, desktop, runtimeInsta
       newText: z.string().describe('Replacement text; empty string deletes the matched anchor.')
     }).strict()).min(1).max(50), dryRun: z.boolean().default(false)
   }, (a, w) => files.applyPatch(w.root, a.path, a.expectedVersion, a.hunks, { dryRun: a.dryRun }), 'write');
+  }
   // Phase 1: Skills are read-only instruction folders (NOT callable MCP tools).
   tool('list_skills', 'Discover installed Skills and their directory and SKILL.md path on the connected host. Skills are folders of instructions and resources, NOT MCP tools: read the returned SKILL.md, then any referenced files, and follow its guidance; do not invoke the Skill name as a tool. Read-only: does not execute, install or modify anything.', {},
     (_a, w) => { const dir = skills.defaultGlobalSkillsDir(); const listing = skills.listSkills(dir, w.root); return { directory: listing.directory, enabled: listing.enabled, count: listing.skills.length, skills: listing.skills }; });
@@ -178,8 +190,8 @@ function makeServer(workspace, active, audit, jobs, owner, desktop, runtimeInsta
     name: z.string().min(1).max(120), file: z.string().max(260).optional().describe('Relative path inside the skill folder; defaults to its SKILL.md / skill.md.')
   }, (a, w) => { const dir = skills.defaultGlobalSkillsDir(); return skills.readSkillFile(dir, w.root, a.name, a.file || 'SKILL.md'); });
   // Command tools are advertised when commands are enabled; later revocation is enforced per call and by the watchdog.
-  if (commandPolicy(workspace).enabled) {
-  tool('run_command', 'Start one non-interactive Bash job; optionally wait up to waitMs for completion in this call. Requires commands=true. Local shell=false enforces bubblewrap; shell=true runs on the host as the service user. Remote arguments cannot switch modes. Check completed/success; a nonzero exitCode is an executed command failure, not a parameter error. Poll the same jobId if running, never re-submit to wait. ' + (backend ? 'Experimental local worker: only explicit local maintenance handoff preserves jobs across controller changes, within the original deadline; stop/panic/expiry/revocation still terminate them.' : 'Jobs survive MCP sessions, not service restart.'), {
+  if (!archiveOnly && commandPolicy(workspace).enabled) {
+  tool('run_command', 'Start one non-interactive Bash job; optionally wait up to waitMs for completion in this call. Requires commands=true. Local shell=false enforces bubblewrap; shell=true runs on the host as the service user. Remote arguments cannot switch modes. Check completed/success; a nonzero exitCode is an executed command failure, not a parameter error. Poll the same jobId if running, never re-submit to wait. ' + (native ? 'Native Worker jobs survive MCP session changes within the original authorization.' : backend ? 'Experimental local worker: only explicit local maintenance handoff preserves jobs across controller changes, within the original deadline; stop/panic/expiry/revocation still terminate them.' : 'Jobs survive MCP sessions, not service restart.'), {
     command: z.string().min(1).max(LIMITS.maxCommandChars), cwd: z.string().default('.'), allowUnsandboxed: z.boolean().default(false).describe('Deprecated compatibility field; cannot override locally configured sandbox/host mode.'),
     timeoutSeconds: z.number().int().min(1).max(LIMITS.maxTimeoutSeconds).default(LIMITS.defaultTimeoutSeconds),
     waitMs: z.number().int().min(0).max(10000).default(0)
@@ -193,7 +205,7 @@ function makeServer(workspace, active, audit, jobs, owner, desktop, runtimeInsta
     }, 'build');
   if (hardwareEnabled) tool('run_hardware_test', 'Submit a locally granted hardware test through the isolated V4L2 boundary. Use workspace_info to inspect grants. Poll the same jobId with get_command_output.',
     hardwareTestInput, (args, w) => hardware.submit(w, args, active), 'hardware');
-  if (commandPolicy(workspace).enabled || buildEnabled || hardwareEnabled) {
+  if (archiveOnly || commandPolicy(workspace).enabled || buildEnabled || hardwareEnabled) {
   tool('get_command_output', 'Status and bounded output views of a workspace job. waitMs waits without replay. When resultArchive is enabled, logOffset requests a UTF-8 byte page of the merged log; continue with archivedLog.nextOffset. Confirmed archived results remain queryable after restart; an unconfirmed result returns JOB_INTERRUPTED.', {
     jobId: z.string().min(1).max(80), tailChars: z.number().int().min(0).max(LIMITS.maxOutputChars).default(LIMITS.maxOutputChars),
     headChars: z.number().int().min(0).max(4096).optional(), waitMs: z.number().int().min(0).max(10000).default(0),
@@ -201,9 +213,10 @@ function makeServer(workspace, active, audit, jobs, owner, desktop, runtimeInsta
   }, (a, w) => {
     if (buildJob(a.jobId)) return buildOutput(w, a.jobId, a);
     if (hwJob(a.jobId)) return hardware.output(w, a.jobId, a, active);
-    shellEnabled(w);
+    if (!archiveOnly) shellEnabled(w);
     return jobs.getOutput(w, a.jobId, a);
-  }, jobPermission);
+  }, archiveOnly ? 'read' : jobPermission);
+  if (!archiveOnly) {
   tool('cancel_command', 'Request termination of a command of this workspace (SIGTERM, then SIGKILL after 3 seconds). Check get_command_output afterwards.', {
     jobId: z.string().min(1).max(80)
   }, (a, w) => {
@@ -212,6 +225,7 @@ function makeServer(workspace, active, audit, jobs, owner, desktop, runtimeInsta
     shellEnabled(w);
     return jobs.cancel(w.id, a.jobId, w.root);
   }, jobPermission);
+  }
   tool('list_commands', 'List command jobs of this workspace (running first, then recently finished) with jobId, status, exitCode, reason and elapsed time; no output text. Use it to recover jobIds after a reconnect or session reset.', {},
     async (_a, w) => {
       if (backend) return jobs.listResult(w);
@@ -220,10 +234,10 @@ function makeServer(workspace, active, audit, jobs, owner, desktop, runtimeInsta
       if (command && (buildEnabled || hardwareEnabled)) await jobs.prepare(w);
       const list = [...(command ? jobs.list(w.id, w.root) : []), ...(buildEnabled ? builds.list(w) : []), ...(hardwareEnabled ? hardware.list(w) : [])];
       return { count: list.length, jobs: list, incompleteArchivedJobIds: command ? jobs.incomplete(w) : [] };
-    }, jobPermission);
+    }, archiveOnly ? 'read' : jobPermission);
   }
   // Desktop tools (AT-SPI elements of GTK apps + X11 screen input). Same advertise-at-start / enforce-per-call rule as shell.
-  if (workspace.desktop) {
+  if (!archiveOnly && workspace.desktop) {
   const ref = z.number().int().min(1).max(2 ** 31);
   tool('desktop_list_windows', 'List top-level windows on the board screen: windowId (X11, for screen tools), windowRef (AT-SPI, null if the app is not accessible), app, pid, title, active, minimized, bounds, accessible.', {},
     () => desktop.listWindows(), 'desktop');
@@ -299,8 +313,11 @@ function createApp({ configPath, audit, maxSessions = 24, publicGuard = null, co
   archiveDirectory = null, archiveOptions, commandBackend = null, hardwareAdapterFactory = null } = {}) {
   if (!audit) throw new Error('AUDIT_REQUIRED');
   const allowLinux = process.platform === 'linux' && !publicGuard && !codingGuard && !publicIngress && !commandBackend;
-  if (commandBackend && (!require('./worker-mcp.cjs').isPrototypeBackend(commandBackend) || archiveDirectory || publicGuard || codingGuard ||
-      configPath !== commandBackend.configPath)) throw new Error('WORKER_BACKEND_OPT_IN_INVALID');
+  const workerBackend = commandBackend && require('./worker-mcp.cjs');
+  const nativeArchive = commandBackend ? workerBackend.isNativeClosedArchiveBackend(commandBackend) : false;
+  const native = commandBackend ? (workerBackend.isNativeBackend(commandBackend) || nativeArchive) : false;
+  if (commandBackend && ((!workerBackend.isPrototypeBackend(commandBackend) && !native) || archiveDirectory || publicGuard || codingGuard ||
+      publicIngress || configPath !== commandBackend.configPath)) throw new Error('WORKER_BACKEND_OPT_IN_INVALID');
   if (typeof getServiceDeadline !== 'function') throw new Error('ACCESS_WINDOW_INVALID');
   // An opt-in, pinned sandbox window. Never relax the existing public read-only guard.
   // Copy primitives so changing the caller's descriptor cannot move its boundary.
@@ -317,7 +334,7 @@ function createApp({ configPath, audit, maxSessions = 24, publicGuard = null, co
       w.write === true && w.commands === true && w.shell === false && w.desktop === false && !w.publicReadOnly;
   }
   const publicDeadline = publicGuard?.deadline ?? null;
-  const getAccessWindow = w => accessWindow([getServiceDeadline(), codingDeadline, publicDeadline,
+  const getAccessWindow = w => accessWindow([getServiceDeadline(), native ? commandBackend.deadline : null, codingDeadline, publicDeadline,
     w.publicReadOnly ? Date.parse(w.expiresAt) : null].filter(value => value !== null));
   const app = express();
   app.disable('x-powered-by');
@@ -402,7 +419,23 @@ function createApp({ configPath, audit, maxSessions = 24, publicGuard = null, co
     for (const [id, session] of sessions) if (!session.inFlight && Date.now() - session.lastActive > 30 * 60 * 1000) void closeSession(id);
   }, 60000);
   pruner.unref?.();
-  app.get('/healthz', (_req, res) => res.json({ service: 'LocalBridge-Linux', version: VERSION, status: 'development' }));
+  app.get('/healthz', async (_req, res) => {
+    if (nativeArchive) {
+      try {
+        await commandBackend.checkWorkspace(commandBackend.workspace);
+        commandBackend.assertOpen();
+      } catch { return res.status(503).json({ service: 'LocalBridge-Linux', version: VERSION, status: 'archive-unavailable' }); }
+      return res.json({ service: 'LocalBridge-Linux', version: VERSION, status: 'read-only-archive' });
+    }
+    if (native) {
+      try {
+        await commandBackend.checkWorkspace(commandBackend.workspace);
+        await commandBackend.info({ requestTimeoutMs: 1000 });
+        commandBackend.assertOpen();
+      } catch { return res.status(503).json({ service: 'LocalBridge-Linux', version: VERSION, status: 'worker-unavailable' }); }
+    }
+    return res.json({ service: 'LocalBridge-Linux', version: VERSION, status: 'development' });
+  });
   app.all('/mcp/:token', async (req, res, next) => {
     try {
       const w = await currentWorkspace(req.params.token);
@@ -461,6 +494,11 @@ function createApp({ configPath, audit, maxSessions = 24, publicGuard = null, co
     if (mode === 'handoff') handedOff = await commandBackend.handoff();
     clearInterval(pruner); clearInterval(watchdog);
     const closeClients = async () => { await Promise.all([...sessions.keys()].map(closeSession)); await desktop.stop(); };
+    if (native) {
+      const detached = handedOff || commandBackend.detach();
+      await closeClients();
+      return detached;
+    }
     if (commandBackend) {
       const [result] = await Promise.all([handedOff || commandBackend.stop(mode === 'panic' ? 'panic' : 'stop'), closeClients()]);
       return result;
@@ -469,10 +507,16 @@ function createApp({ configPath, audit, maxSessions = 24, publicGuard = null, co
     await Promise.all([jobs.waitIdle(), builds?.jobs.waitIdle()]); await jobs.ready; if (!jobs.hasRunning()) archive?.close();
   };
   return { app, sessions, jobs, desktop, close: () => close('stop'),
-    ...(commandBackend ? { handoffForMaintenance: () => close('handoff'), panicPrototype: () => close('panic') } : {}) };
+    ...(commandBackend && (!native || commandBackend.ownerManaged) ? { handoffForMaintenance: () => close('handoff') } : {}),
+    ...(commandBackend && !native ? { panicPrototype: () => close('panic') } : {}) };
 }
 async function start({ configPath = process.env.LOCALBRIDGE_CONFIG_PATH, auditPath = process.env.LOCALBRIDGE_AUDIT_PATH || defaultAuditPath(),
   port = Number(process.env.LOCALBRIDGE_PORT ?? 6793), getServiceDeadline, commandBackend = null, publicIngress = false } = {}) {
+  if (commandBackend) {
+    const workerBackend = require('./worker-mcp.cjs');
+    if (workerBackend.isNativeBackend(commandBackend) || workerBackend.isNativeClosedArchiveBackend(commandBackend))
+      throw new Error('WORKER_NATIVE_ENTRY_OWNER_REQUIRED');
+  }
   // Explicit opt-in only: with no backend, effectiveConfigPath() is the original
   // configPath and every following line behaves exactly as before.
   const effectiveConfig = effectiveConfigPath(configPath, commandBackend);

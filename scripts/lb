@@ -73,6 +73,7 @@ start_options() {
     --public) MODE=public ;;
     --named) MODE=named ;;
     --funnel) MODE=funnel ;;
+    --native) die "explicit Native entry uses: scripts/lb native-start --workspace <id> --transport-dir <dir> --ack I_UNDERSTAND_NATIVE_ENTRY_OPT_IN (never silently falls back to ordinary Jobs)" ;;
     *) die "unknown option $1" ;;
   esac
   if [ -n "${2:-}" ]; then HOURS="$2"; elif [ "$MODE" = named ]; then HOURS=0; fi
@@ -330,6 +331,8 @@ case "$cmd" in
   status) show_status ;;
   maintenance) maintenance ;;
   owner-maintenance) exec "$NODE" "$PROJECT/scripts/owner-maintenance.cjs" "$@" ;;
+  native-start|native-status|native-stop|native-panic|native-handoff|native-restart|native-jobs|native-job)
+    exec "$NODE" "$PROJECT/scripts/native-entry.cjs" "${cmd#native-}" "$@" ;;
   tailscale-check) "$NODE" "$PROJECT/scripts/tailscale-check.cjs" ;;
   funnel-check) "$NODE" "$PROJECT/scripts/funnel-check.cjs" ;;
   named-check) LB_CLOUDFLARED="$CFD" "$NODE" "$PROJECT/scripts/named-check.cjs" ;;

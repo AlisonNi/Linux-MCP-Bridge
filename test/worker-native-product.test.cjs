@@ -6,7 +6,7 @@ const { nativeProductFixture } = require('./fixtures/worker-native-product-fixtu
 const { mcpClient } = require('../scripts/worker-mcp-check.cjs');
 const { createNativeProduct } = require('../src/worker-native-product.cjs');
 const { createTerminalLabDriver, verifyNativeTerminalAction } = require('../src/worker-terminal.cjs');
-const { createSystemdInstanceDriver } = require('../src/worker-systemd.cjs');
+const { createSystemdInstanceDriver, createNativeExitObserver } = require('../src/worker-systemd.cjs');
 const { startupAbortState, assertStartupHandoff } = require('../src/worker-native-startup-abort.cjs');
 const { exerciseMaintenance } = require('../scripts/native-product-c5c6-real-check.cjs');
 test('native product: actual fixed roles, same PID READY, asynchronous controller/worker exit', { timeout: 35000 }, async t => {
@@ -61,6 +61,8 @@ test('native product: actual fixed roles, same PID READY, asynchronous controlle
   assert.equal(first.port, second.port); assert.equal(first.workerRuntimeInstanceId, second.workerRuntimeInstanceId);
   assert.notEqual(first.runtimeInstanceId, second.runtimeInstanceId);
   assert.equal((await f.registry.read('launch-status.json')).phase, 'registering');
+  const observer = await createNativeExitObserver({ registry: f.registry,
+    command: f.query, readText: f.readText, readdir: f.readdir });
   const closed = await session.stop();
   assert.equal(closed.phase, 'closed', JSON.stringify({ ...closed, queryFailure: f.queryFailure, stopCalls: f.stopCalls }));
   const packet = await f.received;
@@ -68,7 +70,82 @@ test('native product: actual fixed roles, same PID READY, asynchronous controlle
   assert.equal(packet.credentials[0][1], process.getuid());
   assert.deepEqual(f.stopCalls, ['controller', 'worker']); assert.equal(closed.terminal.verified, true);
   assert.equal(await f.registry.read('lease.json'), null);
+  const observed = await observer.observe('controller');
+  assert.equal(observed.exitVerified, true, JSON.stringify(observed));
+  assert.deepEqual([observed.before.ActiveState, observed.processBefore, observed.groupState], ['inactive', 'exited', 'empty']);
+  assert.deepEqual(f.stopCalls, ['controller', 'worker']);
 });
+for (const scenario of ['prepare refusal', 'prepare timeout', 'lost arm ACK']) {
+  test(`native handoff freezes after ${scenario} without issuing an E2 permit`, { timeout: 45000 }, async t => {
+    const f = await nativeProductFixture(t, { startupAbortAdapter: true });
+    const http = require('node:http'), originalRequest = http.request, calls = [];
+    const { Readable } = require('node:stream');
+    const target = scenario === 'lost arm ACK' ? '/terminal-guard-v1.sock' : '/native-product-guard.sock';
+    let permit, statusSignal;
+    t.mock.method(http, 'request', function (options, callback) {
+      if (!options.socketPath?.endsWith(target)) return originalRequest.call(this, options, callback);
+      let kind;
+      const request = originalRequest.call(this, options, response => {
+        if (scenario === 'lost arm ACK' && kind === 'arm') {
+          callback(response);
+          response.destroy(new Error('LOST_ARM_ACK'));
+        } else if (scenario === 'prepare timeout' && kind === 'status') {
+          // Keep returning a valid, stale pending snapshot until the owner budget expires.
+          let data = '';
+          response.on('data', chunk => { data += chunk; });
+          response.on('end', () => {
+            const snapshot = Readable.from([JSON.stringify({ ...JSON.parse(data), status: 'pending' })]);
+            snapshot.statusCode = response.statusCode;
+            callback(snapshot);
+          });
+        } else callback(response);
+      });
+      const end = request.end;
+      request.end = function (body, ...args) {
+        const message = JSON.parse(body);
+        kind = message.kind;
+        calls.push(message);
+        if (kind === 'status') statusSignal = options.signal;
+        if (scenario === 'prepare refusal' && kind === 'prepare') request.removeHeader('authorization');
+        return end.call(this, body, ...args);
+      };
+      return request;
+    });
+    const product = f.product({ onAbortPermit: value => { permit = value; }, localMaintenance: true, localOwnerHost: true });
+    await assert.rejects(product.start(), error => {
+      assert.equal(error.message, 'WORKER_NATIVE_PRODUCT_PREPARATION_UNVERIFIED');
+      assert.ok(Object.isFrozen(error.nativePreparation));
+      if (scenario === 'prepare timeout')
+        assert.ok(['WORKER_TERMINAL_TIMEOUT', 'WORKER_TERMINAL_EXPIRED'].includes(error.nativePreparation.causeCode));
+      assert.deepEqual(error.nativePreparation, { stage: scenario === 'lost arm ACK' ? 'terminal-arm' : 'guard-prepare',
+        causeCode: { 'prepare refusal': 'WORKER_NATIVE_ROLE_UNVERIFIED', 'prepare timeout': error.nativePreparation.causeCode,
+          'lost arm ACK': 'UNVERIFIED' }[scenario],
+        startupAbortReleased: true, terminalPermitIssued: false, cleanupVerified: false });
+      return true;
+    });
+    const count = calls.length;
+    await assert.rejects(product.start(), /WORKER_NATIVE_PRODUCT_UNVERIFIED/);
+    await new Promise(resolve => setTimeout(resolve, 50));
+    assert.equal(calls.length, count, 'settled preparation schedules no later requests');
+    assert.equal(calls.filter(call => call.kind === (scenario === 'lost arm ACK' ? 'arm' : 'prepare')).length, 1);
+    if (scenario === 'prepare timeout') assert.equal(statusSignal?.aborted, true);
+    else assert.equal(count, 1);
+    const offer = await f.registry.read('terminal-offer-v1.json');
+    assert.ok(offer);
+    assert.ok(calls.every(call => call.executionId === offer.executionId));
+    assert.deepEqual(f.calls, ['worker', 'controller', 'guard']);
+    assert.deepEqual(f.startupStops, []);
+    assert.deepEqual(f.stopCalls, []);
+    assert.equal(f.packet, undefined);
+    assert.equal(startupAbortState(permit).releaseReason, 'startup-verified');
+    assert.deepEqual(startupAbortState(permit).consumed, []);
+    await assert.rejects(assertStartupHandoff(permit), /E2_FORMED/);
+    for (const file of ['terminal-claim-v1.json', 'lease.json', 'terminal-result-v1.json', 'terminal-closed-v1.json',
+      'product-offer-v1.json', 'owner-maintenance.json', 'native-startup-abort-result.json']) {
+      assert.equal(await f.registry.read(file), null, file);
+    }
+  });
+}
 test('native maintenance path keeps the actual original job running, then reads its archive without replay', { timeout: 45000 }, async t => {
   // Actual roles, HTTP MCP and archive; manager/cgroup observation stays injected.
   const f = await nativeProductFixture(t), session = await f.product().start();
@@ -138,7 +215,7 @@ for (const [kind, causeCode] of [
 ]) test(`native pre-open refuses ${kind} after registration`, { timeout: 45000 }, async t => {
   const f = await nativeProductFixture(t);
   const prepared = async () => (await f.registry.read('product-state-v1.json'))?.phase === 'prepared';
-  let changed = false;
+  let changed = false, startupCleanup;
   if (kind === 'overlapping owner group' || kind === 'foreign role group') {
     const read = f.nativeRead;
     f.nativeRead = async file => {
@@ -170,6 +247,7 @@ for (const [kind, causeCode] of [
   await assert.rejects(f.product({ localMaintenance: true, localOwnerHost: true }).start(), error => {
     assert.equal(error.message, 'WORKER_PRODUCT_UNVERIFIED');
     assert.equal(error.productStage, 'pre-open');
+    startupCleanup = error.startupCleanup;
     if (kind === 'revoked authorization' && error.controllerPhase === 'unverified') {
       // The controller watchdog can close its own socket before the owner's
       // final authorization read completes.
@@ -184,16 +262,66 @@ for (const [kind, causeCode] of [
   assert.equal((await f.registry.read('native-startup-result.json')).startupRegisteredVerified, true);
   assert.equal((await f.registry.read('product-state-v1.json')).child, null);
   assert.equal(await f.registry.read('owner-maintenance.json'), null);
+  assert.ok(startupCleanup && Object.isFrozen(startupCleanup));
   if (kind === 'guard out of standby') {
     // Original E2 can still close the matching generations after guard READY.
     assert.deepEqual(f.stopCalls, ['controller', 'worker']);
+    assert.deepEqual(startupCleanup, { phase: 'closed', verified: true, resourceCleanupVerified: true,
+      terminalStatus: 'stopped', controllerExitVerified: true, workerExitVerified: true, guardExitVerified: true });
   } else if (kind === 'revoked authorization') {
     // The Worker may notice the revocation and exit before its E2 stop slot.
     assert.deepEqual(f.stopCalls, ['controller', 'worker'].slice(0, f.stopCalls.length));
   } else {
     assert.deepEqual(f.stopCalls, []);
     assert.equal(await f.registry.read('terminal-closed-v1.json'), null);
+    assert.equal(startupCleanup.phase, 'unverified');
+    assert.equal(startupCleanup.verified, false);
   }
+});
+
+test('native startup reports original E2 cleanup when the product offer cannot be created', { timeout: 30000 }, async t => {
+  const f = await nativeProductFixture(t);
+  const offer = path.join(f.directory, 'product-offer-v1.json'), open = fs.open;
+  let offerAttempts = 0;
+  t.mock.method(fs, 'open', async (file, ...args) => {
+    if (file === offer && args[0] === 'wx') {
+      offerAttempts++;
+      throw new Error('WORKER_TEST_OFFER_WRITE_FAILED');
+    }
+    return open(file, ...args);
+  });
+  await assert.rejects(f.product().start(), {
+    message: 'WORKER_TEST_OFFER_WRITE_FAILED',
+    startupCleanup: { phase: 'closed', verified: true, resourceCleanupVerified: true, terminalStatus: 'stopped',
+      controllerExitVerified: true, workerExitVerified: true, guardExitVerified: true }
+  });
+  assert.equal(offerAttempts, 1);
+  assert.deepEqual(f.stopCalls, ['controller', 'worker']);
+  assert.equal(await f.registry.read('product-offer-v1.json'), null);
+  assert.equal((await f.registry.read('terminal-closed-v1.json')).verified, true);
+});
+
+test('native startup preserves the original verification failure when archive release fails', { timeout: 30000 }, async t => {
+  const f = await nativeProductFixture(t);
+  const lock = path.join(f.directory, 'jobs', '.lock'), open = fs.open;
+  let closeCalls = 0;
+  t.mock.method(fs, 'open', async (file, ...args) => {
+    const handle = await open(file, ...args);
+    if (file !== lock || typeof args[0] !== 'number') return handle;
+    const close = handle.close.bind(handle);
+    handle.stat = async () => { throw new Error('WORKER_TEST_ARCHIVE_VERIFY_FAILED'); };
+    handle.close = async () => { closeCalls++; await close(); throw new Error('injected release failure'); };
+    return handle;
+  });
+  await assert.rejects(f.product({ localMaintenance: true, localOwnerHost: true }).start(), {
+    message: 'WORKER_PRODUCT_UNVERIFIED', productStage: 'verify', causeCode: 'WORKER_TEST_ARCHIVE_VERIFY_FAILED',
+    startupCleanup: { phase: 'unverified', verified: false, resourceCleanupVerified: false, terminalStatus: 'stopped',
+      controllerExitVerified: true, workerExitVerified: true, guardExitVerified: true }
+  });
+  assert.equal(closeCalls, 1);
+  assert.deepEqual(f.stopCalls, ['controller', 'worker']);
+  assert.equal((await f.registry.read('terminal-closed-v1.json')).verified, true);
+  assert.equal(await f.registry.read('owner-maintenance.json'), null);
 });
 
 test('native pre-open cannot continue after the shared open budget expires', { timeout: 45000 }, async t => {
@@ -251,6 +379,74 @@ test('native residual group cannot retire a controller or stop the worker', { ti
   assert.equal(result.terminal.controllerExitVerified, false); assert.deepEqual(f.stopCalls, ['controller']);
   assert.ok(await f.registry.read('lease.json')); assert.equal(await f.registry.read('terminal-closed-v1.json'), null);
 });
+for (const scenario of ['retained', 'failed', 'replacement', 'active-empty', 'nested-cleared', 'nested-residue', 'nested-unreadable']) {
+  test(`native E2 terminal matrix: ${scenario}`, { timeout: 50000 }, async t => {
+    const f = await nativeProductFixture(t), session = await f.product().start();
+    const original = (await f.registry.inspect()).entries.find(entry => entry.role === 'controller');
+    const offer = await f.registry.read('terminal-offer-v1.json');
+    const group = '/sys/fs/cgroup' + original.observed.controlGroup;
+    const exited = () => f.stopCalls.includes('controller') && f.props.controller.MainPID === '0';
+    const nested = scenario.startsWith('nested-');
+    let terminalSamples = 0, reads = 0;
+    f.beforeQuery = role => {
+      if (role !== 'controller' || !exited()) return;
+      terminalSamples++;
+      const view = f.props.controller;
+      if (scenario === 'failed') Object.assign(view, { ActiveState: 'failed', SubState: 'failed' });
+      if (scenario === 'retained' && terminalSamples <= 2) view.ActiveState = 'deactivating';
+      if (scenario === 'replacement') view.InvocationID = 'f'.repeat(32);
+      if (scenario === 'active-empty') Object.assign(view, { ActiveState: 'active', SubState: 'exited' });
+    };
+    if (nested) {
+      const dirent = name => ({ name, isDirectory: () => true, isSymbolicLink: () => false });
+      f.nativeReaddir = file => {
+        if (!exited()) return;
+        if (file === group) return [dirent('branch')];
+        if (file === group + '/branch') return [dirent('leaf')];
+        if (file === group + '/branch/leaf') return [];
+      };
+      const read = f.nativeRead;
+      f.nativeRead = async file => {
+        if (!exited()) return read(file);
+        if (file === group + '/branch/cgroup.procs') return '';
+        if (file !== group + '/branch/leaf/cgroup.procs') return read(file);
+        reads++;
+        assert.deepEqual(f.stopCalls, ['controller'], 'worker must wait for the recursive proof');
+        if (scenario === 'nested-unreadable') throw Object.assign(new Error('injected cgroup read failure'), { code: 'EACCES' });
+        return scenario === 'nested-cleared' && reads > 2 ? '' : process.pid + '\n';
+      };
+    }
+    const result = await session.stop();
+    const success = ['retained', 'failed', 'nested-cleared'].includes(scenario);
+    assert.equal(result.phase, success ? 'closed' : 'unverified', JSON.stringify(result.terminal));
+    assert.equal(result.terminal.readyObserved, true);
+    assert.equal(result.terminal.executionId, offer.executionId);
+    assert.equal(result.terminal.controllerExitVerified, success);
+    assert.equal(result.terminal.workerExitVerified, success);
+    assert.equal(result.terminal.guardExitVerified, success);
+    const ledger = await f.registry.inspect();
+    assert.equal(ledger.entries.find(entry => entry.role === 'controller').state, success ? 'retired' : 'bound');
+    assert.equal((await f.registry.read('terminal-claim-v1.json')).executionId, offer.executionId);
+    const lease = await f.registry.read('lease.json');
+    if (success) {
+      assert.equal(lease, null);
+      assert.equal((await f.registry.read('terminal-closed-v1.json')).released, true);
+      assert.ok(terminalSamples >= (scenario === 'retained' ? 4 : 2));
+    } else {
+      assert.equal(lease.executionId, offer.executionId);
+      assert.equal(lease.leaseId, ledger.execution.leaseId);
+      assert.equal(await f.registry.read('terminal-closed-v1.json'), null);
+      assert.equal((await f.registry.read('terminal-result-v1.json')).status, 'unknown');
+      assert.equal(result.terminal.nativeFailureCode, {
+        replacement: 'WORKER_SYSTEMD_GENERATION_CHANGED', 'active-empty': 'WORKER_SYSTEMD_EXIT_STATE_UNVERIFIED',
+        'nested-residue': 'WORKER_TERMINAL_EXPIRED', 'nested-unreadable': 'WORKER_SYSTEMD_UNVERIFIED'
+      }[scenario]);
+    }
+    if (nested) assert.ok(reads >= (scenario === 'nested-unreadable' ? 1 : 3));
+    await session.stop();
+    assert.deepEqual(f.stopCalls, success ? ['controller', 'worker'] : ['controller']);
+  });
+}
 test('native expiry closes MCP at original T while prearmed cleanup may survive T', { timeout: 30000 }, async t => {
   const f = await nativeProductFixture(t, { duration: 18000 }), session = await f.product().start(), state = await session.status();
   const original = f.context.deadline;

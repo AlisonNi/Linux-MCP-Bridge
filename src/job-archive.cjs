@@ -209,12 +209,13 @@ class JobArchive {
     } };
     return session;
   }
-  matching(workspace) {
+  matching(workspace, { prune = true } = {}) {
     if (!this.available) return [];
-    this.cleanup(); return [...this.records.values()].filter(r => r.workspaceId === workspace.id && r.workspaceKey === key(workspace.root));
+    if (prune) this.cleanup();
+    return [...this.records.values()].filter(r => r.workspaceId === workspace.id && r.workspaceKey === key(workspace.root));
   }
-  read(workspace, id, offset, limit) {
-    const record = this.matching(workspace).find(r => r.jobId === id);
+  read(workspace, id, offset, limit, options) {
+    const record = this.matching(workspace, options).find(r => r.jobId === id);
     if (!record) throw new Error('JOB_NOT_FOUND');
     if (!Number.isSafeInteger(offset) || offset < 0 || !Number.isInteger(limit) || limit < 4 || limit > 65536) throw new Error('INVALID_LOG_RANGE');
     const file = this.file(id, '.log'), size = this.privateFile(file, this.limits.perJobBytes).size;

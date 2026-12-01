@@ -4,10 +4,14 @@ const path = require('node:path');
 const { startPrototype } = require('./worker-prototype.cjs');
 const { authorizationFingerprint } = require('./worker-guard.cjs');
 const { openNativeWorkerState, claimNativeWorker } = require('./worker-submission.cjs');
+const { live, key } = require('./worker-product-scope.cjs');
 async function startNativeWorker(directory) {
   const registry = await openNativeWorkerState(directory), claim = await claimNativeWorker(registry);
   const context = registry.context;
+  const ownerRecord = await registry.read('launch-owner.json');
+  const ownerIdentity = ownerRecord?.owner ? key(ownerRecord.owner) : null;
   const worker = await startPrototype(path.join(directory, 'prototype.json'), { runtimeInstanceId: context.workerRuntimeInstanceId, checkExecution: () => claim.remaining() > 0,
+    submissionScope: { generationId: claim.spec.generationId, authorizationHash: context.authorizationHash },
     verifyStartup: async ({ workspace, deadline, rootIdentity }) => {
       await claim.check();
       if (workspace.id !== context.workspace.id || workspace.root !== context.workspace.root ||
@@ -15,9 +19,14 @@ async function startNativeWorker(directory) {
           deadline !== Date.parse(context.deadline) || authorizationFingerprint(workspace, deadline) !== context.authorizationHash)
         throw new Error('WORKER_NATIVE_STARTUP_CHANGED');
     } });
-  const stop = worker.stop; let timer;
+  const stop = worker.stop; let timer, checkingOwner = false;
   worker.stop = async reason => { clearInterval(timer); return stop(reason); };
-  timer = setInterval(() => { try { claim.remaining(); } catch { void worker.stop('expired').catch(() => {}); } }, 100);
+  timer = setInterval(() => {
+    try { claim.remaining(); } catch { void worker.stop('expired').catch(() => {}); return; }
+    if (!ownerIdentity || checkingOwner) return;
+    checkingOwner = true;
+    live(ownerIdentity).catch(() => worker.stop('revoked').catch(() => {})).finally(() => { checkingOwner = false; });
+  }, 100);
   timer.unref(); return worker;
 }
 if (require.main === module) {

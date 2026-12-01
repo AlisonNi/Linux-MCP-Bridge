@@ -48,7 +48,7 @@ async function openArchive(descriptorPath) {
   const archive = path.join(directory, 'jobs');
   await authorize(directory, scope.context);
   const initial = await archiveState(archive);
-  return { archive, context: scope.context, async verify() {
+  return { archive, context: scope.context, pin: scope.pin, async verify() {
     await authorize(directory, scope.context);
     if (!same(scope, await readClosedOwnerScope(descriptorPath)) ||
         !same(initial, await archiveState(archive))) fail();
@@ -176,4 +176,74 @@ async function listOwnerJobs(descriptorPath) {
   return { status: 'complete', evidence: 'saved-job-index', workerRuntimeInstanceId: context.workerRuntimeInstanceId,
     jobs: retainedJobs, admitted: false, deploymentReady: false, automaticReplay: false };
 }
-module.exports = { readOwnerJob, listOwnerJobs };
+
+async function verifyClosedArchiveScope(descriptorPath) {
+  const { context, pin, verify } = await openArchive(descriptorPath);
+  await verify();
+  return { context, pin, limits: { ...DEFAULTS }, metaReserve: metadataLimit };
+}
+
+function mcpListRow(result) {
+  return {
+    jobId: result.jobId, status: result.status, exitCode: result.exitCode, signal: result.signal,
+    reason: result.reason, elapsedMs: result.elapsedMs, cwd: result.cwd, executionMode: result.executionMode,
+    timeoutSeconds: result.timeoutSeconds, sandboxed: result.sandboxed, startedAt: result.startedAt,
+    endedAt: result.endedAt, completed: true, success: result.success, nextPollAfterMs: 0,
+    archiveState: result.archiveState, historyRecovered: true, sourceRuntimeInstanceId: result.sourceRuntimeInstanceId,
+    outputIncluded: false, truncationScope: 'retained-buffer',
+    outputBufferTruncated: result.outputBufferTruncated === true,
+    outputHeadBufferTruncated: result.outputHeadBufferTruncated === true,
+    stdoutBufferTruncated: result.stdoutBufferTruncated === true,
+    stderrBufferTruncated: result.stderrBufferTruncated === true,
+    outputTruncated: result.outputBufferTruncated === true,
+    outputHeadTruncated: result.outputHeadBufferTruncated === true,
+    stdoutTailTruncated: result.stdoutBufferTruncated === true,
+    stderrTailTruncated: result.stderrBufferTruncated === true,
+    totalOutputChars: result.totalOutputChars, totalStdoutChars: result.totalStdoutChars, totalStderrChars: result.totalStderrChars
+  };
+}
+
+async function listOwnerJobsForMcp(descriptorPath) {
+  const { archive, context, verify } = await openArchive(descriptorPath);
+  const pins = new Map(), confirmed = [], incompleteArchivedJobIds = [], unverifiedJobIds = [];
+  const inspect = async file => fs.lstat(path.join(archive, file), { bigint: true });
+  let entries = 0, metadataBytes = 0n;
+  for await (const entry of await fs.opendir(archive)) {
+    if (++entries > maxIndexEntries) fail('OWNER_JOB_INDEX_LIMIT');
+    const name = entry.name;
+    if (!name.endsWith('.json')) continue;
+    const jobId = name.slice(0, -5);
+    if (!archiveJobId(jobId)) continue;
+    const metadataStat = await inspect(name);
+    metadataBytes += metadataStat.size;
+    if (metadataBytes > BigInt(DEFAULTS.totalBytes)) fail('OWNER_JOB_INDEX_LIMIT');
+    const record = await readPrivate(archive, name, { limit: metadataLimit });
+    pins.set(name, stamp(metadataStat));
+    if (!belongsTo(record, context, jobId) || !retained(record)) continue;
+    if (confirmed.length + incompleteArchivedJobIds.length + unverifiedJobIds.length >= DEFAULTS.maxJobs) fail('OWNER_JOB_INDEX_LIMIT');
+    try {
+      const result = confirmedResult(record);
+      const log = jobId + '.log', st = await inspect(log);
+      verifyLogStat(st, record);
+      pins.set(log, stamp(st));
+      confirmed.push({ createdAt: record.createdAt, row: mcpListRow(result) });
+    } catch (error) {
+      if (!['JOB_INTERRUPTED', 'OWNER_JOB_UNVERIFIED', 'ENOENT'].includes(error.code)) throw error;
+      if (error.code === 'JOB_INTERRUPTED') incompleteArchivedJobIds.push(jobId);
+      else unverifiedJobIds.push(jobId);
+    }
+  }
+  for (const [name, original] of pins) {
+    if (!same(original, stamp(await inspect(name)))) fail();
+  }
+  await verify();
+  const now = Date.now();
+  const jobs = confirmed.filter(item => retained({ createdAt: item.createdAt }, now))
+    .sort((a, b) => b.createdAt - a.createdAt || a.row.jobId.localeCompare(b.row.jobId, 'en'))
+    .map(item => item.row);
+  incompleteArchivedJobIds.sort((a, b) => a.localeCompare(b, 'en'));
+  unverifiedJobIds.sort((a, b) => a.localeCompare(b, 'en'));
+  return { workerRuntimeInstanceId: context.workerRuntimeInstanceId, deadline: context.deadline,
+    jobs, incompleteArchivedJobIds, unverifiedJobIds };
+}
+module.exports = { readOwnerJob, listOwnerJobs, listOwnerJobsForMcp, verifyClosedArchiveScope };

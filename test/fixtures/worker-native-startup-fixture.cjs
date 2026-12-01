@@ -13,9 +13,10 @@ const { createSystemdInstanceDriver } = require('../../src/worker-systemd.cjs');
 const { createNativeStartup } = require('../../src/worker-native-startup.cjs');
 const { readControlInfo } = require('../../src/worker-control-observation.cjs');
 const { stopFixtureProcess } = require('./worker-fixture-process.cjs');
-async function startupFixture(t, hierarchy = 'unified-v2', duration = 45000, { eventGuard = false, terminalRoles = false, productRoles = false, nativeProduct = false, startupAbortAdapter = false, deferRegistry = false } = {}) {
+async function startupFixture(t, hierarchy = 'unified-v2', duration = 45000, { eventGuard = false, terminalRoles = false, productRoles = false, nativeProduct = false, startupAbortAdapter = false, deferRegistry = false, observationRun = false } = {}) {
   const base = await mkTempDir('.lb-ns-');
-  const root = path.join(base, 'p'), directory = path.join(base, 's'), children = {}, props = {}, calls = [], queries = [];
+  const root = path.join(base, observationRun ? 'w' : 'p'), directory = path.join(base, observationRun ? 'r' : 's'),
+    children = {}, props = {}, calls = [], queries = [];
   const trace = [], origin = process.hrtime.bigint(); let droppedTrace = 0;
   const record = (kind, role, detail) => {
     if (trace.length >= 96) { droppedTrace++; return; }
@@ -120,7 +121,12 @@ async function startupFixture(t, hierarchy = 'unified-v2', duration = 45000, { e
       throw error;
     }
   };
-  const readdir = async file => { if (Object.values(props).some(p => file === mount + p.ControlGroup)) return []; throw new Error('FIXTURE_PATH_REFUSED'); };
+  const readdir = async file => {
+    const entries = await f.nativeReaddir?.(file);
+    if (entries !== undefined) return entries;
+    if (Object.values(props).some(p => file === mount + p.ControlGroup)) return [];
+    throw new Error('FIXTURE_PATH_REFUSED');
+  };
   f.readText = readText; f.readdir = readdir; f.query = query;
   // Startup-only stop commands are fully separate from the E2 stop path: they
   // never touch f.nativeCommand / f.stopCalls and never signal a real child.

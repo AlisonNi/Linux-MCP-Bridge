@@ -5,10 +5,11 @@ const { spawn } = require('node:child_process');
 const { startupFixture } = require('./worker-native-startup-fixture.cjs');
 const { buildReadyTransport } = require('../../src/ready-transport.cjs');
 const { createNativeProduct } = require('../../src/worker-native-product.cjs');
-async function nativeProductFixture(t, { duration = 45000, stopDelay = 120, startupAbortAdapter = false, deferRegistry = false } = {}) {
-  const f = await startupFixture(t, 'unified-v2', duration, { nativeProduct: true, startupAbortAdapter, deferRegistry });
+async function nativeProductFixture(t, { duration = 45000, stopDelay = 120, startupAbortAdapter = false, deferRegistry = false, observationRun = false } = {}) {
+  const f = await startupFixture(t, 'unified-v2', duration, { nativeProduct: true, startupAbortAdapter, deferRegistry, observationRun });
   const transportBase = deferRegistry ? path.dirname(f.directory) : f.directory;
-  f.transportDirectory = path.join(transportBase, 'notify'); await fs.mkdir(f.transportDirectory, { mode: 0o700 });
+  f.transportDirectory = observationRun ? path.join(path.dirname(f.directory), 'transport') : path.join(transportBase, 'notify');
+  await fs.mkdir(f.transportDirectory, { mode: 0o700 });
   await buildReadyTransport({ directory: f.transportDirectory });
   f.notifySocket = path.join(transportBase, 'ready.sock');
   const receiver = spawn('/usr/bin/python3', ['-u', path.join(__dirname, 'ready-receiver.py'), f.notifySocket, 'native'], { stdio: ['ignore', 'pipe', 'pipe'] });

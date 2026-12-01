@@ -118,7 +118,10 @@ async function main(argv) {
     const startup = error.startup, outcome = error.outcome;
     console.error(JSON.stringify({ status: 'unverified', code, ...flags,
       ...(startup && { startup: { failureStage: startup.failureStage, failureCode: startup.failureCode, startupAbort: startup.startupAbort } }),
-      ...(error.productStage === 'pre-open' && { productStage: 'pre-open', causeCode: error.causeCode }),
+      ...(['scope', 'prepare', 'pre-open', 'open', 'verify'].includes(error.productStage) &&
+        { productStage: error.productStage, causeCode: error.causeCode }),
+      ...(error.startupCleanup && { startupCleanup: error.startupCleanup }),
+      ...(error.nativePreparation && { nativePreparation: error.nativePreparation }),
       ...(outcome && { ownerOutcome: outcome.ownerOutcome, receiptPublished: outcome.receiptPublished }) }));
     process.exitCode = 2;
   }

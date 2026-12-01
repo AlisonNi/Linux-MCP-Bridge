@@ -92,7 +92,9 @@ async function startLocalProductController({ registry, terminal, onChild = () =>
     let reply; try { reply = await wait(ready, remaining()); } catch (error) { if (!error.productFailureStep) error.productFailureStep = 'child-ready'; throw error; }
     if (!same(reply.processIdentity, entry.identity) || !Number.isInteger(reply.port) || reply.port < 1 || reply.port > 65535 || port && reply.port !== port) fail();
     const config = await check();
-    const verified = await wait(probeProductMcp(reply.port, config.workspace, offer.deadline, registry.context.workerRuntimeInstanceId), remaining());
+    const workerGenerationId = (await registry.inspect()).entries.find(e => e.role === 'worker' && e.state === 'bound')?.generationId;
+    if (!workerGenerationId) fail();
+    const verified = await wait(probeProductMcp(reply.port, config.workspace, offer.deadline, registry.context.workerRuntimeInstanceId, workerGenerationId), remaining());
     if (terminalRequested || verified.runtimeInstanceId !== reply.runtimeInstanceId) fail();
     remaining(); port = reply.port; epoch++;
     return { ...verified, processIdentity: entry.identity, epoch };
