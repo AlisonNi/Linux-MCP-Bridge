@@ -1,7 +1,5 @@
 'use strict';
-// Isolated, foreground-only Tailscale Funnel HTTPS ingress for an active Native Entry.
-// Never modifies port 443, never uses --bg/reset/off, never relaxes WORKER_BACKEND_PUBLIC_REFUSED
-// or NATIVE_ENTRY_PUBLIC_REFUSED, and always couples its lifetime to the Native Worker owner and deadline.
+// Foreground HTTPS attachment to one managed Native entry or its closed archive.
 const fs = require('node:fs/promises');
 const path = require('node:path');
 const { spawn, execFile } = require('node:child_process');
@@ -9,11 +7,15 @@ const { promisify, isDeepStrictEqual } = require('node:util');
 const { setTimeout: delay } = require('node:timers/promises');
 const { loadConfig } = require('./config.cjs');
 const { funnelOptions } = require('./funnel.cjs');
+const { summarizeFunnelConfig } = require('./tailscale.cjs');
 const { inspectNativeEntry } = require('./native-entry.cjs');
+const { processIdentity } = require('./worker-prototype.cjs');
 
 const execute = promisify(execFile);
 const NATIVE_HTTPS_INGRESS_ACK = 'I_UNDERSTAND_ISOLATED_NATIVE_HTTPS_INGRESS';
 const ALLOWED_ISOLATED_HTTPS_PORTS = Object.freeze([8443, 10000]);
+const HANDOFF_GRACE_MS = 10_000;
+const MAX_DURATION_MS = 30 * 60 * 1000;
 const STATE_FILE = 'native-https-ingress.json';
 
 function fail(code, details = null) {
@@ -31,39 +33,25 @@ function validateHttpsPort(port, { allowStandardPort443 = false } = {}) {
   return port;
 }
 
-function hasPortConflict(config, host, httpsPort) {
-  if (!config || typeof config !== 'object') return false;
-  const p = String(httpsPort);
-  const hostPort = `${host}:${p}`;
-  const checkSection = section => {
-    if (!section || typeof section !== 'object') return false;
-    if (section.TCP && Object.prototype.hasOwnProperty.call(section.TCP, p)) return true;
-    if (section.Web && Object.prototype.hasOwnProperty.call(section.Web, hostPort)) return true;
-    if (section.AllowFunnel && Object.prototype.hasOwnProperty.call(section.AllowFunnel, hostPort)) return true;
-    return false;
-  };
-  if (checkSection(config)) return true;
-  if (config.Foreground && typeof config.Foreground === 'object') {
-    for (const entry of Object.values(config.Foreground)) {
-      if (checkSection(entry)) return true;
-    }
-  }
-  return false;
+function daemonIsIdle(config) {
+  const summary = summarizeFunnelConfig(config);
+  return summary.funnelState === 'none' && !summary.configurationPresent;
 }
 
-function findIsolatedFunnelSession(config, host, httpsPort, localPort) {
-  if (!config || !config.Foreground || typeof config.Foreground !== 'object') return null;
+function findIngressSession(config, host, httpsPort, localPort, transport) {
+  const summary = summarizeFunnelConfig(config);
+  if (summary.foregroundCount !== 1 ||
+      summary.funnelState !== (transport === 'funnel' ? 'present' : 'none') ||
+      ['TCP', 'Web', 'AllowFunnel'].some(key => Object.keys(config[key] || {}).length)) return null;
   const p = String(httpsPort);
   const hostPort = `${host}:${p}`;
+  const [[sessionId, entry]] = Object.entries(config.Foreground);
   const expected = {
     TCP: { [p]: { HTTPS: true } },
-    Web: { [hostPort]: { Handlers: { '/': { Proxy: `http://127.0.0.1:${localPort}` } } } },
-    AllowFunnel: { [hostPort]: true }
+    Web: { [hostPort]: { Handlers: { '/': { Proxy: `http://127.0.0.1:${localPort}` } } } }
   };
-  for (const [sessionId, entry] of Object.entries(config.Foreground)) {
-    if (isDeepStrictEqual(entry, expected)) return sessionId;
-  }
-  return null;
+  if (transport === 'funnel') expected.AllowFunnel = { [hostPort]: true };
+  return isDeepStrictEqual(entry, expected) ? sessionId : null;
 }
 
 async function queryTailscale(run, executable, socketPath, args, timeoutMs = 4000) {
@@ -86,6 +74,14 @@ async function writeStateAtomic(filePath, data) {
 function pidAlive(pid) {
   if (!Number.isInteger(pid) || pid <= 0) return false;
   try { process.kill(pid, 0); return true; } catch { return false; }
+}
+
+async function supervisorMatches(saved) {
+  if (!Number.isSafeInteger(saved?.pid) || saved.pid <= 0 || !saved.supervisorBootId ||
+      !/^\d+$/.test(saved.supervisorStartTime || '')) return false;
+  const current = await processIdentity(saved.pid).catch(() => null);
+  return current?.bootId === saved.supervisorBootId && current.startTime === saved.supervisorStartTime &&
+    !['Z', 'X'].includes(current.state);
 }
 
 async function validateSingleIsolatedWorkspace(configPath, workspaceId) {
@@ -116,14 +112,15 @@ async function startIsolatedNativeHttpsIngress({
   entryDir,
   configPath,
   workspaceId,
-  httpsPort = 8443,
+  transport = 'funnel',
+  httpsPort = transport === 'serve' ? 443 : 8443,
   allowStandardPort443 = false,
   archiveMode = false,
   localPort,
   ack,
   executable = process.env.LB_TAILSCALE,
   socketPath = process.env.LB_TAILSCALE_SOCKET,
-  maxDurationMs = 30 * 60 * 1000,
+  maxDurationMs = MAX_DURATION_MS,
   watchdogMs = 1000,
   startTimeoutMs = 15000,
   cleanupTimeoutMs = 8000
@@ -133,19 +130,29 @@ async function startIsolatedNativeHttpsIngress({
   inspect = inspectNativeEntry,
   probeHealth = probeLocalHealthStatus,
   now = () => Date.now(),
+  monotonicNow = () => performance.now(),
+  signal,
   onReady = () => {},
   onStop = () => {}
 } = {}) {
+  const checkInterrupted = () => {
+    if (signal?.aborted) fail('NATIVE_HTTPS_INGRESS_INTERRUPTED');
+  };
   if (ack !== NATIVE_HTTPS_INGRESS_ACK) fail('NATIVE_HTTPS_INGRESS_ACK_REQUIRED');
   if (!entryDir || !path.isAbsolute(entryDir) || !configPath || !path.isAbsolute(configPath) || !workspaceId) {
     fail('NATIVE_HTTPS_INGRESS_INPUT_INVALID');
   }
-  validateHttpsPort(httpsPort, { allowStandardPort443 });
+  if (!['serve', 'funnel'].includes(transport) || (transport === 'serve' && allowStandardPort443) ||
+      !Number.isSafeInteger(maxDurationMs) || maxDurationMs < 1000 || maxDurationMs > MAX_DURATION_MS) {
+    fail('NATIVE_HTTPS_INGRESS_OPTIONS_REFUSED');
+  }
+  validateHttpsPort(httpsPort, { allowStandardPort443: transport === 'serve' || allowStandardPort443 });
 
   const ws = await validateSingleIsolatedWorkspace(configPath, workspaceId);
   const tsOpts = await funnelOptions({ executable, socketPath, workspaceRoots: [ws.root] });
 
   const initial = await inspect({ entryDir, configPath });
+  if (initial?.saved && initial.saved.configPath !== configPath) fail('NATIVE_HTTPS_INGRESS_CONFIG_MISMATCH');
   let targetPort;
   let effectiveExpiresMs;
   let workerDeadlineIso;
@@ -164,7 +171,7 @@ async function startIsolatedNativeHttpsIngress({
     if (!health.ok || health.status !== 'read-only-archive') {
       fail('NATIVE_HTTPS_INGRESS_ARCHIVE_NOT_LISTENING', { status: health.status });
     }
-    effectiveExpiresMs = now() + Math.max(1000, maxDurationMs);
+    effectiveExpiresMs = now() + maxDurationMs;
     workerDeadlineIso = initial.deadline || initial.expiresAt || null;
   } else {
     if (!initial || initial.state !== 'ready' || initial.ownerAlive === false) {
@@ -182,9 +189,13 @@ async function startIsolatedNativeHttpsIngress({
     if (!Number.isFinite(workerExpiresMs) || workerExpiresMs <= now()) {
       fail('NATIVE_HTTPS_INGRESS_DEADLINE_EXPIRED');
     }
-    effectiveExpiresMs = Math.min(workerExpiresMs, now() + Math.max(1000, maxDurationMs));
+    effectiveExpiresMs = Math.min(workerExpiresMs, now() + maxDurationMs);
   }
   const generation = initial.generationId || initial.generation || null;
+  const workerId = initial.workerRuntimeInstanceId;
+  if (!generation || !workerId) fail('NATIVE_HTTPS_INGRESS_BINDING_UNVERIFIED');
+  const monotonicExpiry = monotonicNow() + Math.max(0, effectiveExpiresMs - now());
+  const expired = () => now() >= effectiveExpiresMs || monotonicNow() >= monotonicExpiry;
 
   const tsStatus = await queryTailscale(run, tsOpts.executable, tsOpts.socketPath, ['status', '--json']);
   if (tsStatus?.BackendState !== 'Running' || tsStatus.Self?.Online !== true) {
@@ -195,93 +206,84 @@ async function startIsolatedNativeHttpsIngress({
     fail('NATIVE_HTTPS_INGRESS_DNS_UNVERIFIED');
   }
 
-  const serveBefore = await queryTailscale(run, tsOpts.executable, tsOpts.socketPath, ['serve', 'status', '--json']);
-  if (hasPortConflict(serveBefore, host, httpsPort)) {
-    fail('NATIVE_HTTPS_INGRESS_PORT_IN_USE', { httpsPort });
-  }
+  const queryRoutes = () => queryTailscale(run, tsOpts.executable, tsOpts.socketPath, ['serve', 'status', '--json']);
+  const findSession = config => findIngressSession(config, host, httpsPort, targetPort, transport);
+  const supervisor = await processIdentity();
+  if (!daemonIsIdle(await queryRoutes())) fail('NATIVE_HTTPS_INGRESS_DAEMON_NOT_IDLE');
+  checkInterrupted();
+  if (expired()) fail('NATIVE_HTTPS_INGRESS_DEADLINE_EXPIRED');
 
   const origin = httpsPort === 443 ? `https://${host}` : `https://${host}:${httpsPort}`;
   const statePath = path.join(entryDir, STATE_FILE);
   const child = spawnChild(tsOpts.executable, [
     `--socket=${tsOpts.socketPath}`,
-    'funnel',
+    transport,
     `--https=${httpsPort}`,
     `http://127.0.0.1:${targetPort}`
   ], {
-    stdio: ['ignore', 'pipe', 'pipe'],
+    stdio: 'ignore',
     windowsHide: true
   });
 
   let childExited = false;
   let childExitCode = null;
   let childExitSignal = null;
+  child.once('error', () => { childExited = true; });
   child.once('exit', (code, signal) => {
     childExited = true;
     childExitCode = code;
     childExitSignal = signal;
   });
 
-  // Wait for the isolated foreground session to appear in tailscale serve status
-  const deadlineStart = now() + startTimeoutMs;
-  let sessionId = null;
-  while (now() < deadlineStart) {
-    if (childExited) fail('NATIVE_HTTPS_INGRESS_CHILD_EXITED', { code: childExitCode, signal: childExitSignal });
-    const cfg = await queryTailscale(run, tsOpts.executable, tsOpts.socketPath, ['serve', 'status', '--json']).catch(() => null);
-    sessionId = findIsolatedFunnelSession(cfg, host, httpsPort, targetPort);
-    if (sessionId) break;
-    await delay(250);
-  }
-  if (!sessionId) {
-    try { child.kill('SIGTERM'); } catch {}
-    fail('NATIVE_HTTPS_INGRESS_START_TIMEOUT', { httpsPort });
-  }
-
-  const startedAt = new Date(now()).toISOString();
   const stateRecord = {
     version: 1,
-    mode: 'tailscale-funnel-isolated',
+    mode: `tailscale-${transport}-isolated`,
     state: 'ready',
     pid: process.pid,
+    supervisorBootId: supervisor.bootId,
+    supervisorStartTime: supervisor.startTime,
     childPid: child.pid || null,
-    sessionId,
+    sessionId: null,
     httpsPort,
     localPort: targetPort,
     workspaceId,
     generation,
+    workerRuntimeInstanceId: workerId,
     origin,
     mcpPathRedacted: '/mcp/<redacted>',
-    startedAt,
+    startedAt: new Date(now()).toISOString(),
     expiresAt: new Date(effectiveExpiresMs).toISOString(),
     workerExpiresAt: workerDeadlineIso
   };
-  await writeStateAtomic(statePath, stateRecord);
-  onReady(stateRecord);
 
   let stopped = false;
   let stopPromise = null;
-  let watchdogTimer = null;
+  let watchdogTimer, expiryTimer, handoffTimer, readyWrite;
+  const onAbort = () => { void stop(signal.reason === 'SIGINT' ? 'SIGINT' : 'SIGTERM').catch(() => {}); };
 
   async function stop(reason = 'manual') {
     if (stopPromise) return stopPromise;
     stopped = true;
-    if (watchdogTimer) { clearInterval(watchdogTimer); watchdogTimer = null; }
+    clearInterval(watchdogTimer);
+    clearTimeout(expiryTimer);
+    clearTimeout(handoffTimer);
+    signal?.removeEventListener('abort', onAbort);
     stopPromise = (async () => {
       if (!childExited) {
         try { child.kill('SIGTERM'); } catch {}
-        const killAt = Date.now() + 1500;
-        while (!childExited && Date.now() < killAt) await delay(50);
+        const killAt = performance.now() + 1500;
+        while (!childExited && performance.now() < killAt) await delay(50);
         if (!childExited) {
           try { child.kill('SIGKILL'); } catch {}
-          const hardAt = Date.now() + 1000;
-          while (!childExited && Date.now() < hardAt) await delay(50);
+          const hardAt = performance.now() + 1000;
+          while (!childExited && performance.now() < hardAt) await delay(50);
         }
       }
       // Verify foreground route on httpsPort is revoked
       let routeRevoked = false;
-      const cleanAt = Date.now() + cleanupTimeoutMs;
-      while (Date.now() < cleanAt) {
-        const cfg = await queryTailscale(run, tsOpts.executable, tsOpts.socketPath, ['serve', 'status', '--json']).catch(() => null);
-        if (cfg && !findIsolatedFunnelSession(cfg, host, httpsPort, targetPort)) {
+      const cleanAt = performance.now() + cleanupTimeoutMs;
+      while (performance.now() < cleanAt) {
+        if (await queryRoutes().then(daemonIsIdle, () => false)) {
           routeRevoked = true;
           break;
         }
@@ -294,6 +296,7 @@ async function startIsolatedNativeHttpsIngress({
         stoppedAt: new Date(now()).toISOString(),
         routeRevoked
       };
+      await readyWrite?.catch(() => {});
       await writeStateAtomic(statePath, closedRecord).catch(() => {});
       onStop(closedRecord);
       return closedRecord;
@@ -301,45 +304,104 @@ async function startIsolatedNativeHttpsIngress({
     return stopPromise;
   }
 
-  let transientMisses = 0;
+  let handoffUntil = null;
+  const handoffExpired = () => handoffUntil !== null && monotonicNow() >= handoffUntil;
+  let checking = false;
   const checkLifecycle = async () => {
     if (stopped) return;
     if (childExited) {
       await stop('child-exited');
       return;
     }
-    if (now() >= effectiveExpiresMs) {
+    if (expired()) {
       await stop('deadline-expired');
       return;
     }
-    if (archiveMode) {
-      const health = await probeHealth(targetPort);
-      if (!health.ok || health.status !== 'read-only-archive') {
-        await stop('archive-mcp-unavailable');
+    if (handoffExpired()) return await stop('native-entry-unavailable');
+    if (checking) return;
+    checking = true;
+    try {
+      const liveWorkspace = await validateSingleIsolatedWorkspace(configPath, workspaceId).catch(() => null);
+      if (stopped) return;
+      if (!liveWorkspace || liveWorkspace.token !== ws.token || liveWorkspace.root !== ws.root ||
+          liveWorkspace.write !== ws.write) {
+        return await stop('workspace-revoked');
       }
-      return;
+      const current = await inspect({ entryDir, configPath }).catch(() => null);
+      if (stopped) return;
+      if (expired()) return await stop('deadline-expired');
+      if (handoffExpired()) return await stop('native-entry-unavailable');
+      if (!current || (!archiveMode && current.ownerAlive === false) || current.workspaceId !== workspaceId ||
+          (current.generationId || current.generation) !== generation || current.workerRuntimeInstanceId !== workerId ||
+          (current.deadline || current.expiresAt || null) !== workerDeadlineIso) {
+        return await stop('native-entry-unavailable');
+      }
+      if (archiveMode) {
+        if (current.state !== 'closed' || current.archiveRecoveryAvailable !== true) return await stop('archive-mcp-unavailable');
+        const health = await probeHealth(targetPort).catch(() => null);
+        if (!health?.ok || health.status !== 'read-only-archive') return await stop('archive-mcp-unavailable');
+      } else if (current.port !== targetPort || !['ready', 'maintaining'].includes(current.state)) {
+        return await stop('native-entry-unavailable');
+      } else if (current.state === 'maintaining') {
+        if (handoffUntil === null) {
+          handoffUntil = monotonicNow() + HANDOFF_GRACE_MS;
+          handoffTimer = setTimeout(() => {
+            void stop(expired() ? 'deadline-expired' : 'native-entry-unavailable').catch(() => {});
+          }, HANDOFF_GRACE_MS);
+          handoffTimer.unref();
+        }
+      } else {
+        handoffUntil = null;
+        clearTimeout(handoffTimer);
+      }
+      const observedSession = await queryRoutes().then(findSession, () => null);
+      if (stopped) return;
+      if (observedSession !== stateRecord.sessionId) return await stop('route-unverified');
+      if (expired()) return await stop('deadline-expired');
+      if (handoffExpired()) return await stop('native-entry-unavailable');
+    } finally {
+      checking = false;
     }
-    let current;
-    try { current = await inspect({ entryDir, configPath }); } catch { current = null; }
-    const currentGen = current?.generationId || current?.generation || null;
-    const hardDown = current && ['closed', 'stopped', 'failed', 'unverified', 'none'].includes(current.state);
-    const ownerDead = current && current.ownerAlive === false;
-    const identityMismatch = current && (
-      (current.workspaceId && current.workspaceId !== workspaceId) ||
-      (current.port && current.port !== targetPort) ||
-      (generation && currentGen && currentGen !== generation)
-    );
-    if (hardDown || ownerDead || identityMismatch) {
-      await stop('native-entry-unavailable');
-      return;
-    }
-    if (!current || current.state !== 'ready') {
-      transientMisses += 1;
-      if (transientMisses >= 3) await stop('native-entry-unavailable');
-      return;
-    }
-    transientMisses = 0;
   };
+
+  try {
+    signal?.addEventListener('abort', onAbort, { once: true });
+    if (signal?.aborted) onAbort();
+    if (!stopped) {
+      expiryTimer = setTimeout(() => { void stop('deadline-expired').catch(() => {}); },
+        Math.max(0, Math.ceil(monotonicExpiry - monotonicNow())));
+      expiryTimer.unref();
+    }
+    const deadlineStart = monotonicNow() + startTimeoutMs;
+    while (!stopped && !expired() && monotonicNow() < deadlineStart) {
+      const cfg = await queryRoutes();
+      if (stopped) break;
+      if (childExited) fail('NATIVE_HTTPS_INGRESS_CHILD_EXITED', { code: childExitCode, signal: childExitSignal });
+      if (expired()) break;
+      stateRecord.sessionId = findSession(cfg);
+      if (stateRecord.sessionId) break;
+      if (!daemonIsIdle(cfg)) fail('NATIVE_HTTPS_INGRESS_ROUTE_UNVERIFIED');
+      await delay(250);
+    }
+    checkInterrupted();
+    if (expired()) fail('NATIVE_HTTPS_INGRESS_DEADLINE_EXPIRED');
+    if (!stateRecord.sessionId) fail('NATIVE_HTTPS_INGRESS_START_TIMEOUT', { httpsPort });
+    await checkLifecycle();
+    checkInterrupted();
+    if (stopped) fail('NATIVE_HTTPS_INGRESS_START_UNVERIFIED');
+    if (childExited) fail('NATIVE_HTTPS_INGRESS_CHILD_EXITED', { code: childExitCode, signal: childExitSignal });
+    if (expired()) fail('NATIVE_HTTPS_INGRESS_DEADLINE_EXPIRED');
+    readyWrite = writeStateAtomic(statePath, stateRecord);
+    await readyWrite;
+    checkInterrupted();
+    if (expired()) fail('NATIVE_HTTPS_INGRESS_DEADLINE_EXPIRED');
+    if (stopped) fail('NATIVE_HTTPS_INGRESS_START_UNVERIFIED');
+    onReady(stateRecord);
+  } catch (error) {
+    const closed = await stop('startup-unverified');
+    error.details = { ...error.details, routeRevoked: closed.routeRevoked };
+    throw error;
+  }
 
   watchdogTimer = setInterval(() => { checkLifecycle().catch(() => {}); }, watchdogMs);
   if (typeof watchdogTimer.unref === 'function') watchdogTimer.unref();
@@ -364,7 +426,7 @@ async function inspectIsolatedNativeHttpsIngress({ entryDir } = {}) {
   const statePath = path.join(entryDir, STATE_FILE);
   let saved = null;
   try { saved = JSON.parse(await fs.readFile(statePath, 'utf8')); } catch { return { state: 'none' }; }
-  const supervisorAlive = pidAlive(saved.pid);
+  const supervisorAlive = await supervisorMatches(saved);
   const childAlive = pidAlive(saved.childPid);
   return {
     ...saved,
@@ -377,11 +439,11 @@ async function inspectIsolatedNativeHttpsIngress({ entryDir } = {}) {
 async function stopIsolatedNativeHttpsIngress({ entryDir, waitMs = 10000 } = {}) {
   const info = await inspectIsolatedNativeHttpsIngress({ entryDir });
   if (info.state === 'none') return { stopped: true, state: 'none' };
-  if (info.supervisorAlive && info.pid) {
+  if (info.state !== 'stopped' && info.supervisorAlive && await supervisorMatches(info)) {
     try { process.kill(info.pid, 'SIGTERM'); } catch {}
     const deadline = Date.now() + waitMs;
     while (Date.now() < deadline) {
-      if (!pidAlive(info.pid)) break;
+      if (!await supervisorMatches(info)) break;
       await delay(100);
     }
   }
@@ -393,8 +455,6 @@ module.exports = {
   ALLOWED_ISOLATED_HTTPS_PORTS,
   STATE_FILE,
   validateHttpsPort,
-  hasPortConflict,
-  findIsolatedFunnelSession,
   startIsolatedNativeHttpsIngress,
   inspectIsolatedNativeHttpsIngress,
   stopIsolatedNativeHttpsIngress

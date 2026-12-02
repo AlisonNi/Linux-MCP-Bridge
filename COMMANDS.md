@@ -194,3 +194,30 @@ node src/server.cjs
 ```
 
 `native-evidence` 的 `verified=true` 要求入口为 `ready` 或 `closed` 且适用检查通过。网页执行证据需要用网页实际返回的 `jobId` 对账。空作业清单只能证明本次未观察到作业。
+
+### Native HTTPS 入口
+
+先运行上面的 `lb native-start`，在另一个终端用 `lb native-https-ingress` 附着 HTTPS。两条命令使用同一工作区配置（仅一个已启用的工作区）和同一入口状态目录。自定义路径通过 `--config` 和 `--entry-dir` 传入。HTTPS 入口要求独立 ACK，使用显式指定的 Tailscale 可执行文件及私有 daemon socket（`--tailscale` / `--socket` 或 `LB_TAILSCALE` / `LB_TAILSCALE_SOCKET`）。daemon 应由本次入口独占，运行前应已完成 Tailscale 登录及该模式所需的 HTTPS 设置。
+
+```bash
+# Tailnet 内使用 Serve，默认 443，受 tailnet 访问规则及 MCP 工作区 Token 控制
+./scripts/lb native-https-ingress --workspace <ID> --transport serve \
+  --tailscale <ABS_BIN> --socket <ABS_SOCKET> \
+  --ack I_UNDERSTAND_ISOLATED_NATIVE_HTTPS_INGRESS
+
+# 授权的公网网页联调使用独立 Funnel，443 需要显式确认
+./scripts/lb native-https-ingress --workspace <ID> --transport funnel \
+  --https-port 443 --allow-port-443 --tailscale <ABS_BIN> --socket <ABS_SOCKET> \
+  --ack I_UNDERSTAND_ISOLATED_NATIVE_HTTPS_INGRESS
+
+./scripts/lb native-https-status
+# 使用 status 返回的 origin，仅在私有终端获取含工作区 Token 的完整地址
+./scripts/lb native-url --origin <HTTPS_ORIGIN>
+./scripts/lb native-https-stop
+```
+
+Funnel 兼容原命令，省略 `--transport` 时使用 Funnel，默认 8443，也支持 10000。即使端口不同，只要目标 daemon 已有 Serve 或 Funnel 配置，入口就返回 `NATIVE_HTTPS_INGRESS_DAEMON_NOT_IDLE`。业务 443 Funnel 与 Native HTTPS 分别使用独立 daemon。需要同一 daemon 时，先在获授权的维护窗口核实原路由已撤销，再启动下一条入口。
+
+正常交接期间，入口最多容忍 10 秒已核实的维护状态，保留原 HTTPS 路由。MCP 子进程替换期间客户端可能需要重新连接。执行结果不确定时用原 jobId 查询，避免重放。在线入口在工作区撤权、owner 失联、绑定改变或租期截止时撤销路由，租期取原 Worker 截止时间与 `--max-duration-ms` 中较早者（上限 30 分钟）。收尾时先用 `native-https-stop` 核对 `routeRevoked=true`，再按需 `native-stop`。原 Worker 已核实关闭后，可以启动 `native-archive-mcp`，再用 `native-https-ingress --archive-mode` 建立有独立租期的只读归档入口。旧版本写入的 HTTPS 状态缺少进程身份时，使用原前台终端退出其进程。
+
+`write_file` 更新既有文件及 `apply_patch` 的 `expectedVersion` 使用 `read_file` 返回的完整版本字串，格式为 `sha256:` 加 64 位小写十六进制。创建新文件时给 `write_file` 传 `new`。缺少前缀等格式错误会被拒绝（`write_file` 返回 `VERSION_REQUIRED`，`apply_patch` 返回 `INVALID_PATCH`）。格式正确但版本过期返回 `STALE_FILE`。

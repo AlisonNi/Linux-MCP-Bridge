@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 'use strict';
-// Local CLI for isolated Native HTTPS ingress (Tailscale Funnel on independent port 8443/10000).
+// Local CLI for isolated Native HTTPS ingress over Tailscale Serve or Funnel.
 const os = require('node:os');
 const path = require('node:path');
 const { defaultConfigPath } = require('../src/config.cjs');
@@ -14,7 +14,10 @@ const {
 const fail = code => { throw Object.assign(new Error(code), { code }); };
 const USAGE = [
   'Usage:',
-  '  scripts/lb native-https-ingress --workspace <id> --ack ' + NATIVE_HTTPS_INGRESS_ACK + ' [--config <abs-file>] [--entry-dir <abs-dir>] [--https-port <8443|10000>] [--local-port <1..65535>] [--tailscale <abs-bin>] [--socket <abs-sock>] [--max-duration-ms <ms>]',
+  '  scripts/lb native-https-ingress --workspace <id> --ack ' + NATIVE_HTTPS_INGRESS_ACK +
+    ' [--transport serve|funnel] [--config <abs-file>] [--entry-dir <abs-dir>] [--https-port <443|8443|10000>]' +
+    ' [--allow-port-443] [--archive-mode] [--local-port <1..65535>] [--tailscale <abs-bin>]' +
+    ' [--socket <abs-sock>] [--max-duration-ms <1000..1800000>]',
   '  scripts/lb native-https-status [--entry-dir <abs-dir>]',
   '  scripts/lb native-https-stop [--entry-dir <abs-dir>] [--wait-ms <ms>]'
 ].join('\n');
@@ -52,7 +55,7 @@ function intFlag(map, name, fallback) {
 
 async function main() {
   const [sub, ...rest] = process.argv.slice(2);
-  if (!sub || sub === '--help' || sub === '-h') {
+  if (!sub || sub === '--help' || sub === '-h' || (rest.length === 1 && ['--help', '-h'].includes(rest[0]))) {
     process.stdout.write(USAGE + '\n');
     return;
   }
@@ -74,32 +77,37 @@ async function main() {
   if (sub === 'start') {
     const flags = parseFlags(rest, [
       '--workspace', '--ack', '--config', '--entry-dir', '--https-port', '--local-port',
-      '--tailscale', '--socket', '--max-duration-ms'
+      '--tailscale', '--socket', '--max-duration-ms', '--transport'
     ], ['--allow-port-443', '--archive-mode']);
-    const handle = await startIsolatedNativeHttpsIngress({
-      entryDir: flags.get('--entry-dir') || defaultEntryDir(),
-      configPath: flags.get('--config') || process.env.LOCALBRIDGE_CONFIG_PATH || defaultConfigPath(),
-      workspaceId: flags.get('--workspace'),
-      ack: flags.get('--ack'),
-      httpsPort: intFlag(flags, '--https-port', 8443),
-      allowStandardPort443: flags.get('--allow-port-443') === true,
-      archiveMode: flags.get('--archive-mode') === true,
-      localPort: intFlag(flags, '--local-port', undefined),
-      executable: flags.get('--tailscale') || process.env.LB_TAILSCALE,
-      socketPath: flags.get('--socket') || process.env.LB_TAILSCALE_SOCKET,
-      maxDurationMs: intFlag(flags, '--max-duration-ms', 30 * 60 * 1000)
-    }, {
-      onReady: state => {
-        process.stdout.write(JSON.stringify(state) + '\n');
-      }
-    });
-    const shutdown = sig => {
-      handle.stop(sig).catch(() => {});
-    };
-    process.on('SIGTERM', () => shutdown('SIGTERM'));
-    process.on('SIGINT', () => shutdown('SIGINT'));
-    const closed = await handle.waitUntilStopped();
-    process.stdout.write(JSON.stringify(closed) + '\n');
+    const controller = new AbortController();
+    const terminate = () => controller.abort('SIGTERM');
+    const interrupt = () => controller.abort('SIGINT');
+    process.on('SIGTERM', terminate);
+    process.on('SIGINT', interrupt);
+    try {
+      const handle = await startIsolatedNativeHttpsIngress({
+        entryDir: flags.get('--entry-dir') || defaultEntryDir(),
+        configPath: flags.get('--config') || process.env.LOCALBRIDGE_CONFIG_PATH || defaultConfigPath(),
+        workspaceId: flags.get('--workspace'),
+        ack: flags.get('--ack'),
+        transport: flags.get('--transport'),
+        httpsPort: intFlag(flags, '--https-port', undefined),
+        allowStandardPort443: flags.get('--allow-port-443') === true,
+        archiveMode: flags.get('--archive-mode') === true,
+        localPort: intFlag(flags, '--local-port', undefined),
+        executable: flags.get('--tailscale') || process.env.LB_TAILSCALE,
+        socketPath: flags.get('--socket') || process.env.LB_TAILSCALE_SOCKET,
+        maxDurationMs: intFlag(flags, '--max-duration-ms', 30 * 60 * 1000)
+      }, {
+        signal: controller.signal,
+        onReady: state => process.stdout.write(JSON.stringify(state) + '\n')
+      });
+      const closed = await handle.waitUntilStopped();
+      process.stdout.write(JSON.stringify(closed) + '\n');
+    } finally {
+      process.off('SIGTERM', terminate);
+      process.off('SIGINT', interrupt);
+    }
     return;
   }
   fail('NATIVE_HTTPS_INGRESS_OPTIONS_REFUSED');

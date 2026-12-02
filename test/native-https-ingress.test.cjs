@@ -10,10 +10,9 @@ const { mkTempDir } = require('../scripts/lb-temp-root.cjs');
 const {
   NATIVE_HTTPS_INGRESS_ACK,
   validateHttpsPort,
-  hasPortConflict,
-  findIsolatedFunnelSession,
   startIsolatedNativeHttpsIngress,
-  inspectIsolatedNativeHttpsIngress
+  inspectIsolatedNativeHttpsIngress,
+  stopIsolatedNativeHttpsIngress
 } = require('../src/native-https-ingress.cjs');
 
 async function makeFixture(t, { extraWorkspace = false } = {}) {
@@ -73,20 +72,21 @@ async function makeFixture(t, { extraWorkspace = false } = {}) {
   return { base, entryDir, configPath, workspaceId, token, fakeBin, socketPath };
 }
 
-function makeFakeTailscale(host, httpsPort, localPort) {
+function makeFakeTailscale(host, httpsPort, localPort, { business = false, forcePublic = false } = {}) {
   let isolatedActive = false;
-  const businessConfig = () => ({
+  let routeTransport;
+  const serveConfig = () => ({
     Foreground: {
-      '999274bfc3adf108': {
+      ...(business ? { business: {
         TCP: { '443': { HTTPS: true } },
         Web: { [`${host}:443`]: { Handlers: { '/': { Proxy: 'http://127.0.0.1:6793' } } } },
         AllowFunnel: { [`${host}:443`]: true }
-      },
+      } } : {}),
       ...(isolatedActive ? {
         'isolated-sess-01': {
           TCP: { [String(httpsPort)]: { HTTPS: true } },
           Web: { [`${host}:${httpsPort}`]: { Handlers: { '/': { Proxy: `http://127.0.0.1:${localPort}` } } } },
-          AllowFunnel: { [`${host}:${httpsPort}`]: true }
+          ...(routeTransport === 'funnel' || forcePublic ? { AllowFunnel: { [`${host}:${httpsPort}`]: true } } : {})
         }
       } : {})
     }
@@ -97,14 +97,15 @@ function makeFakeTailscale(host, httpsPort, localPort) {
       return { stdout: JSON.stringify({ BackendState: 'Running', Self: { Online: true, DNSName: `${host}.` } }) };
     }
     if (args.includes('serve') && args.includes('status')) {
-      return { stdout: JSON.stringify(businessConfig()) };
+      return { stdout: JSON.stringify(serveConfig()) };
     }
     throw new Error('unexpected args: ' + args.join(' '));
   };
 
-  const spawnChild = () => {
+  const spawnChild = (_bin, args) => {
     const child = new EventEmitter();
     child.pid = 424242;
+    routeTransport = args[1];
     isolatedActive = true;
     child.kill = sig => {
       isolatedActive = false;
@@ -114,7 +115,7 @@ function makeFakeTailscale(host, httpsPort, localPort) {
     return child;
   };
 
-  return { run, spawnChild, isIsolatedActive: () => isolatedActive };
+  return { run, spawnChild, isIsolatedActive: () => isolatedActive, transport: () => routeTransport };
 }
 
 test('refuses port 443, missing ACK, and non-isolated multi-workspace configs', async t => {
@@ -139,52 +140,74 @@ test('refuses port 443, missing ACK, and non-isolated multi-workspace configs', 
   );
 });
 
-test('coexists with business port 443, survives handoff, and auto-revokes on owner death or deadline', async t => {
+async function ingressFixture(t, {
+  transport = 'funnel',
+  duration = 60_000, archiveMode = false, business = false, forcePublic = false
+} = {}) {
   const fx = await makeFixture(t);
-  const host = 'localbridge-rk3588-lab.tail71b277.ts.net';
-  const fakeTs = makeFakeTailscale(host, 8443, 6799);
-
+  const host = 'native-fixture.test.ts.net';
+  const fakeTs = makeFakeTailscale(host, transport === 'serve' ? 443 : 8443, 6799, { business, forcePublic });
   let currentTime = 1_700_000_000_000;
-  let entryState = {
-    state: 'ready',
-    ownerAlive: true,
+  let elapsed = 0;
+  const entryState = {
+    state: archiveMode ? 'closed' : 'ready',
+    archiveRecoveryAvailable: archiveMode,
+    ownerAlive: !archiveMode,
     workspaceId: fx.workspaceId,
     port: 6799,
     generation: 'gen-1',
-    expiresAt: new Date(currentTime + 60_000).toISOString()
+    workerRuntimeInstanceId: 'worker-1',
+    expiresAt: new Date(currentTime + duration).toISOString()
   };
+  const health = { ok: true, status: 'read-only-archive' };
 
-  const handle = await startIsolatedNativeHttpsIngress({
-    entryDir: fx.entryDir,
-    configPath: fx.configPath,
-    workspaceId: fx.workspaceId,
-    httpsPort: 8443,
-    localPort: 6799,
-    ack: NATIVE_HTTPS_INGRESS_ACK,
-    executable: fx.fakeBin,
-    socketPath: fx.socketPath,
-    watchdogMs: 60_000
-  }, {
-    run: fakeTs.run,
-    spawnChild: fakeTs.spawnChild,
-    inspect: async () => entryState,
-    now: () => currentTime
-  });
+  const start = async (hooks = {}) => {
+    const handle = await startIsolatedNativeHttpsIngress({
+      entryDir: fx.entryDir,
+      configPath: fx.configPath,
+      workspaceId: fx.workspaceId,
+      transport,
+      archiveMode,
+      ack: NATIVE_HTTPS_INGRESS_ACK,
+      executable: fx.fakeBin,
+      socketPath: fx.socketPath,
+      watchdogMs: 60_000
+    }, {
+      run: fakeTs.run,
+      spawnChild: fakeTs.spawnChild,
+      inspect: async () => ({ ...entryState }),
+      probeHealth: async () => health,
+      now: () => currentTime,
+      monotonicNow: () => elapsed,
+      ...hooks
+    });
+    t.after(() => handle.stop());
+    return handle;
+  };
+  const advance = (ms, wallMs = ms) => { elapsed += ms; currentTime += wallMs; };
+  return { ...fx, start, advance, entryState, health, fakeTs, host };
+}
 
+test('keeps the same HTTPS route through handoff and immediately revokes it on owner death', async t => {
+  const { start, advance, entryState, fakeTs, host, entryDir, token } = await ingressFixture(t);
+  const handle = await start();
   assert.equal(handle.state.state, 'ready');
   assert.equal(handle.state.origin, `https://${host}:8443`);
   assert.equal(fakeTs.isIsolatedActive(), true);
 
-  // State file must NOT contain the workspace token
-  const rawState = await fs.readFile(path.join(fx.entryDir, 'native-https-ingress.json'), 'utf8');
-  assert.equal(rawState.includes(fx.token), false);
+  const rawState = await fs.readFile(path.join(entryDir, 'native-https-ingress.json'), 'utf8');
+  assert.equal(rawState.includes(token), false);
 
-  // Maintenance handoff keeps same workspace/generation/port/ownerAlive -> ingress stays alive
+  entryState.state = 'maintaining';
+  await handle.checkLifecycle();
+  advance(9_999, -1000);
+  await handle.checkLifecycle();
+  entryState.state = 'ready';
   await handle.checkLifecycle();
   assert.equal(fakeTs.isIsolatedActive(), true);
 
-  // Owner death triggers immediate stop and route revocation
-  entryState = { ...entryState, ownerAlive: false };
+  entryState.state = 'maintaining';
+  entryState.ownerAlive = false;
   await handle.checkLifecycle();
   const closed = await handle.waitUntilStopped();
   assert.equal(closed.state, 'stopped');
@@ -192,43 +215,16 @@ test('coexists with business port 443, survives handoff, and auto-revokes on own
   assert.equal(closed.routeRevoked, true);
   assert.equal(fakeTs.isIsolatedActive(), false);
 
-  const inspected = await inspectIsolatedNativeHttpsIngress({ entryDir: fx.entryDir });
+  const inspected = await inspectIsolatedNativeHttpsIngress({ entryDir });
   assert.equal(inspected.state, 'stopped');
 });
 
-test('auto-revokes when original Worker deadline T expires', async t => {
-  const fx = await makeFixture(t);
-  const host = 'localbridge-rk3588-lab.tail71b277.ts.net';
-  const fakeTs = makeFakeTailscale(host, 10000, 6799);
-
-  let currentTime = 1_700_000_000_000;
-  const entryState = {
-    state: 'ready',
-    ownerAlive: true,
-    workspaceId: fx.workspaceId,
-    port: 6799,
-    generation: 'gen-2',
-    expiresAt: new Date(currentTime + 10_000).toISOString()
-  };
-
-  const handle = await startIsolatedNativeHttpsIngress({
-    entryDir: fx.entryDir,
-    configPath: fx.configPath,
-    workspaceId: fx.workspaceId,
-    httpsPort: 10000,
-    localPort: 6799,
-    ack: NATIVE_HTTPS_INGRESS_ACK,
-    executable: fx.fakeBin,
-    socketPath: fx.socketPath,
-    watchdogMs: 60_000
-  }, {
-    run: fakeTs.run,
-    spawnChild: fakeTs.spawnChild,
-    inspect: async () => entryState,
-    now: () => currentTime
-  });
-
-  currentTime += 11_000;
+test('the original Worker deadline wins during handoff even if the wall clock moves back', async t => {
+  const { start, advance, entryState, fakeTs } = await ingressFixture(t, { duration: 5000 });
+  const handle = await start();
+  entryState.state = 'maintaining';
+  await handle.checkLifecycle();
+  advance(5000, -1000);
   await handle.checkLifecycle();
   const closed = await handle.waitUntilStopped();
   assert.equal(closed.stopReason, 'deadline-expired');
@@ -236,18 +232,179 @@ test('auto-revokes when original Worker deadline T expires', async t => {
   assert.equal(fakeTs.isIsolatedActive(), false);
 });
 
-test('hasPortConflict and findIsolatedFunnelSession isolate port 8443 from business port 443', () => {
-  const host = 'localbridge-rk3588-lab.tail71b277.ts.net';
-  const cfg = {
-    Foreground: {
-      biz: {
-        TCP: { '443': { HTTPS: true } },
-        Web: { [`${host}:443`]: { Handlers: { '/': { Proxy: 'http://127.0.0.1:6793' } } } },
-        AllowFunnel: { [`${host}:443`]: true }
+test('only a verified handoff gets 10 seconds and a healthy interval resets the timer', async t => {
+  const { start, advance, entryState, fakeTs } = await ingressFixture(t);
+  const handle = await start();
+  entryState.state = 'maintaining';
+  await handle.checkLifecycle();
+  advance(9000);
+  entryState.state = 'ready';
+  await handle.checkLifecycle();
+
+  entryState.state = 'maintaining';
+  await handle.checkLifecycle();
+  advance(9_999);
+  await handle.checkLifecycle();
+  assert.equal(fakeTs.isIsolatedActive(), true);
+  advance(1);
+  await handle.checkLifecycle();
+  assert.equal((await handle.waitUntilStopped()).routeRevoked, true);
+});
+
+test('changing the Worker or stopping the original entry bypasses handoff grace', async t => {
+  for (const stateChange of [{ workerRuntimeInstanceId: 'worker-2' }, { state: 'stopping' },
+    { state: 'unverified' }, { expiresAt: '2030-01-01T00:00:00.000Z' }]) {
+    await t.test(JSON.stringify(stateChange), async sub => {
+      const { start, entryState } = await ingressFixture(sub);
+      const handle = await start();
+      entryState.state = 'maintaining';
+      await handle.checkLifecycle();
+      Object.assign(entryState, stateChange);
+      await handle.checkLifecycle();
+      const closed = await handle.waitUntilStopped();
+      assert.equal(closed.stopReason, 'native-entry-unavailable');
+      assert.equal(closed.routeRevoked, true);
+    });
+  }
+});
+
+test('refuses an occupied daemon before spawning even when the HTTPS ports differ', async t => {
+  const { start, fakeTs } = await ingressFixture(t, { business: true });
+  await assert.rejects(start, { code: 'NATIVE_HTTPS_INGRESS_DAEMON_NOT_IDLE' });
+  assert.equal(fakeTs.transport(), undefined);
+});
+
+test('starts private Serve on standard HTTPS and revokes the route when archive access is withdrawn', async t => {
+  const { start, entryState, fakeTs, host } = await ingressFixture(t, { transport: 'serve', archiveMode: true });
+  const handle = await start();
+  assert.equal(fakeTs.transport(), 'serve');
+  assert.equal(handle.state.origin, `https://${host}`);
+  assert.equal(handle.state.mode, 'tailscale-serve-isolated');
+  entryState.archiveRecoveryAvailable = false;
+  await handle.checkLifecycle();
+  const closed = await handle.waitUntilStopped();
+  assert.equal(closed.stopReason, 'archive-mcp-unavailable');
+  assert.equal(closed.routeRevoked, true);
+});
+
+test('private Serve rejects a route with public Funnel enabled', async t => {
+  const { start, fakeTs, entryDir } = await ingressFixture(t, { transport: 'serve', forcePublic: true });
+  await assert.rejects(start, { code: 'NATIVE_HTTPS_INGRESS_ROUTE_UNVERIFIED', details: { routeRevoked: true } });
+  assert.equal(fakeTs.isIsolatedActive(), false);
+  assert.equal((await inspectIsolatedNativeHttpsIngress({ entryDir })).state, 'stopped');
+});
+
+test('stop refuses an ingress record with an unverified supervisor PID', async t => {
+  const { entryDir } = await makeFixture(t);
+  await fs.writeFile(path.join(entryDir, 'native-https-ingress.json'), JSON.stringify({
+    state: 'ready', pid: process.pid, childPid: process.pid
+  }), { mode: 0o600 });
+  const result = await stopIsolatedNativeHttpsIngress({ entryDir, waitMs: 1 });
+  assert.equal(result.state, 'stale');
+  assert.equal(result.supervisorAlive, false);
+});
+
+test('rotating the workspace token revokes the HTTPS route during handoff', async t => {
+  const { start, entryState, configPath } = await ingressFixture(t);
+  const handle = await start();
+  entryState.state = 'maintaining';
+  await handle.checkLifecycle();
+  const config = JSON.parse(await fs.readFile(configPath, 'utf8'));
+  config.workspaces[0].token = crypto.randomBytes(32).toString('hex');
+  await fs.writeFile(configPath, JSON.stringify(config));
+  await handle.checkLifecycle();
+  const closed = await handle.waitUntilStopped();
+  assert.equal(closed.stopReason, 'workspace-revoked');
+  assert.equal(closed.routeRevoked, true);
+});
+
+test('a pending route query cannot carry handoff past its cutoff', async t => {
+  const { start, advance, entryState, fakeTs } = await ingressFixture(t);
+  const pending = Promise.withResolvers();
+  const entered = Promise.withResolvers();
+  let holdRouteQuery = false;
+  t.after(() => pending.resolve());
+  const handle = await start({
+    run: async (exe, args) => {
+      if (holdRouteQuery && args[1] === 'serve' && args[2] === 'status') {
+        holdRouteQuery = false;
+        entered.resolve();
+        await pending.promise;
       }
+      return fakeTs.run(exe, args);
     }
-  };
-  assert.equal(hasPortConflict(cfg, host, 443), true);
-  assert.equal(hasPortConflict(cfg, host, 8443), false);
-  assert.equal(findIsolatedFunnelSession(cfg, host, 8443, 6799), null);
+  });
+  entryState.state = 'maintaining';
+  holdRouteQuery = true;
+  const inFlight = handle.checkLifecycle();
+  await entered.promise;
+  advance(10_000);
+  await handle.checkLifecycle();
+  assert.equal(fakeTs.isIsolatedActive(), false);
+  assert.equal((await handle.waitUntilStopped()).stopReason, 'native-entry-unavailable');
+  pending.resolve();
+  await inFlight;
+});
+
+test('startup interruption terminates the foreground route before its first status query returns', async t => {
+  const { start, fakeTs, entryDir } = await ingressFixture(t);
+  const controller = new AbortController();
+  const pending = Promise.withResolvers();
+  const entered = Promise.withResolvers();
+  let firstRouteCheck = true;
+  let published = false;
+  t.after(() => pending.resolve());
+  const starting = start({
+    signal: controller.signal,
+    onReady: () => { published = true; },
+    run: async (exe, args) => {
+      if (firstRouteCheck && fakeTs.isIsolatedActive()) {
+        firstRouteCheck = false;
+        entered.resolve();
+        await pending.promise;
+      }
+      return fakeTs.run(exe, args);
+    }
+  });
+  const rejected = assert.rejects(starting, {
+    code: 'NATIVE_HTTPS_INGRESS_INTERRUPTED', details: { routeRevoked: true }
+  });
+  await entered.promise;
+  controller.abort('SIGTERM');
+  assert.equal(fakeTs.isIsolatedActive(), false);
+  pending.resolve();
+  await rejected;
+  assert.equal(published, false);
+  const state = await inspectIsolatedNativeHttpsIngress({ entryDir });
+  assert.equal(state.stopReason, 'SIGTERM');
+  assert.equal(state.routeRevoked, true);
+});
+
+test('the entry deadline revokes a starting route without waiting for probe completion', { timeout: 5000 }, async t => {
+  const { start, fakeTs } = await ingressFixture(t, { duration: 1000 });
+  const pending = Promise.withResolvers();
+  const stopped = Promise.withResolvers();
+  let firstRouteCheck = true;
+  t.after(() => pending.resolve());
+  const starting = start({
+    now: () => Date.parse('2023-11-14T22:13:20.000Z'),
+    monotonicNow: () => performance.now(),
+    onStop: stopped.resolve,
+    run: async (exe, args) => {
+      if (firstRouteCheck && fakeTs.isIsolatedActive()) {
+        firstRouteCheck = false;
+        await pending.promise;
+      }
+      return fakeTs.run(exe, args);
+    }
+  });
+  const rejected = assert.rejects(starting, {
+    code: 'NATIVE_HTTPS_INGRESS_DEADLINE_EXPIRED', details: { routeRevoked: true }
+  });
+  const closed = await stopped.promise;
+  assert.equal(firstRouteCheck, false);
+  assert.equal(fakeTs.isIsolatedActive(), false);
+  assert.equal(closed.stopReason, 'deadline-expired');
+  pending.resolve();
+  await rejected;
 });

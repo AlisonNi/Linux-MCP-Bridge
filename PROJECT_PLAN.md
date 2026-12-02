@@ -1,10 +1,10 @@
 # LocalBridge Native Worker 产品化开发计划
 
-**2026-12-02 当前：P0 完成，P1 的 C1–C6 已按限定证据等级验收（§3.12），P2 本机交付完成（§4.4–4.6），P3 本机入口协调、隔离真机代表性取证与运维入口完备化已完成（§5.1–5.3），P4 官方 MCP SDK 协议一致性回归及云端网页验收服务端脱敏对账工具链（`lb native-evidence`）与操作规程已完成（§6.1–6.2.2），P5 首轮全仓串行回归、owner 死亡独立看门狗闭环（4/4 复跑通过）与审计复核已完成（§6.3.1）。** 正式应用默认普通 Jobs，现有 Worker opt-in 仍是 Prototype，`M-P2-NATIVE-01` 隔离取证与 SDK 一致性不构成 C2 准入结论。当前 P4 网页支持声明须经 ChatGPT 网页和 Gemini Spark 实测；Codex / Antigravity 跨主机为独立的私有接入场景。根目录计划及既有版本已留存于私有 Git 仓库。`admitted=false`、`deploymentReady=false`、`c1c4EvidenceClaimed=false`、`allowStop=false` 和 51 秒绝对安全窗口继续按现有约束执行。本文 P0–P5 是新路线阶段，历史编号、原 P3 含义和证据等级均保留。
+**2026-12-03 当前：P0 完成，P1 的 C1–C6 已按限定证据等级验收（§3.12），P2–P3 本机交付与隔离真机代表性取证已完成（§4.4–5.3），P4 已完成官方 SDK 和 ChatGPT 网页 EV-01／EV-02／EV-03 验收（§6.1、§6.2.7）。P5 批次 3 独立证据审查完成，正式准入裁定待定（§6.3.4）。** 普通 Jobs 为默认，正式应用现有 Worker opt-in 为 Prototype。Native 仍待 `M-P2-NATIVE-01` 产品准入，当前隔离证据不构成 C2 准入结论。按 owner 指示，本轮跳过 Gemini 网页测试，当前网页证据覆盖 ChatGPT。Codex / Antigravity 跨主机为独立的私有接入场景。owner 已将 GitHub 仓库设为公开，npm `private: true` 为包发布配置。`admitted=false`、`deploymentReady=false`、`c1c4EvidenceClaimed=false`、`allowStop=false` 与 51 秒绝对安全窗口继续按现有约束执行。历史编号与证据等级保留。
 
 ## 1. 产品目标与范围
 
-P4 隔离真机窗口已完成回环协议采集与停机后独立观察，停机原结果保留为 `unverified`。外部传输与双网页客户端验收的当前进展见 §6.2.3。
+首轮 P4 隔离回环窗口的原停机结果为 `unverified`（§6.2.3）。后续隔离公网窗口完成 ChatGPT 网页 EV-01／EV-02／EV-03，并核实停机和路由撤销（§6.2.7）。
 
 LocalBridge 部署在目标 Linux 主机上，通过标准 MCP 提供该主机的项目源码、编译测试、Linux 观察和获授权硬件能力。客户端可运行在不同设备上。保留 Coding、Linux 观察与构建、RK3588 硬件三条能力线的既有权限。历史客户端实验按各自证据范围追溯。Arena 已退出产品目标、后续里程碑和验收门槛。
 
@@ -19,7 +19,7 @@ LocalBridge 部署在目标 Linux 主机上，通过标准 MCP 提供该主机�
 | 生产级可选 Native（本计划目标） | 达成 §2–§6 的产品、运维和证据门槛，owner 单独批准私有应用入口准入。在已核实的传输和客户端范围内发布支持声明 |
 | 默认 Native（后续独立决策） | 长期稳定性评估应覆盖重复启停和交接、故障恢复查询、资源残留、普通 Jobs 回归及运维成本。切换默认值另行裁定 |
 
-公网、Cloudflare Quick/Named、Tailscale Funnel、开机自启、linger、生产持久 unit、新增真实硬件操作及发布均独立授权。核心 Native 生命周期和私有应用集成先行。平台确需远端可达时，先审查私有链路；若需公网，另立部署阶段，按现有公网拒绝机制和发布清单单独评审。当前仓库内可观察的是 npm `private: true`，GitHub 仓库可见性由 owner 单独决定。参见 [架构](ARCHITECTURE.md)、[Worker 产品契约](docs/WORKER_PRODUCT_CONTRACT.md)、[服务运维](docs/BRIDGE_SERVICE.md) 和 [发布清单](docs/RELEASE_CHECKLIST.md)。
+公网、Cloudflare Quick/Named、Tailscale Funnel、开机自启、linger、生产持久 unit、新增真实硬件操作及发布均独立授权。核心 Native 生命周期和私有应用集成先行。平台确需远端可达时，先审查私有链路；若需公网，另立部署阶段，按现有公网拒绝机制和发布清单单独评审。owner 已将 GitHub 仓库设为公开。npm `private: true` 独立控制 npm 包发布。参见 [架构](ARCHITECTURE.md)、[Worker 产品契约](docs/WORKER_PRODUCT_CONTRACT.md)、[服务运维](docs/BRIDGE_SERVICE.md) 和 [发布清单](docs/RELEASE_CHECKLIST.md)。
 
 ## 2. P0 · 源码、分支与证据基线
 
@@ -315,7 +315,7 @@ C5/C6 独立 **131/131** 是 8 套、24 unit 的资源、原作业、计数与�
 
 | 客户端 | 官方连接方式、认证与配置 | 本项目适配、实测状态与依赖 |
 |---|---|---|
-| ChatGPT 网页自定义 MCP | 使用目标工作区允许的自定义 MCP 功能，经可达的 HTTPS Streamable HTTP 扫描工具和调用 | 普通 Jobs 及 Prototype 有历史网页实测，Native **待验证**。沿用现有工作区 Token 及获授权的通用 HTTPS 接入；核对实际认证兼容性并采集交接前后快照。 [ChatGPT 接入说明](https://help.openai.com/en/articles/12584461-connecting-custom-mcp-servers-in-chatgpt) |
+| ChatGPT 网页自定义 MCP | 使用目标工作区允许的自定义 MCP 功能，经可达的 HTTPS Streamable HTTP 扫描工具和调用 | 普通 Jobs 及 Prototype 有历史网页实测。Native 在获授权的标准 HTTPS 443 Funnel 隔离窗口完成 EV-01／EV-02／EV-03，归档工具目录的网页缓存差异见 §6.2.7。批次 2 的入口改动有本机回归证据，当前版本的真实公网交接另行取证。 [ChatGPT 接入说明](https://help.openai.com/en/articles/12584461-connecting-custom-mcp-servers-in-chatgpt) |
 | OpenAI Codex CLI / IDE | `config.toml` 的 `[mcp_servers.<name>]` 或 `codex mcp` 配置。`command`/环境变量用于 stdio，`url` 用于 Streamable HTTP，可配置 Bearer 或 OAuth；检查实际执行器所在网络与项目可信配置 | Native **待验证**。本机已盘点到 `codex-cli 0.172.0`（`/home/cat/.local/bin/codex`），场景 B 优先对主机 B 的私有 Streamable HTTP 开展协议和 Token 鉴权验证，真实跨主机窗口另行授权。配置 Bearer/OAuth 时复测鉴权映射和实际握手。 [Codex MCP 官方文档](https://developers.openai.com/codex/mcp) |
 | Gemini CLI | `settings.json` 中 `mcpServers` 或 `gemini mcp add`；`command` 是 stdio、`httpUrl` 是 Streamable HTTP、`url` 是旧 SSE。远程可用 headers、OAuth，工作区信任和工具确认需按实际版本核对 | Native **待验证**。本机未安装 `gemini` CLI，需安装/授权环境后首测 `httpUrl` 回环，再测通用 stdio；旧 SSE 按实际需求、独立证明兼容性。记录 Gemini 对 schema 的处理和响应渲染。 [Gemini CLI MCP](https://geminicli.com/docs/tools/mcp-server/) |
 | Gemini 网页自定义应用（Spark） | 在具备资格的账号上通过 Connected Apps 添加 MCP URL，以实际测试核实认证、工具发现和写确认 | Native **待验证**。优先验证现有工作区 Token 和获授权的 HTTPS 入口。仅当实际客户端要求额外认证时记录阻塞并单独评估。 [Gemini Spark 官方帮助](https://support.google.com/gemini/answer/17209137) |
@@ -413,7 +413,48 @@ C5/C6 独立 **131/131** 是 8 套、24 unit 的资源、原作业、计数与�
   3. **Git 保存与推送**：按用户明确授权，已将 P1–P4 全部代码与测试提交并推送至 `origin/main`（`ea893cd`）；随后用户将 `PROJECT_PLAN.md` 移回仓库根并纳入 Git 跟踪，已修复 117 处相对链接（0 断链），`scripts/p2-consistency-audit.cjs --audit` 恢复 **29/29（`ready=true`，exit 0）**，`p2-consistency-audit.test.cjs` 与 `source-change-baseline-check.test.cjs` 复跑 **36/36 通过**。仓库保持 `private: true`、`admitted=false`、`deploymentReady=false`、`allowStop=false`。
   4. **下一步（网页接入、Git 归档与准入裁定）**。按 §6.2.4 查清通用网络路径和 Native 入口的边界，再在获授权窗口分别完成两家网页客户端实测。Git 归档和可选后端正式准入分别由 owner 裁定。
 
-依赖顺序为 **P0 → P1 → P2 → P3 → P4 → P5**。P1 的证据盘点、P2 的接口设计和 P4 的官方文档/环境确认可独立推进；任何阶段的执行受其各自授权约束。每批使用仓库规定的受管临时根、已登记前缀及逐用例清理，记录残留和不可核实结果。P3 本机入口协调与隔离真机代表性取证已闭合（§5.1–5.2）；下一步进入 P4（§6）推进主流客户端与传输验收，随后进入 P5（§6.3）独立验收与产品准入裁定。真实补证按 §3.9 对当次批准根、命令、指纹和有效时段点名授权。
+#### 6.3.2 P5 批次 1 · Native HTTPS 入口编排和交接宽限（2026-12-02）
+
+- **入口契约**。使用 `lb native-start` 管理原 owner 和回环 MCP，以 `lb native-https-ingress --transport serve|funnel` 显式附着前台 HTTPS。Serve 面向 tailnet 私有访问，默认 443。Funnel 面向授权的公网窗口，兼容默认 8443、支持 10000，443 要求额外的 `--allow-port-443`。两种传输均要求独立 ACK、独占空闲 daemon 和同一单工作区配置。已有业务 Funnel 的 daemon 即使端口不同也在启动前拒绝。前台会话 ID、HTTPS 模式、目标回环端口和工作区绑定在运行期间持续校验。入口使用自身前台进程撤销路由并查询核实。普通 Jobs 和 Bridge 继续按原公网门禁执行。[入口实现](src/native-https-ingress.cjs) · [运维命令](COMMANDS.md#native-https-入口)
+- **交接边界**。从首次观察到同一工作区、原代次、原 Worker、原截止时间与同一回环端口的 `maintaining` 状态起，以单调时钟容忍 10 秒。恢复 `ready` 后重置计时。原 T 或入口租期先到即撤销。停机、owner 失联、工作区撤权、绑定不符和范围不可核实均触发撤销。保持 HTTPS 路由可以避免因超时重建入口。MCP 子进程换代期间客户端可能需要重新连接，原作业用 jobId 查询。对只读归档复核关闭证明、授权和监听健康；旧版入口状态缺少 supervisor 身份时使用原前台终端退出。运维命令同时记录 `expectedVersion` 的 `sha256:` 格式。
+- **本机验证**。Native 入口、HTTPS、官方 SDK 和 MCP 定向串行 **26/26**，最终版 HTTPS 独立复跑 **14/14**。普通 Jobs、业务 Funnel、Prototype opt-in 与 release-prep 串行 **66/66**，审计和入口门禁回归 **59/59**。`npm run check` 与 `git diff --check` 通过。P2 实际审计 **28/29**，唯一红项是 `no-production-source-changes`，归因检查将本批 `src/native-https-ingress.cjs` 记为 `unattributed`。仅注入空 Git 状态时为 **29/29**。入口评审仍为 `blocked`，发布评审为 `deploymentReady=false`。真实公网连续性与跨主机私网 Serve 待获授权后独立取证。
+- **后续批次**。批次 2 完成发布串行回归和历史失败定向收口。跨主机私网验证按实际支持范围安排，Gemini 本轮跳过。批次 3 汇总限定 C1–C6、51 秒窗口、入口回退、ChatGPT 网页证据与已验证范围，提交 owner 确认准入和版本。普通 Jobs 作为默认后端，Native 只在准入裁定后成为正式显式选项。
+
+#### 6.3.3 P5 批次 2 · 回归收尾与公开仓库安全检查（2026-12-02）
+
+- **首轮 51 项失败复核**。以 §6.3.1 的历史记录、提交与上一批串行回归为证据。原始全仓 TAP 未在现有仓库和已检索的受管测试日志中找到，保留原来的 51 项失败计数。
+
+  | 数量 | 归因 | 当前证据 |
+  |---:|---|---|
+  | 31 | 工作树 `package.json` 为 0664，公网路径守卫按预期拒绝 | 当前 `package.json`、`package-lock.json` 均为 0644。批次 1 普通 Jobs／Funnel／发布组合 66/66 覆盖相同的 Funnel 测试文件 |
+  | 15 | 根计划临时迁移导致审计测试引用路径失效 | `645bf0c` 恢复根计划和链接，批次 1 审计组合 59/59 |
+  | 1 | 当时未提交的 P1–P4 源码导致发布审计基线判定失败 | 批次 1 审计组合 59/59 覆盖该文件。当前工作树源码门禁见本段实测 |
+  | 2 | owner 意外死亡后，原 Worker 的独立退出链缺失 | `ea893cd` 中可核实原 owner 存活看门狗。原断言继续要求退出且不制造 E2 许可，§6.3.1 定向复跑覆盖两项 |
+  | 2 | 长跑时序波动，涉及 pre-open 共享预算与 owner host 交接 | §6.3.1 定向复跑覆盖两项。本轮未改变预算或测试断言，长跑稳定性待发布回归 |
+
+- **本轮实际修复**。HTTPS 入口为原租期和 10 秒交接宽限设置独立定时器，避免在途探测拖过截止时间。退出信号处理覆盖前台路由建立阶段，等待已发出的状态写入后再保存关闭状态。Serve/Funnel 继续要求独占空闲 daemon，校验会话和权限，撤权、owner 失联、代次或绑定变化进入撤销。普通 Jobs 与业务 Funnel／Bridge 的入口代码无本批变更。增加三项定向回归，覆盖交接期间挂起的路由查询、启动信号中断和启动期租期到期。HTTPS 串行 **17/17**，`npm run check`、`bash -n scripts/lb`、`git diff --check` 均通过。批次 1 的独立测试结果沿用，本轮未执行全仓串行。[HTTPS 入口](src/native-https-ingress.cjs) · [前台 CLI](scripts/native-https-ingress.cjs) · [定向用例](test/native-https-ingress.test.cjs)
+- **公开仓库扫描**。GitHub 确认公开的 `main`、`basic`、`release-prep` 头与本地跟踪引用一致。扫描 374 个跟踪文件、34 个仓库内未跟踪或忽略文件，以及公开分支可达的 975 个和仅本地可达的 58 个内容对象（含提交和 reflog 可达内容）。索引无暂存变更。检查完整带 Token 的 MCP URL、工作区 Token、常见 API Key、私钥和日志文件标记。公开分支可达历史和工作区未检出真实凭据或敏感原始测试日志。仅本地历史中有四个旧测试夹具的 API Key 形态命中。扫描排除依赖目录，范围限于上述分支和本地可读 Git 内容，远端标签、发布附件及外部分叉未核实。
+- **真实审计**。`p2-consistency-audit.cjs --audit` 实测 **28/29，exit 1**，唯一失败为 `no-production-source-changes`，对应未提交的 `src/native-https-ingress.cjs`。入口评审为 `blocked`，`productionEntryWired=true`、`productionEntrySelected=false`。发布评审为 `deploymentReady=false`，本次宿主的 `production-units-inactive` 未通过。Git 基线为 `main@c57434e`，保留批次 1 和本批工作树修改。
+- **跨主机与批次 3**。A 上的 Codex／Antigravity 可配置远程 Streamable HTTP，B 可用独立 daemon 的 Serve 转发原回环 MCP。A 需要到 B 的 tailnet 授权和 HTTPS 连通，客户端完整 endpoint 含工作区 Token，应保存在私有客户端配置。协议上可行，受限准入可先采用已有客户端证据。跨主机支持声明须先验证两款客户端的 TLS、工具发现、原 Worker 执行和撤权。真实公网交接连续性、真实 Serve 和宿主强制终止后的路由收尾仍待实测。批次 3 可以开始独立证据审查，发布裁定仍待干净基线审计和适用发布回归、证据及支持范围确认、版本和回退手册，以及 owner 正式授权。[Codex MCP](https://developers.openai.com/codex/mcp) · [Antigravity MCP](https://antigravity.google/docs/mcp/) · [Tailscale Serve](https://tailscale.com/docs/features/tailscale-serve)
+
+#### 6.3.4 P5 批次 3 · 独立证据审查与准入意见（2026-12-03）
+
+**审查意见**。现有证据支持把受管回环 Native 入口列为限范围显式 opt-in 候选。候选代码沿用包版本 `0.5.2`，正式版本和支持范围由 owner 裁定。普通 Jobs 继续作为默认后端。正式准入还需要适用的发布串行回归及 owner 决定是否接受下表的实机覆盖缺口。公网和跨主机支持分别按实测范围审批。
+
+| 契约 | 本轮复核 | 仍待裁定的范围 |
+|---|---|---|
+| C1 身份与代次 | 两份三角色原报告独立复算各 19/19，三角色身份和绑定有真实正向证据 | 三角色同名换代、错误归属拒绝主要依赖本机替身 |
+| C2 READY | 两份报告中的原 guard READY 和 manager 独立确认通过；P1 未就绪零 stop 保留本机证据等级 | E2 的技术 READY 与产品准入分别裁定 |
+| C3 终止与回收 | 正常终止、原 unit 和 cgroup 回收有真实证据，缺失目标复算 20/20 属单 unit lab。P3 原报告再次确认三角色回收 | 三角色长期残留、读取失败、`unit-retained` 和 `failed` 实机场景未覆盖，完整 C3-B 仍禁行 |
+| C4 原动作与不确定结果 | 正常 E2 有实机动作及退出证据，受控丢 ACK 的原 `unknown` 与外部退出观察分别保留 | 部分启动异常、迟到结果和最坏收尾时长的覆盖有限。E2 的 51 秒从原 owner 接受事件起算，原 T、双 `--collect` 与动作配额维持 |
+| C5 owner、撤权和期限 | 复核了原 C5/C6 两份报告摘要及独立闭合记录（131 项、8 套、24 unit、0 错误）。P3 单独记录正常应用入口原 T 自动收尾 | 原历史报告的 stop 停因和 `originalExpiryTerminationVerified=false` 按原样保留 |
+| C6 交接与归档 | P3 原报告核对同端口、新 MCP、原锁、原运行作业、单次执行、已核实关闭及原 jobId 归档恢复。ChatGPT 证据的 6 个 MCP 提交均与同一 Worker 启动记录匹配，归档有 6 项。另核对后来生成的 18 条归档审计记录 | 交接仅覆盖 MCP 子进程，原 `controllerUnitReplaced=false`。截止篡改 E2 仍为 `unverified`。网页缓存显示 16 工具的差异保留，服务端 12 个只读工具沿用 §6.2.7 的独立 SDK 取证 |
+
+**支持范围与回退**。回环 Streamable HTTP 有 SDK 和隔离真机证据。ChatGPT 网页证据限原隔离 443 Funnel 测试窗口。本批 HTTPS 改动只有本机证据，新的真实公网交接、Serve 跨主机、强制终止后路由收尾待单独验证。Gemini 跳过，Codex／Antigravity 跨主机仅有方案评估。撤回时先冻结新提交，核实 `native-https-stop` 的 `routeRevoked=true`，再对原代次执行 `native-stop` 并核实关闭回执。核实关闭后可显式选择普通 Jobs，并以 `native-jobs`、`native-job` 或已授权的只读归档入口查询原 jobId。未知关闭维持冻结，不恢复写入或重放，保留诊断供 owner 处理。[入口与回退命令](COMMANDS.md#native-https-入口)
+
+**候选基线验证**。HTTPS、Prototype opt-in 与 release-prep 定向串行 33/33，审计与发布门禁定向串行 59/59。`npm run check`、`bash -n scripts/lb` 和 `git diff --check` 均通过。本轮沿用批次 2 的公开分支扫描，提交前复查待发布差异。新一轮全仓串行结果仍待发布基线取证。GitHub 推送交付批次 1–3 的代码与审查记录。真实运维操作及正式启用分别走各自授权。
+
+依赖顺序为 **P0 → P1 → P2 → P3 → P4 → P5**。每批使用仓库规定的受管临时根、已登记前缀及逐用例清理，记录残留和不可核实结果。真实补证按 §3.9 对当次批准根、命令、指纹和有效时段点名授权。
 
 ## 7. P0 验证与历史入口
 
