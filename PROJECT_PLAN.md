@@ -452,7 +452,7 @@ C5/C6 独立 **131/131** 是 8 套、24 unit 的资源、原作业、计数与�
 
 **支持范围与回退**。回环 Streamable HTTP 有 SDK 和隔离真机证据。ChatGPT 网页证据限原隔离 443 Funnel 测试窗口。本批 HTTPS 改动只有本机证据，新的真实公网交接、Serve 跨主机、强制终止后路由收尾待单独验证。Gemini 跳过，Codex／Antigravity 跨主机仅有方案评估。撤回时先冻结新提交，核实 `native-https-stop` 的 `routeRevoked=true`，再对原代次执行 `native-stop` 并核实关闭回执。核实关闭后可显式选择普通 Jobs，并以 `native-jobs`、`native-job` 或已授权的只读归档入口查询原 jobId。未知关闭维持冻结，不恢复写入或重放，保留诊断供 owner 处理。[入口与回退命令](COMMANDS.md#native-https-入口)
 
-**候选基线验证**。HTTPS、Prototype opt-in 与 release-prep 定向串行 33/33，审计与发布门禁定向串行 59/59。`npm run check`、`bash -n scripts/lb` 和 `git diff --check` 均通过。本轮沿用批次 2 的公开分支扫描，提交前复查待发布差异。新一轮全仓串行结果仍待发布基线取证。GitHub 推送交付批次 1–3 的代码与审查记录。真实运维操作及正式启用分别走各自授权。
+**候选基线验证**。HTTPS、Prototype opt-in 与 release-prep 定向串行 33/33，审计与发布门禁定向串行 59/59。`npm run check`、`bash -n scripts/lb` 和 `git diff --check` 均通过。候选提交 `4ecb014` 的干净工作树实测 P2 审计 **29/29**（`ready=true`，exit 0），源码归因检查无遗留红项。入口评审继续为 `blocked`，发布运行前置核验的 `production-units-inactive` 未通过。本轮沿用批次 2 的公开分支扫描，提交前复查待发布差异。新一轮全仓串行结果仍待发布基线取证。GitHub 推送交付批次 1–3 的代码与审查记录。真实运维操作及正式启用分别走各自授权。
 
 依赖顺序为 **P0 → P1 → P2 → P3 → P4 → P5**。每批使用仓库规定的受管临时根、已登记前缀及逐用例清理，记录残留和不可核实结果。真实补证按 §3.9 对当次批准根、命令、指纹和有效时段点名授权。
 
