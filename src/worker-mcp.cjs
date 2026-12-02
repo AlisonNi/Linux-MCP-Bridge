@@ -301,6 +301,15 @@ class NativeClosedArchiveBackend {
     const verified = await verifyClosedArchiveScope(this.descriptorPath);
     if (!same(verified.pin, this.receiptPin) || verified.context.workerRuntimeInstanceId !== this.workerRuntimeInstanceId ||
         Date.parse(verified.context.deadline) !== this.deadline) throw refusal('OWNER_MAINTENANCE_UNVERIFIED');
+    if (this.userConfigPath) {
+      const { loadConfig } = require('./config.cjs');
+      let liveList;
+      try { liveList = await loadConfig(this.userConfigPath); } catch { throw refusal('OWNER_JOB_ACCESS_REFUSED'); }
+      const liveWs = liveList.find(item => item.id === expected.id);
+      if (!liveWs || !liveWs.enabled || !liveWs.commands || liveWs.shell || liveWs.desktop || liveWs.publicReadOnly ||
+          liveWs.root !== expected.root || liveWs.token !== expected.token)
+        throw refusal('OWNER_JOB_ACCESS_REFUSED');
+    }
   }
   async checkWorkspace(w) {
     this.assertOpen();
@@ -397,9 +406,11 @@ async function attachNativeBackend(registry, { ownerManaged = false } = {}) {
   { registry, generationId: entry.generationId, invocationId: entry.observed.invocationId, identity: entry.observed.processIdentity, ownerManaged: ownerManaged === true });
 }
 
-async function attachNativeClosedArchiveBackend(descriptorPath) {
+async function attachNativeClosedArchiveBackend(descriptorPath, { userConfigPath } = {}) {
   if (process.platform !== 'linux' || process.getuid() === 0) throw refusal('PROTOTYPE_NON_ROOT_LINUX_REQUIRED');
-  if (!path.isAbsolute(descriptorPath || '') || path.resolve(descriptorPath) !== descriptorPath) throw refusal('WORKER_ATTACH_INVALID');
+  if (!path.isAbsolute(descriptorPath || '') || path.resolve(descriptorPath) !== descriptorPath ||
+      (userConfigPath !== undefined && (typeof userConfigPath !== 'string' || !path.isAbsolute(userConfigPath) || path.resolve(userConfigPath) !== userConfigPath)))
+    throw refusal('WORKER_ATTACH_INVALID');
   const directory = path.dirname(descriptorPath);
   const parentStat = await privateStat(directory, 'isDirectory', 0o700);
   if (await fs.realpath(directory) !== directory) throw refusal('WORKER_PRIVATE_IDENTITY_INVALID');
@@ -410,7 +421,7 @@ async function attachNativeClosedArchiveBackend(descriptorPath) {
   if (deadline !== Date.parse(verified.context.deadline)) throw refusal('OWNER_MAINTENANCE_UNVERIFIED');
   const backend = new NativeClosedArchiveBackend();
   Object.assign(backend, {
-    descriptorPath, configPath, directory, parentStat, receiptPin: verified.pin,
+    descriptorPath, configPath, userConfigPath, directory, parentStat, receiptPin: verified.pin,
     workspace: Object.freeze(workspace), deadline,
     workerRuntimeInstanceId: verified.context.workerRuntimeInstanceId,
     rootStat: await fs.stat(workspace.root),

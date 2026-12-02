@@ -38,9 +38,10 @@ async function prepareNativeRole({ registry, role, secret, executionId, manifest
 // startup, i.e. BEFORE prepareNativeTerminalExecution() can publish an E2 offer.
 // The systemd driver still needs startupAbortAdapter=true to expose any stop
 // action; with the default adapter the failure path only freezes and records.
-function createNativeProduct({ registry, driver, command, transportDirectory, clock,
+function createNativeProduct({ registry, driver, command, transportDirectory, clock, port = 0,
   startupAbort = true, onAbortPermit = null, abortClock = sampleClock, registrationPublicationCoordination = false, localMaintenance = false, localOwnerHost = false } = {}) {
   if (!isNativeProductDriver(driver, registry) || typeof command !== 'function' || !path.isAbsolute(transportDirectory || '') ||
+      !Number.isInteger(port) || port < 0 || port > 65535 ||
       typeof startupAbort !== 'boolean' || (onAbortPermit !== null && typeof onAbortPermit !== 'function') || typeof abortClock !== 'function' ||
       typeof registrationPublicationCoordination !== 'boolean' || typeof localMaintenance !== 'boolean' ||
       typeof localOwnerHost !== 'boolean' || localOwnerHost && !localMaintenance) fail();
@@ -76,7 +77,7 @@ function createNativeProduct({ registry, driver, command, transportDirectory, cl
         throw Object.assign(new Error('WORKER_NATIVE_PRODUCT_PREPARATION_UNVERIFIED'), { nativePreparation:
           Object.freeze({ stage, causeCode, startupAbortReleased: !!abortPermit, terminalPermitIssued: false, cleanupVerified: false }) });
       }
-      const session = await createLocalProductSession({ registry, execution, permit: execution.permit, startupBudget: remaining });
+      const session = await createLocalProductSession({ registry, execution, permit: execution.permit, startupBudget: remaining, requestedPort: port });
       try { remaining(); } catch (error) { await session.stop(); throw error; }
       if (!localMaintenance) return session;
       if (localOwnerHost) {

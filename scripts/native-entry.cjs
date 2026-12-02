@@ -10,20 +10,25 @@ const { createSystemdInstanceDriver } = require('../src/worker-systemd.cjs');
 const {
   NATIVE_ENTRY_ACK, BOUNDARY,
   inspectNativeEntry, startNativeEntry, stopNativeEntry, handoffNativeEntry, restartNativeEntry,
-  listNativeEntryJobs, readNativeEntryJob
+  listNativeEntryJobs, readNativeEntryJob,
+  prepareNativeTransport, serveNativeEntryArchive, resolveNativeEntryUrl, inspectNativeEntryEvidence
 } = require('../src/native-entry.cjs');
 
 const fail = code => { throw Object.assign(new Error(code), { code }); };
 const USAGE = [
   'Usage:',
-  '  scripts/lb native-start --workspace <id> --transport-dir <abs-dir> --ack ' + NATIVE_ENTRY_ACK + ' [--config <abs-file>] [--entry-dir <abs-dir>] [--duration-ms <ms>]',
-  '  scripts/lb native-status [--entry-dir <abs-dir>]',
+  '  scripts/lb native-build-transport <abs-dir>',
+  '  scripts/lb native-start --workspace <id> --transport-dir <abs-dir> --ack ' + NATIVE_ENTRY_ACK + ' [--config <abs-file>] [--entry-dir <abs-dir>] [--port <0..65535>] [--duration-ms <ms>]',
+  '  scripts/lb native-status [--entry-dir <abs-dir>] [--config <abs-file>]',
+  '  scripts/lb native-url [--entry-dir <abs-dir>] [--config <abs-file>] [--port <1..65535>] [--origin <https://host>]',
+  '  scripts/lb native-evidence [--entry-dir <abs-dir>] [--config <abs-file>] [--port <1..65535>] [--probe <rel-path>] [--capture-protocol]',
   '  scripts/lb native-stop [--entry-dir <abs-dir>] [--request-id <uuid>] [--wait-ms <ms>]',
   '  scripts/lb native-panic [--entry-dir <abs-dir>] [--request-id <uuid>] [--wait-ms <ms>]',
   '  scripts/lb native-handoff [--entry-dir <abs-dir>] [--request-id <uuid>] [--wait-ms <ms>]',
-  '  scripts/lb native-restart --workspace <id> --transport-dir <abs-dir> --ack ' + NATIVE_ENTRY_ACK + ' [--config <abs-file>] [--entry-dir <abs-dir>] [--duration-ms <ms>] [--wait-ms <ms>]',
-  '  scripts/lb native-jobs [--entry-dir <abs-dir>]',
-  '  scripts/lb native-job <jobId> [--entry-dir <abs-dir>] [--log-offset <n>] [--log-bytes <n>]'
+  '  scripts/lb native-restart --workspace <id> --transport-dir <abs-dir> --ack ' + NATIVE_ENTRY_ACK + ' [--config <abs-file>] [--entry-dir <abs-dir>] [--port <0..65535>] [--duration-ms <ms>] [--wait-ms <ms>]',
+  '  scripts/lb native-archive-mcp --ack ' + NATIVE_ENTRY_ACK + ' [--entry-dir <abs-dir>] [--config <abs-file>] [--port <0..65535>] [--duration-ms <ms>]',
+  '  scripts/lb native-jobs [--entry-dir <abs-dir>] [--config <abs-file>]',
+  '  scripts/lb native-job <jobId> [--entry-dir <abs-dir>] [--config <abs-file>] [--log-offset <n>] [--log-bytes <n>]'
 ].join('\n');
 
 function defaultEntryDir() {
@@ -31,11 +36,16 @@ function defaultEntryDir() {
   return path.join(base, 'localbridge-linux', 'native-entry');
 }
 
-function parseFlags(args, allowed) {
+function parseFlags(args, allowed, booleanFlags = []) {
   const out = new Map();
   for (let i = 0; i < args.length; i++) {
     const flag = args[i];
     if (['--public', '--named', '--funnel'].includes(flag)) fail('NATIVE_ENTRY_PUBLIC_REFUSED');
+    if (booleanFlags.includes(flag)) {
+      if (out.has(flag)) fail('NATIVE_ENTRY_OPTIONS_REFUSED');
+      out.set(flag, true);
+      continue;
+    }
     if (!allowed.includes(flag) || out.has(flag) || i + 1 >= args.length) fail('NATIVE_ENTRY_OPTIONS_REFUSED');
     const val = args[++i];
     if (!val || val.startsWith('--')) fail('NATIVE_ENTRY_OPTIONS_REFUSED');
@@ -62,15 +72,41 @@ function defaultBindManager({ registry }) {
   return { driver, command };
 }
 
-async function runCli(argv, { bindManager = defaultBindManager, publishReady } = {}) {
+async function runCli(argv, { bindManager = defaultBindManager, publishReady, signal } = {}) {
   const [sub, ...rest] = argv;
   if (!sub || sub === '--help' || sub === '-h') return { usage: USAGE, ...BOUNDARY };
+  if (sub === 'build-transport') {
+    if (rest.length !== 1 || !rest[0] || rest[0].startsWith('--')) fail('NATIVE_ENTRY_OPTIONS_REFUSED');
+    return prepareNativeTransport({ transportDirectory: rest[0] });
+  }
   if (sub === 'status') {
-    const flags = parseFlags(rest, ['--entry-dir']);
-    return inspectNativeEntry({ entryDir: flags.get('--entry-dir') || defaultEntryDir() });
+    const flags = parseFlags(rest, ['--entry-dir', '--config']);
+    return inspectNativeEntry({
+      entryDir: flags.get('--entry-dir') || defaultEntryDir(),
+      ...(flags.has('--config') ? { configPath: flags.get('--config') } : {})
+    });
+  }
+  if (sub === 'url') {
+    const flags = parseFlags(rest, ['--entry-dir', '--config', '--port', '--origin']);
+    return resolveNativeEntryUrl({
+      entryDir: flags.get('--entry-dir') || defaultEntryDir(),
+      ...(flags.has('--config') ? { configPath: flags.get('--config') } : {}),
+      port: intFlag(flags, '--port', undefined),
+      ...(flags.has('--origin') ? { origin: flags.get('--origin') } : {})
+    });
+  }
+  if (sub === 'evidence') {
+    const flags = parseFlags(rest, ['--entry-dir', '--config', '--port', '--probe'], ['--capture-protocol']);
+    return inspectNativeEntryEvidence({
+      entryDir: flags.get('--entry-dir') || defaultEntryDir(),
+      ...(flags.has('--config') ? { configPath: flags.get('--config') } : {}),
+      port: intFlag(flags, '--port', undefined),
+      ...(flags.has('--probe') ? { probePath: flags.get('--probe') } : {}),
+      captureProtocol: flags.get('--capture-protocol') === true
+    });
   }
   if (sub === 'start' || sub === 'restart') {
-    const allowed = ['--workspace', '--transport-dir', '--ack', '--config', '--entry-dir', '--duration-ms', ...(sub === 'restart' ? ['--wait-ms'] : [])];
+    const allowed = ['--workspace', '--transport-dir', '--ack', '--config', '--entry-dir', '--port', '--duration-ms', ...(sub === 'restart' ? ['--wait-ms'] : [])];
     const flags = parseFlags(rest, allowed);
     const options = {
       entryDir: flags.get('--entry-dir') || defaultEntryDir(),
@@ -78,11 +114,22 @@ async function runCli(argv, { bindManager = defaultBindManager, publishReady } =
       workspaceId: flags.get('--workspace'),
       transportDirectory: flags.get('--transport-dir'),
       ack: flags.get('--ack'),
+      port: intFlag(flags, '--port', 0),
       durationMs: intFlag(flags, '--duration-ms', undefined),
       ...(sub === 'restart' ? { stopWaitMs: intFlag(flags, '--wait-ms', 30000) } : {})
     };
     const hooks = { bindManager, ...(publishReady ? { publishReady } : {}) };
     return sub === 'start' ? startNativeEntry(options, hooks) : restartNativeEntry(options, hooks);
+  }
+  if (sub === 'archive-mcp') {
+    const flags = parseFlags(rest, ['--ack', '--entry-dir', '--config', '--port', '--duration-ms']);
+    return serveNativeEntryArchive({
+      entryDir: flags.get('--entry-dir') || defaultEntryDir(),
+      ...(flags.has('--config') ? { configPath: flags.get('--config') } : {}),
+      port: intFlag(flags, '--port', undefined),
+      durationMs: intFlag(flags, '--duration-ms', undefined),
+      ack: flags.get('--ack')
+    }, { ...(publishReady ? { publishReady } : {}), ...(signal ? { signal } : {}) });
   }
   if (sub === 'stop' || sub === 'panic') {
     const flags = parseFlags(rest, ['--entry-dir', '--request-id', '--wait-ms']);
@@ -102,15 +149,19 @@ async function runCli(argv, { bindManager = defaultBindManager, publishReady } =
     });
   }
   if (sub === 'jobs') {
-    const flags = parseFlags(rest, ['--entry-dir']);
-    return listNativeEntryJobs({ entryDir: flags.get('--entry-dir') || defaultEntryDir() });
+    const flags = parseFlags(rest, ['--entry-dir', '--config']);
+    return listNativeEntryJobs({
+      entryDir: flags.get('--entry-dir') || defaultEntryDir(),
+      ...(flags.has('--config') ? { configPath: flags.get('--config') } : {})
+    });
   }
   if (sub === 'job') {
     const [jobId, ...flagArgs] = rest;
     if (!jobId || jobId.startsWith('--')) fail('NATIVE_ENTRY_OPTIONS_REFUSED');
-    const flags = parseFlags(flagArgs, ['--entry-dir', '--log-offset', '--log-bytes']);
+    const flags = parseFlags(flagArgs, ['--entry-dir', '--config', '--log-offset', '--log-bytes']);
     return readNativeEntryJob({
       entryDir: flags.get('--entry-dir') || defaultEntryDir(),
+      ...(flags.has('--config') ? { configPath: flags.get('--config') } : {}),
       jobId,
       logOffset: intFlag(flags, '--log-offset', undefined),
       logBytes: intFlag(flags, '--log-bytes', undefined)

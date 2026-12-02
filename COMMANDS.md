@@ -160,6 +160,37 @@ LOCALBRIDGE_RK3588_HARDWARE_KINDS=v4l2,rknn,rga \
 node src/server.cjs
 ```
 
-### 3.2 实验性 Worker 后端（`src/worker-backend-optin.cjs`）
+### 3.2 实验性 Worker 后端（`src/worker-backend-optin.cjs` 与 `scripts/lb native-*`）
 
-默认使用普通进程内 Jobs。实验性本机 Worker 后端仅在非公网模式下同时设置 `LOCALBRIDGE_WORKER_BACKEND=1`、`LOCALBRIDGE_WORKER_BACKEND_ACK=I_UNDERSTAND_EXPLICIT_WORKER_BACKEND_OPT_IN` 及 4 项绑定参数（`LOCALBRIDGE_WORKER_CONFIG_PATH` / `LOCALBRIDGE_WORKER_SOCKET_PATH` / `LOCALBRIDGE_WORKER_RUNTIME_ID` / `LOCALBRIDGE_WORKER_UNTIL`）时生效，任意校验失败均 fail-closed，不静默回退。
+默认使用普通进程内 Jobs（`commandPersistence=memory`）。
+
+- **实验性 Prototype Worker 接入（`src/worker-backend-optin.cjs`）**：仅在非公网模式下同时设置 `LOCALBRIDGE_WORKER_BACKEND=1`、`LOCALBRIDGE_WORKER_BACKEND_ACK=I_UNDERSTAND_EXPLICIT_WORKER_BACKEND_OPT_IN` 及 4 项绑定参数（`LOCALBRIDGE_WORKER_CONFIG_PATH` / `LOCALBRIDGE_WORKER_SOCKET_PATH` / `LOCALBRIDGE_WORKER_RUNTIME_ID` / `LOCALBRIDGE_WORKER_UNTIL`）时生效，任意校验失败均 fail-closed，不静默回退。
+- **实验性 Native Worker 受管入口（`scripts/lb native-*`，`admitted=false` / `deploymentReady=false`）**：显式在用户级 `systemd --user` 启动三角色 transient 单元与回环 `127.0.0.1` MCP 前台（拒绝直接 `--public`/`--named`/`--funnel`）：
+
+```bash
+# 1. 在私有 0700 目录构建/核验 READY=1 通知组件（首次构建，后续幂等校验）
+./scripts/lb native-build-transport "$HOME/.local/state/localbridge-linux/ready-transport"
+
+# 2. 启动受管 Native Worker 会话（可选 --port 指定回环端口，默认 0 随机端口；--duration-ms 为 10000..1800000）
+./scripts/lb native-start \
+  --workspace <ID> \
+  --transport-dir "$HOME/.local/state/localbridge-linux/ready-transport" \
+  --port 6799 \
+  --duration-ms 1800000 \
+  --ack I_UNDERSTAND_NATIVE_ENTRY_OPT_IN
+
+# 3. 状态查询、地址输出、协议/审计脱敏取证、显式维护交接与受控停机
+./scripts/lb native-status
+./scripts/lb native-url                                  # 本机回环 MCP URL（若在已授权 HTTPS 隧道后可加 --origin https://<host>）
+./scripts/lb native-evidence --capture-protocol          # 只读脱敏采集原始 tools/list、_meta.requestId 与 MCP/Worker 对账时间线
+./scripts/lb native-handoff                              # 同端口显式替换 MCP 子进程，保持运行中作业与归档锁
+./scripts/lb native-stop                                 # 正常 E2 停机并发布关闭回执（紧急停止用 native-panic）
+
+# 4. 停机核实关闭后的只读归档恢复与最终闭环取证（默认复用原会话端口且零写锁）
+./scripts/lb native-jobs
+./scripts/lb native-job <JOB_ID> --log-offset 0 --log-bytes 16384
+./scripts/lb native-archive-mcp --ack I_UNDERSTAND_NATIVE_ENTRY_OPT_IN
+./scripts/lb native-evidence                             # 汇总交接记录、E2 关闭回执、Worker 执行对账与停机归档审计
+```
+
+`native-evidence` 的 `verified=true` 要求入口为 `ready` 或 `closed` 且适用检查通过。网页执行证据需要用网页实际返回的 `jobId` 对账。空作业清单只能证明本次未观察到作业。

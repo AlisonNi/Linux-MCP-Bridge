@@ -665,6 +665,37 @@ test('NS1: PID reuse and malformed final stat remain fatal rather than becoming 
   }
 });
 
+for (const scenario of ['exiting', 'live', 'reused', 'missing', 'invalid-flags', 'foreign-group', 'v2-root']) {
+  test(`NS1: cgroup membership during exit distinguishes ${scenario}`, async t => {
+    const f = await fixture(t, scenario === 'v2-root' ? 'unified-v2' : 'systemd-v1');
+    const expected = f.entries.controller.observed, { pid, startTime } = expected.processIdentity;
+    const base = '/proc/' + pid;
+    const state = f.state.get(expected.unit);
+    let stats = 0;
+    f.readHook = file => {
+      if (file === base + '/cgroup') return f.groupText(scenario === 'foreign-group' ? f.ownGroup : '/');
+      if (file !== base + '/stat' || ++stats !== 2) return;
+      if (scenario === 'missing') return missing();
+      const flags = scenario === 'live' ? '0' : scenario === 'invalid-flags' ? '4294967300' : '4';
+      return `${pid} (controller) S 1 1 1 0 -1 ${flags} ${Array(12).fill('1').join(' ')} ${scenario === 'reused' ? '999' : startTime} 0\n`;
+    };
+    const driver = f.driver();
+    await assert.rejects(driver.inspect(expected), {
+      code: scenario === 'exiting' ? 'WORKER_SYSTEMD_SNAPSHOT_CHANGED' : 'WORKER_SYSTEMD_PROCESS_CHANGED'
+    });
+    if (scenario === 'exiting') {
+      assert.equal(stats, 2);
+      f.readHook = null;
+      state.alive = false; state.residual = true;
+      Object.assign(state.props, { MainPID: '0', ActiveState: 'inactive' });
+      assert.equal((await driver.inspect(expected)).groupEmpty, false);
+      state.residual = false;
+      assert.equal((await driver.inspect(expected)).unit, null);
+    }
+    assert.ok(f.calls.every(c => c.args[1] === 'show'));
+  });
+}
+
 test('NS1: a rejected UID cannot be hidden by a later disappearing cgroup file', async t => {
   const f = await fixture(t), expected = f.entries.worker.observed, base = '/proc/' + expected.processIdentity.pid;
   f.readHook = file => {

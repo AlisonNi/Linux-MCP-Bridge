@@ -4,10 +4,13 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs/promises');
+const net = require('node:net');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const { spawn, execFile } = require('node:child_process');
 const { promisify } = require('node:util');
+const { Client } = require('@modelcontextprotocol/sdk/client/index.js');
+const { StreamableHTTPClientTransport } = require('@modelcontextprotocol/sdk/client/streamableHttp.js');
 const { mkTempDir } = require('../scripts/lb-temp-root.cjs');
 const { buildReadyTransport } = require('../src/ready-transport.cjs');
 const { createSystemdInstanceDriver } = require('../src/worker-systemd.cjs');
@@ -15,7 +18,8 @@ const { createNativeProduct } = require('../src/worker-native-product.cjs');
 const {
   NATIVE_ENTRY_ACK,
   inspectNativeEntry, startNativeEntry, stopNativeEntry, handoffNativeEntry, restartNativeEntry,
-  listNativeEntryJobs, readNativeEntryJob
+  listNativeEntryJobs, readNativeEntryJob,
+  prepareNativeTransport, serveNativeEntryArchive, resolveNativeEntryUrl, inspectNativeEntryEvidence
 } = require('../src/native-entry.cjs');
 const { runCli } = require('../scripts/native-entry.cjs');
 const { mcpClient } = require('../scripts/worker-mcp-check.cjs');
@@ -60,7 +64,7 @@ async function createEntryHarness(t) {
   let genIndex = 0;
   const generations = [];
   function makeBindManager({ loseStopAck = false, failStartup = false } = {}) {
-    return async ({ registry, stateDir }) => {
+    return async ({ registry, stateDir, port = 0 }) => {
       if (failStartup) throw Object.assign(new Error('INJECTED_MANAGER_FAILURE'), { code: 'INJECTED_MANAGER_FAILURE' });
       const idx = ++genIndex;
       const notifySocket = path.join(base, 'ready-' + idx + '.sock');
@@ -183,7 +187,7 @@ async function createEntryHarness(t) {
       generations.push({ stateDir, children, stopCalls });
       return {
         startSession: () => createNativeProduct({
-          registry, driver, command, transportDirectory,
+          registry, driver, command, transportDirectory, port,
           registrationPublicationCoordination: true, localMaintenance: true, localOwnerHost: true
         }).start()
       };
@@ -316,6 +320,10 @@ test('P3 Native entry freezes failed startup and withdraws ready if worker dies 
   }, { bindManager: h.makeBindManager({ failStartup: true }) }), { code: 'INJECTED_MANAGER_FAILURE' });
   const failedStatus = await inspectNativeEntry({ entryDir: h.entryDir });
   assert.equal(failedStatus.state, 'failed');
+  const failedEvidence = await inspectNativeEntryEvidence({ entryDir: h.entryDir });
+  assert.equal(failedEvidence.entry.state, 'failed');
+  assert.equal(failedEvidence.checks.entryStateVerified, false);
+  assert.equal(failedEvidence.verified, false);
   await assert.rejects(restartNativeEntry({
     entryDir: h.entryDir, configPath: h.configPath, workspaceId: h.workspace.id,
     transportDirectory: h.transportDirectory, durationMs: 45000, ack: NATIVE_ENTRY_ACK
@@ -339,4 +347,286 @@ test('P3 Native entry freezes failed startup and withdraws ready if worker dies 
   const stopped = await stopNativeEntry({ entryDir: h2.entryDir, reason: 'stop' });
   assert.equal(stopped.state, 'closed');
   await runPromise;
+});
+
+async function reserveFreeLoopbackPort() {
+  const srv = net.createServer();
+  await new Promise((resolve, reject) => { srv.once('error', reject); srv.listen(0, '127.0.0.1', resolve); });
+  const chosen = srv.address().port;
+  await new Promise(resolve => srv.close(resolve));
+  return chosen;
+}
+
+test('P3 Native entry: native-build-transport idempotent bootstrap and tampered artifact refusal', { timeout: 30000 }, async t => {
+  const base = await mkTempDir('.lb-ns-');
+  t.after(() => fs.rm(base, { recursive: true, force: true }));
+  const transportDir = path.join(base, 'ready-transport');
+
+  const firstOut = JSON.parse((await executeLb(['native-build-transport', transportDir])).stdout);
+  assert.equal(firstOut.state, 'ready');
+  assert.equal(firstOut.built, true);
+  assert.equal(firstOut.verified, true);
+  assert.equal(firstOut.admitted, false);
+  assert.equal(firstOut.deploymentReady, false);
+
+  // Second run on already-built valid directory verifies idempotently without overwriting.
+  const second = await prepareNativeTransport({ transportDirectory: transportDir });
+  assert.equal(second.built, false);
+  assert.equal(second.verified, true);
+  assert.equal(second.binaryHash, firstOut.binaryHash);
+
+  // Occupied directory with foreign/corrupt file fails closed without overwriting.
+  const badDir = path.join(base, 'bad-transport');
+  await fs.mkdir(badDir, { mode: 0o700 });
+  await fs.writeFile(path.join(badDir, 'unexpected.txt'), 'x', { mode: 0o600 });
+  await assert.rejects(prepareNativeTransport({ transportDirectory: badDir }), { code: 'READY_ARTIFACT_UNVERIFIED' });
+});
+
+test('P3 Native entry: deterministic --port, native-url, same-port native-archive-mcp SDK recovery and post-shutdown revocation', { timeout: 90000 }, async t => {
+  const h = await createEntryHarness(t);
+  const fixedPort = await reserveFreeLoopbackPort();
+
+  let readyResolve;
+  const readyPromise = new Promise(resolve => { readyResolve = resolve; });
+  const runPromise = runCli([
+    'start', '--workspace', h.workspace.id, '--transport-dir', h.transportDirectory,
+    '--config', h.configPath, '--entry-dir', h.entryDir, '--port', String(fixedPort),
+    '--duration-ms', '60000', '--ack', NATIVE_ENTRY_ACK
+  ], { bindManager: h.makeBindManager(), publishReady: readyResolve });
+
+  const ready = await readyPromise;
+  assert.equal(ready.state, 'ready');
+  assert.equal(ready.port, fixedPort);
+
+  // Status file never stores the bearer token.
+  const rawStatus = await fs.readFile(path.join(h.entryDir, 'native-entry-status.json'), 'utf8');
+  assert.equal(rawStatus.includes(h.workspace.token), false);
+
+  // lb native-url outputs live loopback URL and supports validated --origin https://...
+  const liveUrl = JSON.parse((await executeLb(['native-url', '--entry-dir', h.entryDir])).stdout);
+  assert.equal(liveUrl.mode, 'live');
+  assert.equal(liveUrl.port, fixedPort);
+  assert.equal(liveUrl.mcpUrl, 'http://127.0.0.1:' + fixedPort + '/mcp/' + h.workspace.token);
+
+  const httpsUrl = await resolveNativeEntryUrl({
+    entryDir: h.entryDir, origin: 'https://rk3588-lab.example.ts.net'
+  });
+  assert.equal(httpsUrl.mcpUrl, 'https://rk3588-lab.example.ts.net/mcp/' + h.workspace.token);
+  await assert.rejects(resolveNativeEntryUrl({ entryDir: h.entryDir, origin: 'http://insecure.example' }),
+    { code: 'NATIVE_ENTRY_ORIGIN_INVALID' });
+  await assert.rejects(resolveNativeEntryUrl({ entryDir: h.entryDir, origin: 'https://rk3588.example/extra' }),
+    { code: 'NATIVE_ENTRY_ORIGIN_INVALID' });
+
+  // Archive MCP server is refused while live entry is still active.
+  await assert.rejects(serveNativeEntryArchive({
+    entryDir: h.entryDir, ack: NATIVE_ENTRY_ACK
+  }), { code: 'NATIVE_ENTRY_CONFLICT' });
+
+  // Run one confirmed UTF-8 command and verify handoff preserves fixedPort.
+  const client = await mcpClient(fixedPort, h.workspace.token);
+  const cmdOut = (await client.call('run_command', {
+    command: 'printf "ARCHIVE-MCP-SAME-PORT-中文\\n"', waitMs: 4000
+  })).structuredContent;
+  assert.equal(cmdOut.completed, true);
+  assert.equal(cmdOut.success, true);
+
+  const handed = await handoffNativeEntry({ entryDir: h.entryDir });
+  assert.equal(handed.state, 'ready');
+  assert.equal(handed.port, fixedPort);
+
+  // Stop live Native entry cleanly.
+  const stopped = await stopNativeEntry({ entryDir: h.entryDir, reason: 'stop' });
+  assert.equal(stopped.state, 'closed');
+  await runPromise;
+
+  // Before starting native-archive-mcp, native-url refuses because archive HTTP is not listening yet.
+  await assert.rejects(resolveNativeEntryUrl({ entryDir: h.entryDir }), { code: 'NATIVE_ENTRY_ARCHIVE_NOT_LISTENING' });
+
+  // Start native-archive-mcp without --port: defaults to the closed generation's fixedPort.
+  const archiveAbort = new AbortController();
+  t.after(() => archiveAbort.abort());
+  let archiveReadyResolve;
+  const archiveReadyPromise = new Promise(resolve => { archiveReadyResolve = resolve; });
+  const archiveRun = runCli([
+    'archive-mcp', '--entry-dir', h.entryDir, '--duration-ms', '45000', '--ack', NATIVE_ENTRY_ACK
+  ], { publishReady: archiveReadyResolve, signal: archiveAbort.signal });
+
+  const archiveReady = await archiveReadyPromise;
+  assert.equal(archiveReady.state, 'archive-ready');
+  assert.equal(archiveReady.port, fixedPort);
+  assert.equal(archiveReady.readOnlyRecovery, true);
+
+  // lb native-url now resolves read-only-archive mode on the exact same port!
+  const archiveUrl = JSON.parse((await executeLb(['native-url', '--entry-dir', h.entryDir])).stdout);
+  assert.equal(archiveUrl.mode, 'read-only-archive');
+  assert.equal(archiveUrl.port, fixedPort);
+  assert.equal(archiveUrl.mcpUrl, liveUrl.mcpUrl);
+
+  // Official MCP SDK client reconnects to the EXACT same URL and recovers confirmed job output read-only.
+  const sdkTransport = new StreamableHTTPClientTransport(new URL(archiveUrl.mcpUrl));
+  const sdkClient = new Client({ name: 'p3-archive-sdk', version: '1.0.0' }, { capabilities: {} });
+  await sdkClient.connect(sdkTransport);
+  t.after(async () => {
+    await sdkTransport.terminateSession().catch(() => {});
+    await sdkClient.close().catch(() => {});
+  });
+  const toolNames = (await sdkClient.listTools()).tools.map(item => item.name);
+  assert.equal(toolNames.includes('run_command'), false);
+  assert.equal(toolNames.includes('write_file'), false);
+  assert.equal(toolNames.includes('list_commands'), true);
+  assert.equal(toolNames.includes('get_command_output'), true);
+  const recovered = (await sdkClient.callTool({
+    name: 'get_command_output', arguments: { jobId: cmdOut.jobId, logOffset: 0 }
+  })).structuredContent;
+  assert.equal(recovered.historyRecovered, true);
+  assert.equal(recovered.archivedLog.content, 'ARCHIVE-MCP-SAME-PORT-中文\n');
+
+  // Rotating token in workspaces.json immediately revokes archive-mcp /healthz, MCP, status and CLI job reads.
+  const cfg = JSON.parse(await fs.readFile(h.configPath, 'utf8'));
+  cfg.workspaces[0].token = crypto.randomBytes(32).toString('hex');
+  await fs.writeFile(h.configPath, JSON.stringify(cfg, null, 2), { mode: 0o600 });
+
+  const healthAfterRotate = await fetch('http://127.0.0.1:' + fixedPort + '/healthz');
+  assert.equal(healthAfterRotate.status, 503);
+  assert.equal((await inspectNativeEntry({ entryDir: h.entryDir })).archiveRecoveryAvailable, false);
+  await assert.rejects(listNativeEntryJobs({ entryDir: h.entryDir }), { code: 'OWNER_JOB_ACCESS_REFUSED' });
+  await assert.rejects(readNativeEntryJob({ entryDir: h.entryDir, jobId: cmdOut.jobId }), { code: 'OWNER_JOB_ACCESS_REFUSED' });
+
+  archiveAbort.abort();
+  const archiveClosed = await archiveRun;
+  assert.equal(archiveClosed.state, 'archive-closed');
+  assert.equal(archiveClosed.stopReason, 'aborted');
+  await assert.rejects(fs.lstat(path.join(ready.stateDir, 'jobs', '.lock')), { code: 'ENOENT' });
+});
+
+test('P3 Native entry: occupied --port fails closed with E2 cleanup, and live workspaces.json revocation stops running jobs', { timeout: 90000 }, async t => {
+  // 1. Occupied --port triggers clean E2 startup cleanup and fails closed.
+  const hOccupied = await createEntryHarness(t);
+  const blocker = net.createServer();
+  await new Promise((resolve, reject) => { blocker.once('error', reject); blocker.listen(0, '127.0.0.1', resolve); });
+  t.after(() => new Promise(resolve => blocker.close(() => resolve())));
+  const busyPort = blocker.address().port;
+
+  await assert.rejects(startNativeEntry({
+    entryDir: hOccupied.entryDir, configPath: hOccupied.configPath, workspaceId: hOccupied.workspace.id,
+    transportDirectory: hOccupied.transportDirectory, port: busyPort, durationMs: 45000, ack: NATIVE_ENTRY_ACK
+  }, { bindManager: hOccupied.makeBindManager() }), err => {
+    assert.equal(err.startupCleanup?.phase, 'closed');
+    assert.equal(err.startupCleanup?.verified, true);
+    return true;
+  });
+  assert.equal((await inspectNativeEntry({ entryDir: hOccupied.entryDir })).state, 'failed');
+
+  // 2. Disabling workspace in workspaces.json during live Native session revokes running job and closes E2 with reason=revoked.
+  const hLive = await createEntryHarness(t);
+  let readyResolve;
+  const readyPromise = new Promise(resolve => { readyResolve = resolve; });
+  const runPromise = startNativeEntry({
+    entryDir: hLive.entryDir, configPath: hLive.configPath, workspaceId: hLive.workspace.id,
+    transportDirectory: hLive.transportDirectory, durationMs: 60000, ack: NATIVE_ENTRY_ACK
+  }, { bindManager: hLive.makeBindManager(), publishReady: readyResolve });
+
+  const ready = await readyPromise;
+  const client = await mcpClient(ready.port, hLive.workspace.token);
+  await client.call('write_file', {
+    path: 'hold.sh', expectedVersion: 'new',
+    content: 'printf started > started\nwhile [ ! -f never ]; do sleep 0.05; done\n'
+  });
+  const runningJob = (await client.call('run_command', { command: 'bash hold.sh', timeoutSeconds: 30 })).structuredContent;
+  assert.equal(runningJob.completed, false);
+
+  // Revoke workspace in live workspaces.json (simulating `scripts/lb disable <id>`).
+  const cfg = JSON.parse(await fs.readFile(hLive.configPath, 'utf8'));
+  cfg.workspaces[0].enabled = false;
+  await fs.writeFile(hLive.configPath, JSON.stringify(cfg, null, 2), { mode: 0o600 });
+
+  const closedRecord = await runPromise;
+  assert.equal(closedRecord.state, 'closed');
+  assert.equal(closedRecord.stopReason, 'revoked');
+  assert.equal(closedRecord.ownerOutcome?.phase, 'closed');
+  assert.equal(closedRecord.ownerOutcome?.reason, 'revoked');
+
+  const afterStatus = await inspectNativeEntry({ entryDir: hLive.entryDir });
+  assert.equal(afterStatus.state, 'closed');
+  assert.equal(afterStatus.archiveRecoveryAvailable, false);
+});
+
+test('P4 Native evidence bundle: live/archive --capture-protocol, backend execution cross-check, handoff/E2 timeline and token redaction', { timeout: 90000 }, async t => {
+  const h = await createEntryHarness(t);
+  const fixedPort = await reserveFreeLoopbackPort();
+
+  let readyResolve;
+  const readyPromise = new Promise(resolve => { readyResolve = resolve; });
+  const runPromise = startNativeEntry({
+    entryDir: h.entryDir, configPath: h.configPath, workspaceId: h.workspace.id,
+    transportDirectory: h.transportDirectory, port: fixedPort, durationMs: 60000, ack: NATIVE_ENTRY_ACK
+  }, { bindManager: h.makeBindManager(), publishReady: readyResolve });
+
+  const ready = await readyPromise;
+
+  // 1. Live protocol capture via lb native-evidence --capture-protocol
+  const liveEvText = (await executeLb(['native-evidence', '--entry-dir', h.entryDir, '--capture-protocol'])).stdout;
+  assert.equal(liveEvText.includes(h.workspace.token), false);
+  const liveEv = JSON.parse(liveEvText);
+  assert.equal(liveEv.verified, true);
+  assert.equal(liveEv.protocolSnapshot.mode, 'live');
+  assert.equal(liveEv.protocolSnapshot.toolsList.count, 16);
+  assert.equal(liveEv.protocolSnapshot.connectionInfoCall.commandPersistence, 'worker-native');
+  assert.equal(liveEv.protocolSnapshot.connectionInfoCall.commandBackend.kind, 'native-worker-mcp-v1');
+  assert.ok(liveEv.protocolSnapshot.connectionInfoCall.metaLocalbridge.requestId);
+  assert.equal(liveEv.protocolSnapshot.errorEnvelopeProbe.isError, true);
+  assert.ok(liveEv.protocolSnapshot.errorEnvelopeProbe.structuredError.requestId);
+
+  // 2. Execute a sandbox command and explicit handoff, then stop cleanly.
+  const client = await mcpClient(fixedPort, h.workspace.token);
+  const job = (await client.call('run_command', {
+    command: 'printf "EVIDENCE-UTF8-核验\\n"', waitMs: 4000
+  })).structuredContent;
+  assert.equal(job.completed, true);
+
+  const handed = await handoffNativeEntry({ entryDir: h.entryDir });
+  assert.equal(handed.state, 'ready');
+  const stopped = await stopNativeEntry({ entryDir: h.entryDir, reason: 'stop' });
+  assert.equal(stopped.state, 'closed');
+  await runPromise;
+
+  // 3. Start native-archive-mcp, query archived job over SDK, then capture archive protocol & final evidence.
+  const archiveAbort = new AbortController();
+  t.after(() => archiveAbort.abort());
+  let archiveReadyResolve;
+  const archiveReadyPromise = new Promise(resolve => { archiveReadyResolve = resolve; });
+  const archiveRun = serveNativeEntryArchive({
+    entryDir: h.entryDir, durationMs: 45000, ack: NATIVE_ENTRY_ACK
+  }, { publishReady: archiveReadyResolve, signal: archiveAbort.signal });
+  await archiveReadyPromise;
+
+  const sdkTransport = new StreamableHTTPClientTransport(new URL('http://127.0.0.1:' + fixedPort + '/mcp/' + h.workspace.token));
+  const sdkClient = new Client({ name: 'p4-ev-archive', version: '1.0.0' }, { capabilities: {} });
+  await sdkClient.connect(sdkTransport);
+  await sdkClient.callTool({ name: 'get_command_output', arguments: { jobId: job.jobId, logOffset: 0 } });
+  await sdkTransport.terminateSession().catch(() => {});
+  await sdkClient.close().catch(() => {});
+
+  const archEv = await inspectNativeEntryEvidence({ entryDir: h.entryDir, captureProtocol: true });
+  assert.equal(JSON.stringify(archEv).includes(h.workspace.token), false);
+  assert.equal(archEv.verified, true);
+  assert.equal(archEv.protocolSnapshot.mode, 'read-only-archive');
+  assert.equal(archEv.protocolSnapshot.toolsList.count, 12);
+  assert.equal(archEv.protocolSnapshot.toolsList.names.includes('run_command'), false);
+  assert.equal(archEv.protocolSnapshot.connectionInfoCall.commandBackend.kind, 'native-worker-archive-v1');
+  assert.equal(archEv.checks.backendExecutionVerified, true);
+  assert.equal(archEv.checks.submissionJournalConsistent, true);
+  assert.equal(archEv.checks.archiveLockReleasedIfClosed, true);
+  assert.equal(archEv.checks.closedReceiptVerifiedIfClosed, true);
+  assert.deepEqual(archEv.mcpAudit.runCommandJobIds, [job.jobId]);
+  assert.deepEqual(archEv.workerAudit.commandStartedJobIds, [job.jobId]);
+  assert.equal(archEv.closedReceipt.handoffs.length, 1);
+  assert.equal(archEv.closedReceipt.handoffs[0].archiveLockPreserved, true);
+  assert.equal(archEv.closedReceipt.handoffs[0].controllerUnitReplaced, false);
+  assert.equal(archEv.archiveMcpAudit.toolCounts.get_command_output.ok, 1);
+  assert.equal(archEv.archivedJobs.length, 1);
+  assert.equal(archEv.archivedJobs[0].jobId, job.jobId);
+
+  archiveAbort.abort();
+  await archiveRun;
 });

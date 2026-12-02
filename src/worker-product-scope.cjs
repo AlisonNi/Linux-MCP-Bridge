@@ -21,7 +21,8 @@ const identity = z.object({ pid: z.number().int().positive(), bootId: uuid, star
 const offerSchema = z.object({ version: z.literal(1), sessionId: uuid, executionId: uuid, contextHash: digest, pinHash: digest,
   ledgerHash: digest, terminalHash: digest, secretHash: digest, childSecretHash: digest, deadline: z.string().datetime(), owner: identity,
   roles: z.object({ controller: identity, guard: identity, worker: identity }).strict(),
-  directory: z.object({ dev: z.string(), ino: z.string() }).strict() }).strict();
+  directory: z.object({ dev: z.string(), ino: z.string() }).strict(),
+  requestedPort: z.number().int().min(1).max(65535).optional() }).strict();
 // Millisecond remainders can be fractional; round DOWN before integer nanoseconds.
 function operationBudget(ms, cutoff) {
   if (!Number.isFinite(ms) || ms <= 0 || !Number.isFinite(cutoff)) fail();

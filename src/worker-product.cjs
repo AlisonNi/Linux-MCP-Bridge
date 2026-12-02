@@ -22,7 +22,8 @@ const fail = () => { throw new Error('WORKER_PRODUCT_UNVERIFIED'); };
 const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
 const failureStep = value => ['child-close', 'child-ready', 'child-scope', 'child-start', 'child-verify', 'scope'].includes(value) ? value : 'scope';
 const readonly = value => { for (const child of Object.values(value)) if (child && typeof child === 'object') readonly(child); return Object.freeze(value); };
-async function startLocalProductSession({ registry, execution, permit, startupBudget = () => Infinity } = {}, startup) {
+async function startLocalProductSession({ registry, execution, permit, startupBudget = () => Infinity, requestedPort = 0 } = {}, startup) {
+  if (!Number.isInteger(requestedPort) || requestedPort < 0 || requestedPort > 65535) fail();
   const origin = Date.now(), mono = process.hrtime.bigint();
   const scope = await inspectTerminalProductExecution(registry, execution, permit);
   const native = isNativeTerminalExecution(registry, execution, permit);
@@ -39,12 +40,13 @@ async function startLocalProductSession({ registry, execution, permit, startupBu
     terminalHash: hash(await readPrivate(registry.directory, 'terminal-offer-v1.json')), secretHash: secretHash(secret), childSecretHash: secretHash(childCapability),
     deadline: registry.context.deadline, owner: key(scope.owner.owner),
     roles: Object.fromEntries(['controller', 'guard', 'worker'].map(role => [role, key(scope.binding[role].processIdentity)])),
-    directory: { dev: String(dir.dev), ino: String(dir.ino) } };
+    directory: { dev: String(dir.dev), ino: String(dir.ino) },
+    ...(requestedPort > 0 ? { requestedPort } : {}) };
   remaining(); await writePrivate(registry.directory, OFFER, offer, { once: true });
   const file = path.join(registry.directory, SOCKET), socket = await socketIdentity(file), check = createProductScope(registry, offer, 'owner');
   const workerSocket = path.join(registry.directory, 'worker.sock');
   let workerSocketPin;
-  let closing = false, busy = false, lastOperation, result, closePromise, timer, poll, port, transportObservation, archivePin;
+  let closing = false, busy = false, lastOperation, result, closePromise, timer, poll, port = requestedPort > 0 ? requestedPort : undefined, transportObservation, archivePin;
   let terminalResult, requestedReason, terminationContext, maintenanceFailure;
   let complete;
   // Completion is a frozen notice of the ORIGINAL close attempt, not a success
@@ -361,7 +363,7 @@ async function prepareLocalProductSession(options) {
   const start = process.hrtime.bigint(), wall = Date.now();
   const execution = await prepareTerminalExecution(options);
   if (Date.now() - wall >= 5000 || process.hrtime.bigint() - start >= 5000000000n) { await discardPrepared({ registry: options.registry, execution, permit: execution.permit }); fail(); }
-  const session = await createLocalProductSession({ registry: options.registry, execution, permit: execution.permit });
+  const session = await createLocalProductSession({ registry: options.registry, execution, permit: execution.permit, requestedPort: options.port ?? 0 });
   if (Date.now() - wall >= 10000 || process.hrtime.bigint() - start >= 10000000000n) { await session.stop(); fail(); }
   return session;
 }

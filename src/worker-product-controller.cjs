@@ -168,7 +168,7 @@ async function startLocalProductController({ registry, terminal, onChild = () =>
           const facts = await inspectTerminalProductRole(registry, terminal);
           if (!same(facts.owner.owner, initial.owner) || !same(facts.binding.controller.processIdentity, self)) fail();
           requestStage = 'scope';
-          offer = initial; childCapability = q.childCapability; check = createProductScope(registry, offer, 'controller'); await check(); current();
+          offer = initial; childCapability = q.childCapability; port = initial.requestedPort ?? 0; check = createProductScope(registry, offer, 'controller'); await check(); current();
           state = { version: 1, sessionId: offer.sessionId, deadline: offer.deadline, controller: self, phase: 'prepared',
             child: null, port: null, experimental: true, deploymentReady: false, operationId: q.operationId };
           requestStage = 'state'; await writePrivate(registry.directory, STATE, state, { once: true });

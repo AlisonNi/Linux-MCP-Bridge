@@ -16,6 +16,7 @@ const EXTRA = ['Transient', 'SendSIGKILL', 'UMask'];
 const STAGED = ['Type', 'NotifyAccess', 'TimeoutStartUSec'];
 const ACTIVATION = ['SubState', 'InactiveExitTimestampMonotonic', 'ActiveEnterTimestampMonotonic'];
 const REASONS = ['stop', 'panic', 'expired', 'revoked', 'controller-exit'];
+const PF_EXITING = 0x00000004;
 const fail = code => { throw Object.assign(new Error(code), { code }); };
 const inside = (parent, child) => parent === child || child.startsWith(parent + '/');
 const exitSnapshot = ({ LoadState, ActiveState, SubState, MainPID, InvocationID, ControlGroup }) =>
@@ -130,21 +131,30 @@ function createSystemdInstanceDriver({ registry, allowStop = false, guardSelfObs
     // A positive stat followed by disappearance is an incomplete observation,
     // not a changed identity or proof of exit. Only the existing bounded terminal
     // read-only poll may resample SNAPSHOT_CHANGED; never retry an action here.
-    const liveText = async suffix => {
+    const liveText = async (suffix, missingCode = 'WORKER_SYSTEMD_SNAPSHOT_CHANGED') => {
       try { return text(await readText(base + suffix)); }
       catch (error) {
-        if (['ENOENT', 'ESRCH'].includes(error.code)) { check(); fail('WORKER_SYSTEMD_SNAPSHOT_CHANGED'); }
+        if (['ENOENT', 'ESRCH'].includes(error.code)) { check(); fail(missingCode); }
         throw error;
       }
     };
     const status = (await liveText('/status')).match(/^Uid:\s+(\d+)\s+(\d+)\s+(\d+)\s+(\d+)\s*$/m);
     if (!status || status.slice(1).some(v => Number(v) !== uid)) fail('WORKER_SYSTEMD_PROCESS_CHANGED');
     const groups = parseGroups(await liveText('/cgroup'));
-    if (groups.managerHierarchy !== expected.managerHierarchy ||
-        !groups.managerPath || !inside(expected.controlGroup, groups.managerPath)) fail('WORKER_SYSTEMD_PROCESS_CHANGED');
-    const again = await liveText('/stat'), nextEnd = again.lastIndexOf(')'), next = again.slice(nextEnd + 2).trim().split(/\s+/);
+    if (groups.managerHierarchy !== expected.managerHierarchy || !groups.managerPath) fail('WORKER_SYSTEMD_PROCESS_CHANGED');
+    const v1Root = groups.managerHierarchy === 'systemd-v1' && groups.managerPath === '/';
+    if (!v1Root && !inside(expected.controlGroup, groups.managerPath)) fail('WORKER_SYSTEMD_PROCESS_CHANGED');
+    const again = await liveText('/stat', v1Root ? 'WORKER_SYSTEMD_PROCESS_CHANGED' : undefined);
+    const nextEnd = again.lastIndexOf(')'), next = again.slice(nextEnd + 2).trim().split(/\s+/);
     if (!again.startsWith(id.pid + ' (') || nextEnd < 3 || next[19] !== id.startTime)
       fail('WORKER_SYSTEMD_PROCESS_CHANGED');
+    if (v1Root) {
+      // Linux reports '/' in legacy cgroup hierarchies for PF_EXITING tasks,
+      // even before stat shows a zombie. Require that flag on the original PID.
+      const flags = Number(next[6]); // Field 9 of /proc/<pid>/stat.
+      if (!/^\d+$/.test(next[6]) || flags > 0xffffffff || !(flags & PF_EXITING)) fail('WORKER_SYSTEMD_PROCESS_CHANGED');
+      check(); fail('WORKER_SYSTEMD_SNAPSHOT_CHANGED');
+    }
     if (['Z', 'X'].includes(next[0])) { check(); fail('WORKER_SYSTEMD_SNAPSHOT_CHANGED'); }
     check(); return true;
   }

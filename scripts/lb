@@ -331,8 +331,12 @@ case "$cmd" in
   status) show_status ;;
   maintenance) maintenance ;;
   owner-maintenance) exec "$NODE" "$PROJECT/scripts/owner-maintenance.cjs" "$@" ;;
-  native-start|native-status|native-stop|native-panic|native-handoff|native-restart|native-jobs|native-job)
+  native-start|native-status|native-stop|native-panic|native-handoff|native-restart|native-jobs|native-job|native-archive-mcp|native-url|native-build-transport|native-evidence)
     exec "$NODE" "$PROJECT/scripts/native-entry.cjs" "${cmd#native-}" "$@" ;;
+  native-https-ingress)
+    exec "$NODE" "$PROJECT/scripts/native-https-ingress.cjs" start "$@" ;;
+  native-https-status|native-https-stop)
+    exec "$NODE" "$PROJECT/scripts/native-https-ingress.cjs" "${cmd#native-https-}" "$@" ;;
   tailscale-check) "$NODE" "$PROJECT/scripts/tailscale-check.cjs" ;;
   funnel-check) "$NODE" "$PROJECT/scripts/funnel-check.cjs" ;;
   named-check) LB_CLOUDFLARED="$CFD" "$NODE" "$PROJECT/scripts/named-check.cjs" ;;
