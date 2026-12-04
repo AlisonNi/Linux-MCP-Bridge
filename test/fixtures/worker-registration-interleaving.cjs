@@ -39,7 +39,8 @@ async function runInterleavingCase({ policy, kind, point, change = 'transition' 
           ...(change === 'wrong-data' ? { context: { ...initialLedger.context, authorizationHash: 'b'.repeat(64) } } : {}) };
       if (kind === 'ledger' && !['bad-mode', 'wrong-data'].includes(change)) await registry.save(next);
       else {
-        await fs.writeFile(file + '.publisher', JSON.stringify(next), { mode: change === 'bad-mode' ? 0o644 : 0o600 });
+await fs.writeFile(file + '.publisher', JSON.stringify(next), { mode: 0o600 });
+        if (change === 'bad-mode') await fs.chmod(file + '.publisher', 0o644);
         await fs.rename(file + '.publisher', file);
       }
     }

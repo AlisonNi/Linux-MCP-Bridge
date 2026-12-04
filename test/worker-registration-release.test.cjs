@@ -205,7 +205,9 @@ test('release barrier owner death: original paused controls close, lease evidenc
     if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL'); await exited;
     if (!state) return;
     // Only the three exact identities sent by this owned fixture, never a name or an unverified PID.
-    for (const identity of Object.values(state.identities)) if (await alive(identity)) process.kill(identity.pid, 'SIGTERM');
+    for (const identity of Object.values(state.identities)) if (await alive(identity)) {
+      try { process.kill(identity.pid, 'SIGTERM'); } catch (error) { if (error.code !== 'ESRCH') throw error; }
+    }
     const until = Date.now() + 1500;
     while ((await Promise.all(Object.values(state.identities).map(alive))).some(Boolean)) {
       if (Date.now() >= until) throw new Error('RELEASE_OWNER_FIXTURE_CLEANUP_UNKNOWN');

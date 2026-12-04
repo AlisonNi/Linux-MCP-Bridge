@@ -160,20 +160,28 @@ LOCALBRIDGE_RK3588_HARDWARE_KINDS=v4l2,rknn,rga \
 node src/server.cjs
 ```
 
-### 3.2 实验性 Worker 后端（`src/worker-backend-optin.cjs` 与 `scripts/lb native-*`）
+### 3.2 执行后端与 Native Worker 运维
 
-默认使用普通进程内 Jobs（`commandPersistence=memory`）。
+默认使用普通进程内 Jobs（`commandPersistence=memory`）。默认启动前，确认当前终端和既有服务配置中的 Prototype opt-in 未启用。以下命令使用本机默认配置和端口。
+
+```bash
+LOCALBRIDGE_WORKER_BACKEND=0 ./scripts/lb start
+./scripts/lb status
+```
+
+从客户端调用 `connection_info`，确认 `commandPersistence=memory`。对已运行的服务，先用 `lb status` 检查实例，再在授权维护窗口处理需要切换的实例。
 
 - **实验性 Prototype Worker 接入（`src/worker-backend-optin.cjs`）**：仅在非公网模式下同时设置 `LOCALBRIDGE_WORKER_BACKEND=1`、`LOCALBRIDGE_WORKER_BACKEND_ACK=I_UNDERSTAND_EXPLICIT_WORKER_BACKEND_OPT_IN` 及 4 项绑定参数（`LOCALBRIDGE_WORKER_CONFIG_PATH` / `LOCALBRIDGE_WORKER_SOCKET_PATH` / `LOCALBRIDGE_WORKER_RUNTIME_ID` / `LOCALBRIDGE_WORKER_UNTIL`）时生效，任意校验失败均 fail-closed，不静默回退。
-- **实验性 Native Worker 受管入口（`scripts/lb native-*`，`admitted=false` / `deploymentReady=false`）**：显式在用户级 `systemd --user` 启动三角色 transient 单元与回环 `127.0.0.1` MCP 前台（拒绝直接 `--public`/`--named`/`--funnel`）：
+- **Native Worker 受管回环入口（`scripts/lb native-*`）**：生产级显式 opt-in 的候选范围为 Linux 用户级 systemd 三角色、单工作区与回环 Streamable HTTP。正式启用依赖准入裁定，当前 `admitted=false`、`deploymentReady=false`。使用非 root Linux 用户、Node.js 24 或以上和 bubblewrap，首次构建通知组件需本地 C 编译器。选用已启用且获授权的工作区，命令使用沙箱，宿主 Shell 和桌面权限关闭。启动前确认所选端口可用。若指定自定义 `--entry-dir`，后续管理命令沿用该路径，接受 `--config` 的查询也沿用原配置。
 
 ```bash
 # 1. 在私有 0700 目录构建/核验 READY=1 通知组件（首次构建，后续幂等校验）
 ./scripts/lb native-build-transport "$HOME/.local/state/localbridge-linux/ready-transport"
 
 # 2. 启动受管 Native Worker 会话（可选 --port 指定回环端口，默认 0 随机端口；--duration-ms 为 10000..1800000）
+native_workspace_id='替换为实际工作区 ID'
 ./scripts/lb native-start \
-  --workspace <ID> \
+  --workspace "$native_workspace_id" \
   --transport-dir "$HOME/.local/state/localbridge-linux/ready-transport" \
   --port 6799 \
   --duration-ms 1800000 \
@@ -181,21 +189,30 @@ node src/server.cjs
 
 # 3. 状态查询、地址输出、协议/审计脱敏取证、显式维护交接与受控停机
 ./scripts/lb native-status
-./scripts/lb native-url                                  # 本机回环 MCP URL（若在已授权 HTTPS 隧道后可加 --origin https://<host>）
+./scripts/lb native-url                                  # 本机回环 MCP URL，含工作区 Token
 ./scripts/lb native-evidence --capture-protocol          # 只读脱敏采集原始 tools/list、_meta.requestId 与 MCP/Worker 对账时间线
 ./scripts/lb native-handoff                              # 同端口显式替换 MCP 子进程，保持运行中作业与归档锁
 ./scripts/lb native-stop                                 # 正常 E2 停机并发布关闭回执（紧急停止用 native-panic）
 
 # 4. 停机核实关闭后的只读归档恢复与最终闭环取证（默认复用原会话端口且零写锁）
 ./scripts/lb native-jobs
-./scripts/lb native-job <JOB_ID> --log-offset 0 --log-bytes 16384
+native_job_id='替换为原 jobId'
+./scripts/lb native-job "$native_job_id" --log-offset 0 --log-bytes 16384
 ./scripts/lb native-archive-mcp --ack I_UNDERSTAND_NATIVE_ENTRY_OPT_IN
 ./scripts/lb native-evidence                             # 汇总交接记录、E2 关闭回执、Worker 执行对账与停机归档审计
 ```
 
+`native-start` 保持前台运行。在另一个终端查询状态，确认 `ready` 后才配置客户端。完整 URL 只在私有终端读取。客户端的 `connection_info` 应显示 `commandPersistence=worker-native` 和 `commandBackend.kind=native-worker-mcp-v1`。
+
+维护前暂缓新作业，通过 `native-status` 记录原 Worker 和截止时间，通过客户端 `list_commands` 记录仍在运行的 jobId。执行 `native-handoff` 后，确认 `ready`、同端口和原 Worker，以新 MCP 会话查原 jobId。正常停机用 `native-stop`，并核对 `state=closed`、`ownerOutcome.terminalCleanupVerified=true` 和已发布关闭回执。遇到需紧急停机的运行状态用 `native-panic`，同样核对终态。
+
+遇到 `unverified`、owner 失联或关闭收据缺失时，冻结新作业并保存 `native-status` 和脱敏 `native-evidence`。涉及可能已提交的维护动作时，保留原 `operationId` 供 owner 对账。核实原代次已关闭后，才允许通过 `native-jobs`、`native-job` 或回环 `native-archive-mcp` 查询有授权的原作业和归档。切回普通 Jobs 时先完成上述关闭核对，再按本节的默认命令显式启动。恢复查询使用原 jobId，未确认执行结果保持未核实。
+
 `native-evidence` 的 `verified=true` 要求入口为 `ready` 或 `closed` 且适用检查通过。网页执行证据需要用网页实际返回的 `jobId` 对账。空作业清单只能证明本次未观察到作业。
 
 ### Native HTTPS 入口
+
+以下命令限独立授权的实验窗口。受管回环 Native 候选范围仅含本机访问，`native-start` 拒绝 `--public`、`--named` 和 `--funnel`。当前版本的公网 HTTPS 交接与跨主机 Tailscale Serve 需各自实测后才可列入正式支持。
 
 先运行上面的 `lb native-start`，在另一个终端用 `lb native-https-ingress` 附着 HTTPS。两条命令使用同一工作区配置（仅一个已启用的工作区）和同一入口状态目录。自定义路径通过 `--config` 和 `--entry-dir` 传入。HTTPS 入口要求独立 ACK，使用显式指定的 Tailscale 可执行文件及私有 daemon socket（`--tailscale` / `--socket` 或 `LB_TAILSCALE` / `LB_TAILSCALE_SOCKET`）。daemon 应由本次入口独占，运行前应已完成 Tailscale 登录及该模式所需的 HTTPS 设置。
 

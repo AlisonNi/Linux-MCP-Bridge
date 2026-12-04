@@ -222,6 +222,34 @@ else{
   assert.equal(await fs.readFile(path.join(f.dir, 'fake-rules.json'), 'utf8'), '{}');
 });
 
+test('Funnel preflight optionally waits for the daemon and still refuses existing rules', async t => {
+  const f = await fixture(t), root = await mkTempDir('.lb-funnel-workspace-');
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const config = path.join(f.dir, 'workspaces.json');
+  await require('../src/setup.cjs').init(root, 'daemon readiness', config, path.join(f.dir, 'audit.jsonl'));
+  const { checkFunnel } = require('../scripts/funnel-check.cjs');
+  const options = { ...f.options, workspaceConfig: config };
+  f.online = false;
+  await assert.rejects(checkFunnel(options), /FUNNEL_DAEMON_NOT_READY/);
+  assert.equal(f.calls.length, 1);
+  await assert.rejects(checkFunnel({ ...options, daemonWaitMs: 1 }), /FUNNEL_DAEMON_NOT_READY/);
+
+  for (const rules of [{}, route()]) {
+    f.calls.length = 0;
+    f.config = rules;
+    const check = checkFunnel({ ...options, daemonWaitMs: 2_000, run: (exe, args) => {
+      f.online = f.calls.length > 0;
+      return f.run(exe, args);
+    } });
+    if (Object.keys(rules).length) await assert.rejects(check, /FUNNEL_EXISTING_OR_UNKNOWN_CONFIG/);
+    else assert.deepEqual(await check, { ready: true });
+    assert.deepEqual(f.calls.map(args => args.slice(1)), [
+      ['status', '--json'], ['status', '--json'], ['funnel', 'status', '--json']
+    ]);
+  }
+  assert.equal(f.children.length, 0);
+});
+
 async function bridgeFixture(t, extra = {}) {
   const f = await fixture(t), root = await mkTempDir('.lb-funnel-workspace-');
   const configPath = path.join(f.dir, 'workspaces.json'), auditPath = path.join(f.dir, 'audit.jsonl'), statusPath = path.join(f.dir, 'status.json');

@@ -18,7 +18,8 @@ fs.open = async function(name, ...args) {
       ledgerRace = null; raceInjecting = true;
       try {
         const bytes = await fs.readFile(ledgerFile, 'utf8');
-        await fs.writeFile(ledgerFile + '.race', bytes, { mode: mode === 'bad-mode' ? 0o644 : 0o600 });
+await fs.writeFile(ledgerFile + '.race', bytes, { mode: 0o600 });
+        if (mode === 'bad-mode') await fs.chmod(ledgerFile + '.race', 0o644);
         await fs.rename(ledgerFile + '.race', ledgerFile);
         send({ kind: 'terminal-ledger-race-injected' });
       } finally { raceInjecting = false; }

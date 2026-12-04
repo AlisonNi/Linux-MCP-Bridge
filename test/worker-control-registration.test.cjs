@@ -372,14 +372,13 @@ test('registration: owner-side wall clock rollback during prepare cannot publish
   assert.equal(result.status, 'unverified'); assert.equal(result.failureStage, 'registration');
   assert.equal(await f.registry.read('native-registration-commit.json'), null);
 });
-for (const registrationPolicy of [REGISTRATION_POLICY, IR1_REGISTRATION_POLICY]) test(registrationPolicy === REGISTRATION_POLICY
-  ? 'registration: actual original owner SIGKILL closes its paused controls without takeover or stopping the original worker'
-  : 'PR1: actual original owner SIGKILL closes v4 controls without takeover', async t => {
+for (const registrationPolicy of [REGISTRATION_POLICY, IR1_REGISTRATION_POLICY]) test(
+  `registration: actual original owner SIGKILL closes the original roles without takeover (${registrationPolicy})`, async t => {
   const { fork } = require('node:child_process');
   const { processIdentity, WorkerClient } = require('../src/worker-prototype.cjs');
   const { openInstanceRegistry } = require('../src/worker-instances.cjs');
   const child = fork(path.join(__dirname, 'fixtures/worker-registration-owner.cjs'), registrationPolicy === IR1_REGISTRATION_POLICY ? [registrationPolicy] : [], { stdio: ['ignore', 'ignore', 'ignore', 'ipc'] });
-  const exited = new Promise(resolve => child.once('exit', resolve)); let state;
+  const exited = new Promise(resolve => child.once('exit', (_code, signal) => resolve(signal))); let state;
   const alive = async identity => {
     try { const p = await processIdentity(identity.pid); return ['pid', 'bootId', 'startTime'].every(k => p[k] === identity[k]) && !['Z', 'X'].includes(p.state); }
     catch (e) { if (['ENOENT', 'ESRCH'].includes(e.code)) return false; throw e; }
@@ -397,12 +396,34 @@ for (const registrationPolicy of [REGISTRATION_POLICY, IR1_REGISTRATION_POLICY])
     child.on('message', message => { if (message.paused || message.failed) { clearTimeout(timer); message.paused ? resolve(message.paused) : reject(new Error('OWNER_FIXTURE_FAILED')); } });
     child.once('exit', () => { clearTimeout(timer); reject(new Error('OWNER_EARLY_EXIT')); });
   });
-  child.kill('SIGKILL'); await exited;
-  for (let i = 0; i < 100 && (await Promise.all(['controller', 'guard'].map(r => alive(state.identities[r])))).some(Boolean); i++) await new Promise(r => setTimeout(r, 10));
-  assert.equal(await alive(state.identities.controller), false); assert.equal(await alive(state.identities.guard), false);
-  assert.equal((await new WorkerClient(path.join(state.directory, 'worker.sock'), state.token).call('info')).runtimeInstanceId, state.context.workerRuntimeInstanceId);
   const registry = await openInstanceRegistry({ directory: state.directory, context: state.context, existingOnly: true });
-  await assert.rejects(createBootstrapScope({ registry, generations: state.generations, launchId: (await registry.read('launch-owner.json')).launchId }), /SCOPE_CHANGED/);
+  const worker = new WorkerClient(path.join(state.directory, 'worker.sock'), state.token);
+  const pausedStatus = await registry.read('launch-status.json');
+  const originalLease = await registry.read('lease.json');
+  const { launchId } = await registry.read('launch-owner.json');
+  assert.equal(pausedStatus.phase, 'registering');
+  assert.equal(await registry.read('native-registration-commit.json'), null);
+  assert.equal((await worker.call('info')).runtimeInstanceId, state.context.workerRuntimeInstanceId);
+  assert.equal(child.kill('SIGKILL'), true);
+  assert.equal(await exited, 'SIGKILL');
+
+  const roles = Object.entries(state.identities);
+  for (let i = 0; i < 100 && (await Promise.all(roles.map(([, identity]) => alive(identity)))).some(Boolean); i++) {
+    await new Promise(resolve => setTimeout(resolve, 10));
+  }
+  for (const [role, identity] of roles) assert.equal(await alive(identity), false, role + ' must exit after owner loss');
+  assert.ok(Date.now() < Date.parse(state.context.deadline), 'owner-loss shutdown must precede the original expiry');
+  await assert.rejects(worker.call('info'), { code: 'WORKER_CONNECTION_UNCERTAIN', actionMayHaveCompleted: false });
+  const audit = (await fs.readFile(path.join(state.directory, 'worker-audit.jsonl'), 'utf8'))
+    .trim().split('\n').map(line => JSON.parse(line));
+  assert.deepEqual(audit.filter(row => row.event === 'worker.stopped').map(row => row.outcome), ['revoked']);
+  assert.equal(audit.some(row => row.tool === 'worker_stop'), false);
+
+  await assert.rejects(createBootstrapScope({ registry, generations: state.generations, launchId }), /SCOPE_CHANGED/);
+  assert.deepEqual(await registry.read('launch-status.json'), pausedStatus);
+  assert.deepEqual(await registry.read('lease.json'), originalLease);
+  assert.equal(await registry.read('terminal-claim-v1.json'), null);
+  assert.equal(await registry.read('terminal-closed-v1.json'), null);
   assert.equal(await registry.read('native-registration-commit.json'), null);
 });
 

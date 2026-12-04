@@ -278,7 +278,8 @@ test('publication review: unlinked old descriptor never authorizes hostile launc
               const payload = scenario === 'admitted-phase' ? { ...status, phase: 'admitted' } :
                 scenario === 'wrong-launch-id' ? { ...status, launchId: crypto.randomUUID() } :
                 { ...status, phase: 'registering' };
-              await fs.writeFile(stateFile + '.bad', JSON.stringify(payload), { mode: scenario === 'bad-mode' ? 0o644 : 0o600 });
+await fs.writeFile(stateFile + '.bad', JSON.stringify(payload), { mode: 0o600 });
+              if (scenario === 'bad-mode') await fs.chmod(stateFile + '.bad', 0o644);
               await fs.rename(stateFile + '.bad', stateFile);
             }
           } finally { publishing = false; }

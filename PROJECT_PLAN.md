@@ -1,6 +1,6 @@
 # LocalBridge Native Worker 产品化开发计划
 
-**2026-12-03 当前：P0 完成，P1 的 C1–C6 已按限定证据等级验收（§3.12），P2–P3 本机交付与隔离真机代表性取证已完成（§4.4–5.3），P4 已完成官方 SDK 和 ChatGPT 网页 EV-01／EV-02／EV-03 验收（§6.1、§6.2.7）。P5 批次 3 独立证据审查完成，正式准入裁定待定（§6.3.4）。** 普通 Jobs 为默认，正式应用现有 Worker opt-in 为 Prototype。Native 仍待 `M-P2-NATIVE-01` 产品准入，当前隔离证据不构成 C2 准入结论。按 owner 指示，本轮跳过 Gemini 网页测试，当前网页证据覆盖 ChatGPT。Codex / Antigravity 跨主机为独立的私有接入场景。owner 已将 GitHub 仓库设为公开，npm `private: true` 为包发布配置。`admitted=false`、`deploymentReady=false`、`c1c4EvidenceClaimed=false`、`allowStop=false` 与 51 秒绝对安全窗口继续按现有约束执行。历史编号与证据等级保留。
+**2026-12-04 当前：P0 完成，P1 的 C1–C6 已按限定证据等级验收（§3.12），P2–P3 本机交付与隔离真机代表性取证已完成（§4.4–5.3），P4 已完成官方 SDK 和 ChatGPT 网页 EV-01／EV-02／EV-03 验收（§6.1、§6.2.7）。P5 修复后本板完整串行回归 2172 通过、6 失败、1 跳过，发布验证未通过，业务已恢复（§6.3.9）。** 普通 Jobs 为默认，正式应用现有 Worker opt-in 为 Prototype。Native 仍待 `M-P2-NATIVE-01` 产品准入，当前隔离证据不构成 C2 准入结论。按 owner 指示，本轮跳过 Gemini 网页测试，当前网页证据覆盖 ChatGPT。Codex / Antigravity 跨主机为独立的私有接入场景。owner 已将 GitHub 仓库设为公开，npm `private: true` 为包发布配置。`admitted=false`、`deploymentReady=false`、`c1c4EvidenceClaimed=false`、`allowStop=false` 与 51 秒绝对安全窗口继续按现有约束执行。历史编号与证据等级保留。
 
 ## 1. 产品目标与范围
 
@@ -453,6 +453,60 @@ C5/C6 独立 **131/131** 是 8 套、24 unit 的资源、原作业、计数与�
 **支持范围与回退**。回环 Streamable HTTP 有 SDK 和隔离真机证据。ChatGPT 网页证据限原隔离 443 Funnel 测试窗口。本批 HTTPS 改动只有本机证据，新的真实公网交接、Serve 跨主机、强制终止后路由收尾待单独验证。Gemini 跳过，Codex／Antigravity 跨主机仅有方案评估。撤回时先冻结新提交，核实 `native-https-stop` 的 `routeRevoked=true`，再对原代次执行 `native-stop` 并核实关闭回执。核实关闭后可显式选择普通 Jobs，并以 `native-jobs`、`native-job` 或已授权的只读归档入口查询原 jobId。未知关闭维持冻结，不恢复写入或重放，保留诊断供 owner 处理。[入口与回退命令](COMMANDS.md#native-https-入口)
 
 **候选基线验证**。HTTPS、Prototype opt-in 与 release-prep 定向串行 33/33，审计与发布门禁定向串行 59/59。`npm run check`、`bash -n scripts/lb` 和 `git diff --check` 均通过。候选提交 `4ecb014` 的干净工作树实测 P2 审计 **29/29**（`ready=true`，exit 0），源码归因检查无遗留红项。入口评审继续为 `blocked`，发布运行前置核验的 `production-units-inactive` 未通过。本轮沿用批次 2 的公开分支扫描，提交前复查待发布差异。新一轮全仓串行结果仍待发布基线取证。GitHub 推送交付批次 1–3 的代码与审查记录。真实运维操作及正式启用分别走各自授权。
+
+#### 6.3.5 P5 最终发布验证 · 候选 54e9f70（2026-12-03）
+
+- **基线和结果**。本地 `main`、`origin/main` 与 GitHub `main` 均为 `54e9f7085b54265585df55ad41f80600064b804f`。主工作区已有 `scripts/funnel-check.cjs` 和 `test/funnel.test.cjs` 的未提交修改，原样保留。受管临时目录检出该 SHA，补齐现有依赖和 Git 忽略的本机审计资料，检出前后核对候选内容干净。执行 `scripts/release-check.sh` 使用的串行命令 `npm run test:serial`，即 `node --test --test-concurrency=1 --test-reporter=tap test/*.test.cjs`。不调用业务服务探针。RK3588 ARM64、Node `v24.21.0`，北京时间 10:53:13 至 12:15:22，约 82 分钟。全量 **2178 项，2171 通过、6 失败、1 跳过、0 取消，exit 1**。跳过项是 x86_64 交叉编译用例的架构条件。完整 TAP 和结果保存在受管目录 `.lb-regression-T8LEhS` 的 `release-serial.tap` 和 `result.txt`。TAP 为 569460 字节，SHA-256 为 `28120c3e116d8f1a875fe7fb79eb19eb1a1de6a55f92d233e5a5f6736459d14c`。
+
+  | TAP 编号 | 本轮失败调查 | 六项定向复测 |
+  |---|---|---|
+  | 911、912 | 两种登记暂停策略的 owner SIGKILL 用例均在原 Worker 的 `info` 处返回 `WORKER_CONNECTION_UNCERTAIN`。旧契约要求暂停控制退出后原 Worker 仍可查询。自 `ea893cd` 起，固定 Native Worker 的原 owner 看门狗在登记阶段也会触发自主停止。已开放产品会话的 owner 死亡测试在同一次全量回归通过 | 两项均复现。须对齐登记暂停阶段的契约和自主停机的适用阶段 |
+  | 1709、1899、2147 | 运行器为私有日志设置的 `umask 077` 被测试继承，三个用例的错误模式样本从 `0644` 变为 `0600` | 恢复宿主 `umask 0002` 后三项通过。下一次发布验证单独设置日志权限，使进程沿用宿主 umask |
+  | 1734 | 在租约换代断言前，登记 bootstrap 准备步骤约 1023 毫秒返回 `ACTION_UNCERTAIN`，未进入目标场景 | 定向复测通过，暂按时序波动记录，原全量失败保留 |
+
+  六项复测 **4 通过、2 失败，exit 1**，原始日志为同目录的 `failed-case-diagnostic.tap`。所有断言及候选源码保持原状。本轮 `npm run check`、`bash -n scripts/lb`、`git diff --check` 通过。干净候选 P2 审计 **29/29，ready=true**，源码归因无红项。入口评审仍为 `blocked`，宿主发布预检的 `production-units-inactive` 仍未通过。
+
+- **保留的证据与建议支持范围**。P1 的 C1–C6 按 §3.11–3.12 的分级结论，P2 采用 §4.4–4.6 的命令和归档协议，P3 采用 §5.1–5.3 的本机及隔离真机入口，P4 采用 §6.2.1 的 SDK 和 §6.2.7 的 ChatGPT EV-01／02／03。历史 `unknown`、`unverified` 和网页工具缓存差异维持原结论。普通 Jobs 为默认。Native 的拟准入范围为生产级显式 opt-in，仅限受管回环 Streamable HTTP、单工作区及原 owner 控制的运维命令。当前版公网 HTTPS 交接、强制终止后路由撤销及跨主机 Serve 待独立实测。OpenAI Secure MCP Tunnel 在主线范围外，Gemini OAuth 无准入依赖。
+- **版本与运维**。候选保持 `0.5.2`。建议批准后将首个正式受管 Native 可选后端版本定为 `0.6.0`，并在发布基线同步包清单、锁文件和服务运行时版本。[运维命令](COMMANDS.md#32-执行后端与-native-worker-运维) 记录默认 Jobs、受管 Native 启动和状态、交接、正常停机、紧急停机、异常冻结、只读恢复及回退顺序。
+- **准入建议：不通过**。先明确登记暂停与已开放产品会话的 owner 死亡契约，落实一致的实现和可验证断言，再以适用环境取得干净候选的完整发布串行通过记录。发布前置条件与最终版本、风险和支持范围交由 owner 确认。`admitted=false`、`deploymentReady=false` 等原有门禁维持。本轮仅执行仓库回归和只读预检，未重复历史真实客户端或实机验收。
+
+#### 6.3.6 P5-REMEDIATION-01 · 登记暂停生命周期与发布预检（2026-12-03）
+
+- **TAP 911、912**。历史 C3-A18/RG1 证明原 owner 消失后暂停控制退出，早期 Worker 当时仍按原 T 运行。历史登记屏障只用于原 owner 的有界登记、只读观察和失败冻结。`ea893cd` 将原 owner 存活检查并入固定 Native Worker 入口，覆盖登记及已开放阶段。旧用例把早期 Worker 存活这一观察固化为断言，现已过时。登记暂停期间采用与正常产品会话相同的 owner 丢失边界，原 Worker 自主撤权停机，原控制进程退出，已保存的证据保持冻结。[RG1 历史记录](docs/project_plan_backup.md#c3-a18rg1一次性登记屏障实现2026-10-27仅本机) · [Worker 看门狗](src/worker-native-worker.cjs)
+- **断言修复**。两种登记策略先验证原 Worker 可查询且状态为 `registering`，再对测试自己的原 owner 发送 `SIGKILL`。核对原三角色按原身份退出、旧 RPC 拒绝连接、原 T 尚未到期，Worker 停机审计恰有一次 `revoked` 且没有停机 RPC。同时核对无法重建 bootstrap scope、登记记录和租约不变，无登记提交、E2 claim 或关闭回执。生产看门狗及原身份、截止和许可约束继续按既有实现执行。[登记回归](test/worker-control-registration.test.cjs)
+- **TAP 1709、1899、2147**。三个反例在私有测试目录内先写入暂存文件，再显式设为 `0644` 并原子换名。禁止权限样本不再受进程 umask 掩码影响。原错误拒绝断言继续执行。`umask 077` 下三项通过，含同批 NS9 正常重读对照。生产文件权限校验维持原实现。
+- **TAP 1734**。历史失败发生在 `bootstrap-prepare`，租约替换断言尚未运行。`createInstanceManager` 会将时限及作用域等不同错误归为 `ACTION_UNCERTAIN`，原记录的约 1023 毫秒不足以定位具体触发点。恢复宿主 `umask 0002` 后对原用例连跑三次，**3/3** 通过，暂保留为未复现的时序异常，原始失败维持。
+- **本机回归与审计**。第一组定向串行 **9/9**，含两种登记暂停、三个相关 owner 死亡场景、三个权限反例及 NS9 正常对照。加入 Worker 自主停机审计断言后，登记定向复跑 **2/2**。`npm run check`、`bash -n scripts/lb` 与 `git diff --check` 通过，P2 审计 **29/29，ready=true，exit 0**。本轮日志在受管目录 `.lb-regression-XuQyxH`，§6.3.5 的原始全量 TAP 摘要已复核一致。
+- **宿主与准入**。发布预检 **exit 1**，唯一失败为 `production-units-inactive`。真实用户 manager 中 `localbridge.service` 和 `localbridge-tailscaled.service` 均为 `loaded/active/running`，核对活进程 19294（Node）和 9256（tailscaled）归属各自 unit 的 cgroup。残留 lab unit 和状态锁检查均通过。该条件阻塞本轮发布验证。依约先在匹配发布环境的独立宿主通过原预检，或在 owner 授权的维护窗口由运维使两个服务均停止并核对 `MainPID=0`，再运行完整串行回归。当前未执行修复后的全量串行，准入仍待发布回归和正式裁定。拟支持普通 Jobs 默认、Native 显式 opt-in、单工作区受管回环 Streamable HTTP。公网维护交接、跨主机 Serve、OpenAI Secure MCP Tunnel 和 Gemini OAuth 均不在本轮准入范围内。准入字段、真实业务服务及网络配置维持原状。
+
+#### 6.3.7 P5-FINAL-RELEASE · 发布环境准备（2026-12-03）
+
+- **候选快照**。本地基线为 `54e9f7085b54265585df55ad41f80600064b804f`，暂存区为空，8 个跟踪文件有未提交修改，无未跟踪文件。受管目录 `.lb-regression-DXmKL2` 保存 `worktree.patch`、`snapshot.json` 和本地审计资料清单。使用该提交加补丁重建候选，并复核逐文件摘要。完整候选包含本次准备记录、此前的运维文档、Funnel 修改和 P5 测试修复。依赖和 Git 忽略的本机审计资料在发布环境单独准备。
+- **宿主资格**。已连接工具中的历史 VMware 候选两次连接失败，另外两个 MCP 连接返回 404。当前没有可核实且已获授权的独立发布宿主。RK3588 `lubancat` 为 Linux ARM64，Node `v24.21.0`，原发布预检 **10/11，exit 1**。唯一红项为 `production-units-inactive`，`localbridge.service` 和 `localbridge-tailscaled.service` 均在运行，MainPID 分别为 19294 和 9256。残留 lab unit 和状态锁检查通过。
+- **验证及结论**。P2 审计 **29/29**，`npm run check`、`bash -n scripts/lb` 和 `git diff --check` 通过。发布验证停在环境准备阶段，本轮全量的通过、失败和跳过数均待实测。§6.3.5 的旧全量 TAP 与 §6.3.6 的定向证据保留，历史 `ACTION_UNCERTAIN` 仍未定位。当前不足以建议批准正式准入。拟支持范围为普通 Jobs 默认及 Native Worker 显式 opt-in 的单工作区受管回环 Streamable HTTP，准入状态待原授权流程确认。
+- **维护窗口**。优先由 owner 提供独立 Linux 发布宿主的访问方式及写入临时检出、执行预检与串行回归的授权。若使用本板，建议以此前约 82 分钟耗时为基准预留约两小时，确认业务作业已排空、具备独立管理连接并记录当前服务模式。由 owner 或获明确授权的运维先停止 `localbridge.service`，再停止 `localbridge-tailscaled.service`。确认两者为 `inactive` 且 `MainPID=0`，原预检通过后执行 `npm run test:serial`，使用私有日志文件并保留完整 TAP、失败、跳过原因、退出码和 SHA-256。使用原配置先恢复 Tailscale daemon，再恢复 LocalBridge，并核对两者状态和原业务链路。启动全量回归前复核补丁、依赖及文件摘要，收尾更新本节实际结果。
+
+#### 6.3.8 P5-FINAL-RELEASE · RK3588 维护窗口与恢复（2026-12-03）
+
+- owner 授权在 RK3588 `lubancat` 执行维护窗口。临时检出以 `54e9f70` 加 §6.3.7 冻结补丁重建，核对 374 个候选文件和 33 个本机审计文件。使用 Node `v24.21.0`、ARM64 和宿主 `umask 0002`。北京时间 15:27:14 按 LocalBridge、Tailscale 顺序停服，均为 `inactive`、`MainPID=0`。发布预检 **11/11**，P2 审计 **29/29**，`npm run check`、`bash -n scripts/lb` 和 `git diff --check` 通过。
+- `npm run test:serial` 于 15:27:15 启动。TAP 最后写入时间为 16:23:56，宿主于 16:26:13 重启。回归进程及负责恢复的脚本均已退出，完整汇总和退出码缺失。残存 TAP 含 **1430 条顶层结果（1428 通过、1 失败、1 跳过）**，跳过项为 x86_64 交叉编译。第 1297 项的 Native owner/controller 交接在启动登记发布后的复核处返回 `WORKER_NATIVE_PRODUCT_STARTUP_UNVERIFIED`，同一快照定向复测 **1/1** 通过，具体触发原因未定位。原始 TAP、复测及维护记录均在受管目录 `.lb-regression-weCYwc`。原始 TAP SHA-256 为 `32265af4d77aaafe14280890f486ec0cba547ca73c4526d20c8ffc82722239b5`。
+- 会话恢复后先启动原 Tailscale daemon，再启动 LocalBridge。回环与本机 MCP 先恢复，公网 Funnel 初次探测超时。按原 unit 配置重试后，18:43 复核回环与公网 `/healthz` 通过、Funnel 为 `healthy`，原公开截止时间及两个 unit 文件的 SHA-256 一致，本机 MCP 能读取工具及作业列表。两个 unit 均为 `active/running`。本轮恢复采用原业务配置。
+- 正式准入仍待一次完整串行通过记录。当前业务已经恢复，重新运行须安排新的维护窗口或提供已授权且预检通过的独立宿主。原拟准入范围为普通 Jobs 默认、Native 显式 opt-in 和单工作区受管回环 Streamable HTTP。
+
+#### 6.3.9 P5-FINAL-RELEASE · 本板完整串行回归（2026-12-04）
+
+- owner 授权本板停服并执行全量回归。候选为 `54e9f70` 加现有未提交补丁，工作区与隔离候选的 374 个文件摘要一致，清单 SHA-256 为 `61110cbd643ad975d81274ab35a3af4248725485237d9952bd1b91ad3e2fdcb9`。17:15:53 按原顺序停服，两个 unit 均 `inactive`、`MainPID=0`，发布预检通过。第一次串行运行因会话中断而终止，残存 264 条顶层结果、0 失败、1 跳过，无完整汇总；TAP SHA-256 `06881554669790a0e4f51d52745d79b4bd7a7a41d24c7acd8fadb7dd582bbf15`，保存在 `.lb-regression-DuxiIp`。中断同时使原恢复脚本退出，接手时两服务仍停运。
+- 在同一候选重新核对预检后，17:20:57 执行 `npm run test:serial`，18:57:36 完成，**2179 项：2172 通过、6 失败、1 跳过、0 取消，exit 1**。跳过项为 ARM64 宿主上的 x86_64 交叉编译用例。完整 TAP 位于受管目录 `.lb-regression-QyV6vc/serial.tap`，SHA-256 `784986863c4d5a2765edd55b6dd0b7dc274425a9572fb8b5840cccbd8e6437ce`。P2 审计 **29/29，ready=true**，`npm run check` 和 `git diff --check` 通过。
+- **失败和归因边界**。E1 owner drift、Native maintenance、adoption contract unified-v2、adoption compatibility v3、v5 profile integration 和 release barrier owner death 各失败一次。前五项分别在启动登记或准备阶段未达到预期，其中可见 `ACTION_UNCERTAIN`、`ACQUIRE_UNVERIFIED` 或登记未核实；E1 同时记录 guard 状态文件 `CURRENT/LINKS` 拒绝。最后一项的清理 hook 报 `kill ESRCH`。这些原始结果不能由既有定向通过替代；当前未定位共同根因，也未将其断言为本批回归或历史时序问题。正式准入仍受完整回归失败阻塞，后续须逐项分析、修复及重新验证。
+- **恢复**。测试后先启动原 Tailscale daemon，再启动 LocalBridge；首次启动因 daemon 未就绪返回 `FUNNEL_DAEMON_NOT_READY`。确认 daemon `Running`、在线后重试成功，两个 unit 均 `active`，原 unit 文件摘要一致，Funnel `healthy`，原公开截止 `2026-12-04T16:00:44.079Z` 保持，回环和公网 `/healthz` 通过，`lb maintenance` 返回安全快照且无活动作业。首次拒绝与重试均保留，不将服务首次启动记为成功。
+
+#### 6.3.10 P5 回归失败分析 · 部分修复（2026-12-04）
+
+- **逐项证据**。TAP 1065 在 `bootstrap-prepare` 期间 guard 报状态 `CURRENT/LINKS`；1537 同阶段报账本 `CURRENT/LINKS`；1702 的 guard 报状态 `CURRENT/LINKS`。1545 使用旧 v3 策略，controller 报状态 `CURRENT/IDENTITY`，原策略不启用身份复核。1314 的关联测试诊断报告 `publish-registering` 的 `after-publish/PUBLICATION_CHECK`；该异常在屏障内被归一化，原始日志未提供具体失败检查。上述失败均发生在各用例预期验证之前；仅凭现有日志无法证明是哪一次换名、原对象是否合法或五项具有同一根因。`CURRENT/LINKS` 与路径查找和换名交错的模型相符，但不是对当次内核调度或合法发布的证明。
+- **安全约束**。状态与账本读取器对零链接和未知身份按既定策略拒绝；NS1、发布复核等反例明确覆盖真实已解除链接的 inode。直接忽略链接数、扩大重试或将未知替换视为正常发布会削弱拒绝边界。现有 v5 发布屏障仅在双方显式协商时启用，旧 v3 兼容用例和无屏障实验不能静默改为另一协议。1314 虽已使用屏障，`after-publish` 的具体原因仍待补充可安全归因的诊断及确定性交错复现后修复。上述五项尚未修复，正式准入仍阻塞。
+- **已修复的清理竞争**。1759 的测试清理在核验自有原进程身份后，该进程可能自行退出，使 `SIGTERM` 报 `ESRCH`。清理仅将该错误视为已消失，其他信号错误仍抛出，后续仍按原身份轮询退出并清理目录；不改变生产生命周期或动作许可。
+- **跳过项**。第 51 项明确要求 x86_64 宿主及 owner 提供的 AArch64 交叉编译器和 sysroot，本机为 ARM64，跳过是架构条件而非失败。历史 x86_64 VMware 的真实交叉编译证据见 §1.3 历史明细；本轮未在 x86_64 重新执行，不将其记为本轮通过。
+- **本批验证与后续**。六个原失败名称在本板定向串行复测 **6/6**，只能证明本次未复现，不能改写原全量失败或证明五项已修复。NS1 六项、发布复核和 owner death 共 **8/8**；`npm run check`、`git diff --check`、P2 审计 **29/29** 通过。下一步需对五项补足可区分的拒绝原因，构造合法发布与敌意替换的确定性交错，设计不扩大原授权、截止和身份边界的修复，再在获授权维护窗口完成完整串行回归。
 
 依赖顺序为 **P0 → P1 → P2 → P3 → P4 → P5**。每批使用仓库规定的受管临时根、已登记前缀及逐用例清理，记录残留和不可核实结果。真实补证按 §3.9 对当次批准根、命令、指纹和有效时段点名授权。
 
