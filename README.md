@@ -10,6 +10,12 @@
 
 **LocalBridge Linux / RK3588** is a workspace-scoped MCP (Model Context Protocol) bridge for Linux `aarch64` (RK3588) and `x86_64`. It safely exposes authorized project directories, bounded Linux observation/builds, and isolated RK3588 hardware tests to remote AI coding assistants (ChatGPT, Arena, etc.) over HTTPS.
 
+### Native Worker in 0.6.0
+
+Ordinary Jobs remain the default. Native Worker is a production-grade explicit opt-in for a single managed workspace over loopback Streamable HTTP. Use `lb native-start` with explicit acknowledgement, then `lb native-status`, `lb native-handoff`, and `lb native-stop` for lifecycle management. If shutdown or a receipt is unverified, keep the session frozen for reconciliation by the original owner. Return to ordinary Jobs manually after verifying closure. Native public HTTPS, cross-host Tailscale Serve, OpenAI Secure MCP Tunnel, and Gemini OAuth are outside this release scope.
+
+[Operator guide](COMMANDS.md#32-执行后端与-native-worker-运维) · [Release notes](RELEASE_NOTES.md)
+
 ### Three Core Tracks
 
 | Track | Capabilities | Default State |
@@ -113,6 +119,9 @@ Pick a specific project directory (absolute path; never `$HOME` or `/`):
 <a id="简体中文"></a>
 
 ## 简体中文
+
+**0.6.0 Native Worker** 作为生产级显式 opt-in 后端，仅支持单工作区受管回环 Streamable HTTP。普通 Jobs 继续作为默认后端。启用、维护交接、E2 停机、授权归档恢复和人工回退见 [运维命令](COMMANDS.md#32-执行后端与-native-worker-运维)。Native 公网 HTTPS、跨主机 Tailscale Serve、OpenAI Secure MCP Tunnel 和 Gemini OAuth 均不在本版支持范围内。详见 [0.6.0 发布说明](RELEASE_NOTES.md)。
+
 
 **LocalBridge Linux / RK3588** 是面向 Linux `aarch64`（RK3588）与 `x86_64` 的工作区级 MCP（Model Context Protocol）网桥。它让你通过受控的 HTTPS 入口，将指定项目目录、有界 Linux 观察/构建能力以及隔离的 RK3588 硬件测试安全地接入 ChatGPT、Arena 等远程 AI 助手。
 

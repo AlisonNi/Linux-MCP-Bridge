@@ -595,9 +595,9 @@ async function runP2ConsistencyAudit({ readText = relative => fs.readFile(path.j
   // custom-MCP integration test confirms everything works. Publishing is a
   // separate user decision, never implied by a commit or by a green audit.
   const publicMarks = Object.freeze([
-    ['version-formalized', /"version": "0\.5\.2"/.test(packageJson) &&
-      !/"version": "0\.5\.2-dev"/.test(packageJson) &&
-      /const VERSION = '0\.5\.2';/.test(serverSrc)],
+    ['version-formalized', /"version": "0\.6\.0"/.test(packageJson) &&
+      !/"version": "0\.6\.0-dev"/.test(packageJson) &&
+      /const VERSION = '0\.6\.0';/.test(serverSrc)],
     ['repository-stays-private', /"private": true/.test(packageJson) &&
       /暂不公开仓库/.test(plan) && /private: true/.test(checklist)],
     ['preconditions-recorded', /公开仓库前置条件/.test(checklist) &&

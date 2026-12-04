@@ -121,6 +121,15 @@ const REGISTRATION_STEPS = ['coordinator-claim', 'control-scope', 'control-socke
 const REGISTRATION_OPERATIONS = ['operation', 'socket-stat', 'socket-attributes', 'barrier-rpc', 'barrier-response', 'proof-read'];
 const RELEASE_STAGES = ['capability', 'scope', 'prepare-controller', 'prepare-guard', 'before-unlock', 'unlock', 'after-unlock', 'finish-controller', 'finish-guard', 'final-scope'];
 const PUBLICATION_STAGES = ['capability', 'scope', 'prepare-controller', 'prepare-guard', 'before-publish', 'publish', 'after-publish', 'finish-controller', 'finish-guard', 'final-scope'];
+const PUBLICATION_CHECKS = ['caller-scope', 'owner', 'launch-budget', 'configuration', 'workspace',
+  'role-identity', 'registration-record', 'control-socket', 'published-value', 'clock', 'timeout'];
+function publicationFailureDiagnostic(error) {
+  const { publicationStage, publicationCheck } = error || {};
+  return {
+    publicationStage: PUBLICATION_STAGES.includes(publicationStage) ? publicationStage : 'scope',
+    ...(PUBLICATION_CHECKS.includes(publicationCheck) ? { publicationCheck } : {})
+  };
+}
 const COORDINATOR_REASONS = ['ABORTED', 'CLOCK_REGRESSION', 'DEADLINE_EXCEEDED', 'STEP_TIMEOUT', 'VERIFICATION_OR_OPERATION_REJECTED'];
 function registrationResultDiagnostic(result) {
   try {
@@ -134,7 +143,7 @@ function registrationResultDiagnostic(result) {
     return Object.freeze({ stage: REGISTRATION_STAGES.includes(stage) ? stage : 'unknown',
       ...(REGISTRATION_OPERATIONS.includes(operation) ? { operation } : {}),
       ...(RELEASE_STAGES.includes(releaseStage) ? { releaseStage } : {}),
-      ...(PUBLICATION_STAGES.includes(publicationStage) ? { publicationStage } : {}),
+      ...(PUBLICATION_STAGES.includes(publicationStage) ? publicationFailureDiagnostic({ publicationStage, publicationCheck: d?.publicationCheck }) : {}),
       step: REGISTRATION_STEPS.includes(step) ? step : 'unknown', role: ['worker', ...ROLES].includes(role) ? role : null,
       reason: COORDINATOR_REASONS.includes(reason) ? reason : 'VERIFICATION_OR_OPERATION_REJECTED',
       cause: REGISTRATION_CAUSES.has(cause) ? cause : 'OTHER', operationCause: REGISTRATION_CAUSES.has(operationCause) ? operationCause : 'OTHER',
@@ -190,4 +199,4 @@ function parseControlRefusal(line) {
     return Object.freeze(r);
   } catch { return null; }
 }
-module.exports = { createControlRefusalReporter, parseControlRefusal, registrationFailureDiagnostic, registrationResultDiagnostic };
+module.exports = { createControlRefusalReporter, parseControlRefusal, registrationFailureDiagnostic, registrationResultDiagnostic, publicationFailureDiagnostic };

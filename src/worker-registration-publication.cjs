@@ -11,9 +11,9 @@ const pauses = new WeakMap();
 const PUBLICATION_SLOTS = Object.freeze(['state-registering', 'ledger-active', 'ledger-complete']);
 const PUBLICATION_PAUSED = Symbol('registration-publication-paused');
 const hash = value => crypto.createHash('sha256').update(JSON.stringify(value)).digest('hex');
-const fail = stage => {
+const fail = (stage, publicationCheck) => {
   throw Object.assign(new Error('WORKER_REGISTRATION_PUBLICATION_UNVERIFIED'), {
-    code: 'WORKER_REGISTRATION_PUBLICATION_UNVERIFIED', publicationStage: stage
+    code: 'WORKER_REGISTRATION_PUBLICATION_UNVERIFIED', publicationStage: stage, publicationCheck
   });
 };
 
@@ -81,11 +81,11 @@ async function runPublicationBarrier(token, registry, slot, { mutate, readExpect
   const untilWall = Math.min(start.wallMs + 5000, Date.parse(s.record.until));
   const untilMono = BigInt(start.monotonicUs) + 5000000n < BigInt(s.record.untilMonotonicUs) ?
     BigInt(start.monotonicUs) + 5000000n : BigInt(s.record.untilMonotonicUs);
-  let stage = 'scope', aborted = false, last = start;
+  let stage = 'scope', detail, aborted = false, last = start;
   function check() {
     const now = require('./worker-activation.cjs').sampleClock();
     if (aborted || now.wallMs < last.wallMs || BigInt(now.monotonicUs) < BigInt(last.monotonicUs) ||
-        now.wallMs >= untilWall || BigInt(now.monotonicUs) >= untilMono) fail(stage);
+        now.wallMs >= untilWall || BigInt(now.monotonicUs) >= untilMono) fail(stage, 'clock');
     last = now;
   }
   async function bounded(fn, limit = 1000) {
@@ -99,7 +99,7 @@ async function runPublicationBarrier(token, registry, slot, { mutate, readExpect
           timer = setTimeout(() => {
             aborted = true;
             reject(Object.assign(new Error('WORKER_REGISTRATION_PUBLICATION_UNVERIFIED'), {
-              code: 'WORKER_REGISTRATION_PUBLICATION_UNVERIFIED', publicationStage: stage
+              code: 'WORKER_REGISTRATION_PUBLICATION_UNVERIFIED', publicationStage: stage, publicationCheck: 'timeout'
             }));
           }, left);
         })
@@ -114,26 +114,33 @@ async function runPublicationBarrier(token, registry, slot, { mutate, readExpect
         !same({ dev: String(st.dev), ino: String(st.ino) }, s.sockets[role])) fail(stage);
   }
   async function scope() {
-    await validate();
+    detail = 'caller-scope'; await validate();
     check();
     const { processIdentity, loadPrototype } = require('./worker-prototype.cjs');
+    detail = 'owner';
     const owner = s.states.controller.owner, current = await processIdentity();
     if (!['pid', 'bootId', 'startTime'].every(k => current[k] === owner.owner[k]) ||
         !same(await registry.read('launch-owner.json'), owner)) fail(stage);
+    detail = 'launch-budget';
     require('./worker-submission.cjs').nativeLaunchBudget(owner.clockAnchor, registry.context,
       require('./worker-activation.cjs').sampleClock());
+    detail = 'configuration';
     const config = await loadPrototype(path.join(registry.directory, 'prototype.json'));
     if (!same(config.workspace, s.states.controller.workspace) || config.deadline !== Date.parse(registry.context.deadline)) fail(stage);
+    detail = 'workspace';
     const root = registry.context.workspace, st = await fs.lstat(root.root);
     if (!st.isDirectory() || st.isSymbolicLink() || String(st.dev) !== root.dev || String(st.ino) !== root.ino ||
         await fs.realpath(root.root) !== root.root) fail(stage);
+    detail = 'role-identity';
     for (const role of ['worker', 'controller', 'guard']) {
       const expected = s.states[role].entry.observed.processIdentity, live = await processIdentity(expected.pid);
       const uid = (await require('./worker-proc.cjs').readProcText('/proc/' + expected.pid + '/status')).match(/^Uid:\s+(\d+)\s+(\d+)\s+(\d+)\s+(\d+)\s*$/m);
       if (!['pid', 'bootId', 'startTime'].every(k => live[k] === expected[k]) || ['Z', 'X'].includes(live.state) ||
           !uid || uid.slice(1).some(v => Number(v) !== process.getuid())) fail(stage);
     }
+    detail = 'registration-record';
     if (!same(await registry.read('native-registration-request.json'), s.record)) fail(stage);
+    detail = 'control-socket';
     for (const role of ['controller', 'guard']) await socket(role);
     check();
   }
@@ -148,7 +155,7 @@ async function runPublicationBarrier(token, registry, slot, { mutate, readExpect
     };
     const replies = {};
     for (const role of ['controller', 'guard']) {
-      stage = 'prepare-' + role;
+      stage = 'prepare-' + role; detail = undefined;
       await bounded(() => socket(role));
       const answer = await bounded(() => s.barrierRequest(
         path.join(registry.directory, role + '-control.sock'),
@@ -164,14 +171,15 @@ async function runPublicationBarrier(token, registry, slot, { mutate, readExpect
     }
     stage = 'before-publish';
     await bounded(() => scope());
-    stage = 'publish';
+    stage = 'publish'; detail = undefined;
     await bounded(() => mutate(), 5000);
     stage = 'after-publish';
     await bounded(() => scope());
+    detail = 'published-value';
     const expectedValue = await bounded(() => readExpected());
     const targetHash = hash(expectedValue);
     for (const role of ['controller', 'guard']) {
-      stage = 'finish-' + role;
+      stage = 'finish-' + role; detail = undefined;
       await bounded(() => socket(role));
       const answer = await bounded(() => s.barrierRequest(
         path.join(registry.directory, role + '-control.sock'),
@@ -185,9 +193,10 @@ async function runPublicationBarrier(token, registry, slot, { mutate, readExpect
     await bounded(() => scope());
     s.nextSlotIndex++;
     return true;
-  } catch {
+  } catch (error) {
     s.failed = true;
-    fail(stage);
+    const cause = error?.code === 'WORKER_REGISTRATION_PUBLICATION_UNVERIFIED' ? error.publicationCheck : undefined;
+    fail(stage, cause === 'clock' || cause === 'timeout' ? cause : detail);
   } finally {
     s.busy = false;
   }

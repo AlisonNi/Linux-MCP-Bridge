@@ -172,7 +172,7 @@ LOCALBRIDGE_WORKER_BACKEND=0 ./scripts/lb start
 从客户端调用 `connection_info`，确认 `commandPersistence=memory`。对已运行的服务，先用 `lb status` 检查实例，再在授权维护窗口处理需要切换的实例。
 
 - **实验性 Prototype Worker 接入（`src/worker-backend-optin.cjs`）**：仅在非公网模式下同时设置 `LOCALBRIDGE_WORKER_BACKEND=1`、`LOCALBRIDGE_WORKER_BACKEND_ACK=I_UNDERSTAND_EXPLICIT_WORKER_BACKEND_OPT_IN` 及 4 项绑定参数（`LOCALBRIDGE_WORKER_CONFIG_PATH` / `LOCALBRIDGE_WORKER_SOCKET_PATH` / `LOCALBRIDGE_WORKER_RUNTIME_ID` / `LOCALBRIDGE_WORKER_UNTIL`）时生效，任意校验失败均 fail-closed，不静默回退。
-- **Native Worker 受管回环入口（`scripts/lb native-*`）**：生产级显式 opt-in 的候选范围为 Linux 用户级 systemd 三角色、单工作区与回环 Streamable HTTP。正式启用依赖准入裁定，当前 `admitted=false`、`deploymentReady=false`。使用非 root Linux 用户、Node.js 24 或以上和 bubblewrap，首次构建通知组件需本地 C 编译器。选用已启用且获授权的工作区，命令使用沙箱，宿主 Shell 和桌面权限关闭。启动前确认所选端口可用。若指定自定义 `--entry-dir`，后续管理命令沿用该路径，接受 `--config` 的查询也沿用原配置。
+- **Native Worker 受管回环入口（`scripts/lb native-*`）**：0.6.0 的生产级显式 opt-in 支持 Linux 用户级 systemd 三角色、单工作区与回环 Streamable HTTP。产品发布由 owner 授权，运行与取证字段 `admitted=false`、`deploymentReady=false` 沿用原约束。使用非 root Linux 用户、Node.js 24 或以上和 bubblewrap，首次构建通知组件需本地 C 编译器。选用已启用且获授权的工作区，命令使用沙箱，宿主 Shell 和桌面权限关闭。启动前确认所选端口可用。若指定自定义 `--entry-dir`，后续管理命令沿用该路径，接受 `--config` 的查询也沿用原配置。
 
 ```bash
 # 1. 在私有 0700 目录构建/核验 READY=1 通知组件（首次构建，后续幂等校验）
@@ -212,7 +212,7 @@ native_job_id='替换为原 jobId'
 
 ### Native HTTPS 入口
 
-以下命令限独立授权的实验窗口。受管回环 Native 候选范围仅含本机访问，`native-start` 拒绝 `--public`、`--named` 和 `--funnel`。当前版本的公网 HTTPS 交接与跨主机 Tailscale Serve 需各自实测后才可列入正式支持。
+以下命令限独立授权的实验窗口。0.6.0 受管回环 Native 支持范围仅含本机访问，`native-start` 拒绝 `--public`、`--named` 和 `--funnel`。当前版本的公网 HTTPS 交接与跨主机 Tailscale Serve 需各自实测后才可列入正式支持。
 
 先运行上面的 `lb native-start`，在另一个终端用 `lb native-https-ingress` 附着 HTTPS。两条命令使用同一工作区配置（仅一个已启用的工作区）和同一入口状态目录。自定义路径通过 `--config` 和 `--entry-dir` 传入。HTTPS 入口要求独立 ACK，使用显式指定的 Tailscale 可执行文件及私有 daemon socket（`--tailscale` / `--socket` 或 `LB_TAILSCALE` / `LB_TAILSCALE_SOCKET`）。daemon 应由本次入口独占，运行前应已完成 Tailscale 登录及该模式所需的 HTTPS 设置。
 

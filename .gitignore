@@ -32,3 +32,6 @@ yarn-error.log*
 
 AGENTS.md
 docs/
+
+# Local planning and acceptance records
+/PROJECT_PLAN.md

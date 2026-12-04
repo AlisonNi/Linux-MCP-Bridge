@@ -148,8 +148,7 @@ async function coordinateBootstrapPublication(permit, registry, generations, slo
     await require('./worker-registration-publication.cjs').runPublicationBarrier(original.publicationCoordinator, registry, slot, { mutate, readExpected, validate });
     return true;
   } catch (error) {
-    const stages = ['capability', 'scope', 'prepare-controller', 'prepare-guard', 'before-publish', 'publish', 'after-publish', 'finish-controller', 'finish-guard', 'final-scope'];
-    original.publicationFailure = stages.includes(error?.publicationStage) ? error.publicationStage : 'scope';
+    original.publicationFailure = require('./worker-control-diagnostics.cjs').publicationFailureDiagnostic(error);
     throw error;
   }
 }

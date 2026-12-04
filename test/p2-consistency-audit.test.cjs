@@ -474,7 +474,7 @@ test('the public repository preconditions gate can be driven to a failure by eac
   const gate = r => named(r, 'public-repository-preconditions');
   const pkg = await real('package.json');
   const dev = await audit({ files: { 'package.json':
-    pkg.replace('"version": "0.5.2"', '"version": "0.5.2-dev"') } });
+    pkg.replace('"version": "0.6.0"', '"version": "0.6.0-dev"') } });
   assert.equal(gate(dev).passed, false);
   assert.match(gate(dev).detail, /version-formalized/);
   const publicRepo = await audit({ files: { 'package.json':

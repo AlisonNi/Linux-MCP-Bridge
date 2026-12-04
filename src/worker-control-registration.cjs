@@ -143,7 +143,6 @@ function createControlRegistration({ registry, driver, prepare, barrierRequest =
         if (!same(await registry.read('launch-status.json'), status)) fail();
         const nextStatus = { ...status, phase: 'registering' };
         if (registrationPublicationCoordination) {
-          const publicationStages = ['capability', 'scope', 'prepare-controller', 'prepare-guard', 'before-publish', 'publish', 'after-publish', 'finish-controller', 'finish-guard', 'final-scope'];
           publicationCoordinator = require('./worker-registration-publication.cjs').createPublicationCoordinator({
             registry, record, states, pauses, sockets, barrierRequest });
           try {
@@ -158,7 +157,7 @@ function createControlRegistration({ registry, driver, prepare, barrierRequest =
                 }
               }), 6000);
           } catch (error) {
-            publicationFailure = publicationStages.includes(error?.publicationStage) ? error.publicationStage : 'scope';
+            publicationFailure = require('./worker-control-diagnostics.cjs').publicationFailureDiagnostic(error);
             throw error;
           }
         } else {
@@ -204,7 +203,7 @@ function createControlRegistration({ registry, driver, prepare, barrierRequest =
         const result = { version: 1, status: 'unverified', ...(record ? { registrationId: record.registrationId } : {}), prepared, finished,
           failureStage: stage, diagnostic: { step, role: activeRole, operation, reason: failures.get(error) || 'VERIFICATION_OR_OPERATION_REJECTED',
             ...registrationFailureDiagnostic(error), ...(scope?.releaseFailure ? { releaseStage: scope.releaseFailure } : {}),
-            ...(scope?.publicationFailure || publicationFailure ? { publicationStage: scope?.publicationFailure || publicationFailure } : {}),
+            ...(scope?.publicationFailure || publicationFailure || {}),
             elapsedMs: Math.max(0, Math.floor(Number(process.hrtime.bigint() / 1000n - BigInt(origin.monotonicUs)) / 1000)) }, registrationVerified: false, readyNotificationSent: false, controllerAdmitted: false, deploymentReady: false };
         if (claimed) await publish(registry, 'native-registration-result.json', result).catch(() => {});
         return Object.freeze(result);

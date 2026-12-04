@@ -12,7 +12,7 @@
 #    System UI processes (gnome-shell: lock screen, top bar, polkit prompts) are never listed or acquirable.
 import sys, os, json, time, glob, base64, warnings
 
-VERSION = '0.5.2'
+VERSION = '0.6.0'
 PASSWORD_ROLES = {'password text'}
 WINDOW_ROLES = {'frame', 'window', 'dialog', 'alert', 'file chooser', 'color chooser', 'font chooser'}
 STATE_NAMES = ('active', 'focused', 'focusable', 'enabled', 'sensitive', 'showing', 'visible', 'checked', 'selected',

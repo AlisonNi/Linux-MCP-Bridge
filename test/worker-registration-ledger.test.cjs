@@ -500,3 +500,38 @@ test('PR2: matching uses private immutable metadata, never public flags or clone
   assert.equal(Reflect.set(paired, 'budget', another), false);
   assert.equal(f.validations, 0); // Metadata matching performs no IO/validation/recovery.
 });
+
+test('paused ledger refuses a zero-link CURRENT observation without reopening', async t => {
+  const f = await fixture(t);
+  const { createPausedReadBudget, claimPausedReopen } = require('../src/worker-registration-state.cjs');
+  const budget = createPausedReadBudget(f.registry);
+  const reader = f.reader({ budget, identityRecheck: true });
+  const lstat = fs.lstat;
+  let lookups = 0;
+  fs.lstat = async function(file, ...args) {
+    const named = await lstat.call(this, file, ...args);
+    if (file !== f.file || ++lookups !== 2) return named;
+    // Model pathname resolution before rename and inode metadata observed after rename.
+    const pin = await fs.open(file, 'r');
+    try {
+      const before = await pin.stat();
+      assert.equal(before.ino, named.ino);
+      assert.equal(before.nlink, 1);
+      await f.replace();
+      const old = await pin.stat();
+      const current = await lstat.call(this, file);
+      assert.equal(old.ino, before.ino);
+      assert.equal(old.nlink, 0);
+      assert.notEqual(current.ino, old.ino);
+      assert.equal(current.nlink, 1);
+      return old;
+    } finally { await pin.close(); }
+  };
+  try {
+    await assert.rejects(reader.inspect(), {
+      code: 'WORKER_PAUSED_LEDGER_UNVERIFIED', ledgerObservation: { point: 'CURRENT', check: 'LINKS' }
+    });
+    assert.equal(lookups, 2);
+    assert.equal(claimPausedReopen(budget, f.registry, 'ledger'), null);
+  } finally { fs.lstat = lstat; }
+});

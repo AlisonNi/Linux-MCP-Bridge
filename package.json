@@ -1,7 +1,8 @@
 {
   "name": "localbridge-linux-rk3588",
-  "version": "0.5.2",
+  "version": "0.6.0",
   "private": true,
+  "files": ["src/", "scripts/", "ARCHITECTURE.md", "BEGINNER_GUIDE.md", "COMMANDS.md", "SECURITY.md", "RELEASE_NOTES.md"],
   "license": "MIT",
   "repository": {
     "type": "git",

@@ -30,7 +30,11 @@ test('startup diagnostics: whitelist summary carries useful failure state withou
   source.prepared.guard = false; assert.equal(r.prepared.guard, true); assert.equal(Object.isFrozen(r.prepared), true);
   const hostile = failed(); hostile.diagnostic = { step: '/secret', role: 'SECRET', reason: 'SECRET', cause: 'SECRET', operationCause: 'SECRET', elapsedMs: 999999 };
   hostile.prepared.guard = 'SECRET'; hostile.stack = '/SECRET/path'; hostile.token = 'SECRET';
+  hostile.diagnostic.publicationStage = 'after-publish';
+  hostile.diagnostic.publicationCheck = '/SECRET/path';
   const safe = registrationResultDiagnostic(hostile); assert.ok(!JSON.stringify(safe).includes('SECRET')); assert.ok(!JSON.stringify(safe).includes('/secret'));
+  assert.equal(safe.publicationStage, 'after-publish');
+  assert.equal(Object.hasOwn(safe, 'publicationCheck'), false);
   assert.equal(safe.step, 'unknown'); assert.equal(safe.elapsedMs, null); assert.equal(safe.prepared.guard, 'unknown');
   for (const value of [null, {}, { ...failed(), status: 'verified' }, { ...failed(), controllerAdmitted: true }]) assert.equal(registrationResultDiagnostic(value), null);
   assert.equal(registrationResultDiagnostic({ get version() { throw new Error('SECRET'); } }), null);

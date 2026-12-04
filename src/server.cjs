@@ -30,7 +30,7 @@ const { registerLinuxTools } = require('./linux-observation.cjs');
 const { BuildJobs, buildInput } = require('./build.cjs');
 const { HardwareTestJobs, hardwareTestInput } = require('./hardware-test.cjs');
 const { resolveRk3588HardwareAdapter } = require('./rk3588-hardware-optin.cjs');
-const VERSION = '0.5.2';
+const VERSION = '0.6.0';
 
 function makeServer(workspace, active, audit, jobs, owner, desktop, runtimeInstanceId, getAccessWindow, allowLinux, builds, hardware) {
   const backend = jobs.description ? jobs.description() : null;

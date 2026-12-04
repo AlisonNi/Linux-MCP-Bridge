@@ -264,3 +264,32 @@ test('publication diagnostics: fixed publicationStage survives nested failure wi
   assert.equal(registrationResultDiagnostic(value).publicationStage, 'before-publish');
   assert.equal(reads, 1);
 });
+
+test('publication barrier reports a fixed after-publish read failure and freezes', async t => {
+  const f = await startupFixture(t);
+  const rows = installPublicationWire(f);
+  const read = f.registry.read;
+  let injected = 0;
+  f.registry.read = async function(name) {
+    const value = await read.call(this, name);
+    if (name === 'launch-status.json' && value?.phase === 'registering' && injected === 0) {
+      injected++;
+      throw new Error('PRIVATE_FIXTURE_DIAGNOSTIC_MUST_NOT_ESCAPE');
+    }
+    return value;
+  };
+  const result = await f.startup({ registrationPublicationCoordination: true }).start();
+  assert.equal(injected, 1);
+  assert.equal(result.status, 'unverified');
+  assert.equal(result.registrationFailure.publicationStage, 'after-publish');
+  assert.equal(result.registrationFailure.publicationCheck, 'caller-scope');
+  assert.equal(result.registrationFailure.cause, 'PUBLICATION_CHECK');
+  assert.deepEqual(rows.map(r => r.action), ['prepare-registration-publication', 'prepare-registration-publication']);
+  assert.equal(await f.registry.read('bootstrap-complete.json'), null);
+  assert.equal(await f.registry.read('native-registration-commit.json'), null);
+  assert.equal(result.controllerAdmitted, false);
+  assert.equal(result.deploymentReady, false);
+  const durable = await f.registry.read('native-startup-result.json');
+  assert.deepEqual(durable.registrationFailure, result.registrationFailure);
+  assert.ok(!JSON.stringify(durable).includes('PRIVATE_FIXTURE_DIAGNOSTIC_MUST_NOT_ESCAPE'));
+});
