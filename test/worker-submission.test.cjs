@@ -61,7 +61,7 @@ test('native submission: fixed v245 argv reserves activation time, preserves sho
     '--user', '--collect', '--no-ask-password', '--no-block', '--unit=' + f.plan.unit,
     '--property=Type=exec', '--property=KillMode=control-group', '--property=SendSIGKILL=yes',
     '--property=Restart=no', '--property=UMask=0077', '--property=NoNewPrivileges=yes',
-    '--property=TimeoutStartSec=1500ms', '--property=TimeoutStopSec=15s',
+    '--property=TimeoutStartSec=8000000us', '--property=TimeoutStopSec=15s',
     '--property=RuntimeMaxSec=1000000us', '--property=WorkingDirectory=' + f.directory,
     '--property=Environment=PATH=/usr/bin:/bin',
     '--property=UnsetEnvironment=NODE_OPTIONS NODE_PATH LD_PRELOAD LD_LIBRARY_PATH BASH_ENV ENV',

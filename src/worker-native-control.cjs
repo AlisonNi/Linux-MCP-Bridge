@@ -8,14 +8,14 @@ const crypto = require('node:crypto');
 const { createControlRefusalReporter } = require('./worker-control-diagnostics.cjs');
 const { isDeepStrictEqual: same } = require('node:util');
 const { isInstanceRegistry } = require('./worker-instances.cjs');
-const { nativeLaunchScope, nativeLaunchBudget, openNativeWorkerState, UNPARSED_BINDING_LEASE } = require('./worker-submission.cjs');
+const { publishNativeEntered, nativeLaunchScope, nativeLaunchBudget, openNativeWorkerState, UNPARSED_BINDING_LEASE } = require('./worker-submission.cjs');
 const { processIdentity } = require('./worker-prototype.cjs');
 const { sampleClock } = require('./worker-activation.cjs');
 const { stagedUnitProperties } = require('./worker-systemd-policy.cjs');
 const { createRegistrationGate } = require('./worker-registration-gate.cjs');
 const { REGISTRATION_POLICY, IR1_REGISTRATION_POLICY, LIR1_REGISTRATION_POLICY, RELEASE_COORDINATION, PUBLICATION_COORDINATION, policyMode, registrationMode } = require('./worker-registration-policy.cjs');
 const { createRegistrationTiming } = require('./worker-registration-timing.cjs');
-const { claimWindowMs, confirmSubmission } = require('./worker-startup-budget.cjs');
+const { claimWindowMs, execStartUs, confirmSubmission } = require('./worker-startup-budget.cjs');
 const BINDING_POLICY = 'pinned-readonly-v1';
 const ENTRY = __filename, ROLES = ['controller', 'guard'];
 const hash = value => crypto.createHash('sha256').update(JSON.stringify(value)).digest('hex');
@@ -72,7 +72,7 @@ function createNativeControlSubmitter({ registry, role, command, clock = sampleC
       const runtimeUs = role === 'guard' ? 60000000 : product ? startupUs + policy.cleanupMs * 1000 : Math.min(startupUs, plan.properties.RuntimeMaxUSec);
       const spec = { version: registrationPolicy ? policyMode(registrationPolicy).requestVersion : bindingPolicy ? 2 : 1, ...(bindingPolicy ? { bindingPolicy } : {}), ...(registrationPolicy ? { registrationPolicy } : {}), ...(registrationReleaseCoordination ? { releaseCoordination: RELEASE_COORDINATION } : {}), ...(registrationPublicationCoordination ? { publicationCoordination: PUBLICATION_COORDINATION } : {}), role, launchId: original.owner.launchId, generationId: original.entry.generationId, unit: original.entry.unit,
         context: registry.context, owner: original.owner, dispatch: now, runtimeUs,
-        startupUs: role === 'guard' ? product ? startupUs + policy.guardStartupSlackMs * 1000 : Math.min(startupUs, plan.properties.TimeoutStartUSec) : 1500000 };
+        startupUs: role === 'guard' ? product ? startupUs + policy.guardStartupSlackMs * 1000 : Math.min(startupUs, plan.properties.TimeoutStartUSec) : execStartUs(claimMs) };
       await once(registry, name(role, 'request'), spec);
       try {
         const current = await nativeLaunchScope(registry, { role, self: true }), fresh = clock();
@@ -110,7 +110,7 @@ function validateControlRequest(spec, initial, registry, role, product = null) {
   const grant = nativeLaunchBudget(initial.owner.clockAnchor, registry.context, spec.dispatch);
   const limit = (Math.floor(grant.remainingMs) - claimWindowMs(grant.remainingMs) - 5) * 1000;
   if (!Number.isSafeInteger(spec.runtimeUs) || spec.runtimeUs <= 0 || !Number.isSafeInteger(spec.startupUs) || spec.startupUs <= 0 ||
-      (role === 'guard' ? spec.runtimeUs !== 60000000 || spec.startupUs > limit + (policy ? policy.guardStartupSlackMs * 1000 : 0) : spec.runtimeUs > limit + (policy ? policy.cleanupMs * 1000 : 0) || spec.startupUs !== 1500000)) fail('ENTRY_INVALID');
+      (role === 'guard' ? spec.runtimeUs !== 60000000 || spec.startupUs > limit + (policy ? policy.guardStartupSlackMs * 1000 : 0) : spec.runtimeUs > limit + (policy ? policy.cleanupMs * 1000 : 0) || spec.startupUs !== execStartUs(claimWindowMs(grant.remainingMs)))) fail('ENTRY_INVALID');
   return grant;
 }
 async function startNativeControl(role, directory, { nativeProduct = false } = {}) {
@@ -133,7 +133,7 @@ async function startNativeControl(role, directory, { nativeProduct = false } = {
         starting && (b.mono >= grant.mono + claimUs || now.wallMs >= spec.dispatch.wallMs + claimMs) ||
         role === 'controller' && (b.mono >= controllerUntil || now.wallMs >= controllerUntilWall)) fail('ENTRY_CHANGED');
   }
-  async function check(starting = false) {
+  async function check(starting = false, claiming = starting) {
     if (!starting && registration?.active) return registration.check();
     const enabled = spec.version >= 2 && !starting;
     const current = await nativeLaunchScope(registry, { role, allowBound: enabled });
@@ -149,7 +149,7 @@ async function startNativeControl(role, directory, { nativeProduct = false } = {
     if ((!enabled && !same(current, initial)) || !same(await registry.read(name(role, 'request')), spec)) fail('ENTRY_CHANGED');
     const outcome = await registry.read(name(role, 'outcome'));
     if (outcome && (outcome.status !== 'queued' || outcome.requestHash !== hash(spec))) fail('SUBMISSION_UNVERIFIED');
-    checkClock(starting);
+    checkClock(claiming);
     return current.entry;
   }
   if (registrationMode(spec)) registration = createRegistrationGate({ registry, role, initial, spec, own,
@@ -161,7 +161,7 @@ async function startNativeControl(role, directory, { nativeProduct = false } = {
     }, stop: () => stop(), onRefusal: error => reporter.report('timer', registration?.diagnosticPhase, error),
     onPrepareTiming: event => prepareTiming?.mark(event) });
   await check(true);
-  await once(registry, name(role, 'entered'), { version: 1, requestHash: hash(spec), processIdentity: own }, () => checkClock(true));
+  await publishNativeEntered(registry, role, { version: 1, requestHash: hash(spec), processIdentity: own }, () => checkClock(true));
   const socketPath = path.join(directory, role + '-control.sock');
   if (Buffer.byteLength(socketPath) > 100) fail('SOCKET_PATH_LIMIT');
   try { await fs.lstat(socketPath); fail('SOCKET_EXISTS'); } catch (e) { if (e.code !== 'ENOENT') throw e; }
@@ -283,7 +283,7 @@ async function startNativeControl(role, directory, { nativeProduct = false } = {
   };
   try {
     await new Promise((resolve, reject) => { server.once('error', reject); server.listen(socketPath, resolve); });
-    await fs.chmod(socketPath, 0o600); socketIdentity = await fs.lstat(socketPath); await check(true);
+    await fs.chmod(socketPath, 0o600); socketIdentity = await fs.lstat(socketPath); await check(true, false);
   } catch (e) { reporter.report('startup', registration?.diagnosticPhase, e); await stop(); throw e; }
   timer = setInterval(async () => {
     if (checking || closing) return; checking = true;

@@ -74,7 +74,7 @@ async function startupFixture(t, hierarchy = 'unified-v2', duration = 45000, { e
         MainPID: String(child.pid), InvocationID: crypto.randomBytes(16).toString('hex'), ControlGroup: prefix + unit,
         KillMode: 'control-group', Restart: 'no', UnitFileState: 'transient', BindsTo: '', PartOf: '', Requires: 'basic.target',
         NoNewPrivileges: 'yes', SendSIGKILL: 'yes', UMask: '0077', Transient: 'yes', Type: guard ? 'notify' : 'exec', NotifyAccess: guard ? 'main' : 'none',
-        RuntimeMaxUSec: (role === 'worker' ? spec.runtimeMaxUs : spec.runtimeUs) + 'us', TimeoutStartUSec: guard ? spec.startupUs + 'us' : '1500ms',
+        RuntimeMaxUSec: (role === 'worker' ? spec.runtimeMaxUs : spec.runtimeUs) + 'us', TimeoutStartUSec: role !== 'worker' ? spec.startupUs + 'us' : require('../../src/worker-startup-budget.cjs').workerExecStartUs(spec) + 'us',
         TimeoutStopUSec: guard ? '5s' : '15s', InactiveExitTimestampMonotonic: dispatch,
         ActiveEnterTimestampMonotonic: guard ? '0' : (BigInt(dispatch) + 1000n).toString() };
     });

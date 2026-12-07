@@ -6,6 +6,7 @@ const SHORT_CLAIM_MS = 3000;
 const STARTUP_MS = 45000;
 const REGISTRATION_RESERVE_MS = 16000;
 const BIND_MS = 6000;
+const SOCKET_MS = 3000;
 const EVIDENCE_MS = 1000;
 const SUBMIT_MS = 4000;
 const ENTRY_OBSERVATION_MS = CLAIM_MS + EVIDENCE_MS;
@@ -13,6 +14,17 @@ const ENTRY_OBSERVATION_MS = CLAIM_MS + EVIDENCE_MS;
 // Preserve short grants and leave room for registration where authorization permits it.
 function claimWindowMs(remainingMs) {
   return remainingMs >= CLAIM_MS + REGISTRATION_RESERVE_MS ? CLAIM_MS : SHORT_CLAIM_MS;
+}
+
+// Type=exec bounds the manager's exec phase. The role still enforces
+// its independently anchored dispatch deadline and the original runtime grant.
+function execStartUs(claimMs) {
+  if (![SHORT_CLAIM_MS, CLAIM_MS].includes(claimMs)) throw new Error('WORKER_NATIVE_REQUEST_INVALID');
+  return claimMs * 1000;
+}
+
+function workerExecStartUs(request) {
+  return execStartUs(Number((BigInt(request.entryUntilMonotonicUs) - BigInt(request.dispatchMonotonicUs)) / 1000n));
 }
 
 // A timer wakes the caller, while the sampled clock decides whether an ACK
@@ -62,4 +74,4 @@ async function confirmSubmission({ command, args, signal, clock, dispatch, fresh
   }
 }
 
-module.exports = { ACK_MS, CLAIM_MS, EVIDENCE_MS, SUBMIT_MS, ENTRY_OBSERVATION_MS, STARTUP_MS, REGISTRATION_RESERVE_MS, BIND_MS, claimWindowMs, confirmSubmission };
+module.exports = { ACK_MS, CLAIM_MS, EVIDENCE_MS, SUBMIT_MS, ENTRY_OBSERVATION_MS, STARTUP_MS, REGISTRATION_RESERVE_MS, BIND_MS, SOCKET_MS, claimWindowMs, execStartUs, workerExecStartUs, confirmSubmission };

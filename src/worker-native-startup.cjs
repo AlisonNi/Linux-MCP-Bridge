@@ -1,5 +1,5 @@
 'use strict';
-const { SUBMIT_MS, EVIDENCE_MS, ENTRY_OBSERVATION_MS, STARTUP_MS, REGISTRATION_RESERVE_MS, BIND_MS, claimWindowMs } = require('./worker-startup-budget.cjs');
+const { SUBMIT_MS, EVIDENCE_MS, ENTRY_OBSERVATION_MS, STARTUP_MS, REGISTRATION_RESERVE_MS, BIND_MS, SOCKET_MS, claimWindowMs } = require('./worker-startup-budget.cjs');
 const { workspaceWorkerAllowed } = require('./public.cjs');
 // Explicit local composition through registration only. No CLI, native executor,
 // READY, admission or implicit cleanup of uncertain submissions.
@@ -107,13 +107,24 @@ function createNativeStartup({ registry, driver, command, registrationPolicy = L
         } finally { clearTimeout(timer); }
       }
       async function entered(role) {
-        let socketIdentity;
         // A queued manager job is not a running identity. Wait only for private
         // evidence; never submit another command to retry startup.
         const request = await registry.read('native-' + role + '-request.json');
         const claimDeadline = role === 'worker' ? BigInt(request.entryUntilMonotonicUs) : BigInt(request.dispatch.monotonicUs) +
           BigInt(claimWindowMs(nativeLaunchBudget(owner.clockAnchor, context, request.dispatch).remainingMs)) * 1000n;
         const cutoff = claimDeadline + BigInt(EVIDENCE_MS) * 1000n;
+        const requestHash = hash(request);
+        while (true) {
+          await check();
+          const evidence = await registry.read('native-' + role + '-entered.json');
+          if (evidence && evidence.version === 1 && evidence.requestHash === requestHash &&
+              process.hrtime.bigint() / 1000n < cutoff) return;
+          if (process.hrtime.bigint() / 1000n >= cutoff) fail();
+          await new Promise(resolve => setTimeout(resolve, 10));
+        }
+      }
+      async function socketReady(role) {
+        let socketIdentity;
         while (true) {
           await check();
           try {
@@ -122,9 +133,8 @@ function createNativeStartup({ registry, driver, command, registrationPolicy = L
             const identity = { dev: String(s.dev), ino: String(s.ino) };
             if (socketIdentity && !same(identity, socketIdentity)) fail(); socketIdentity = identity;
             // listen() precedes chmod(600); that transient inode is not ready.
-            if ((s.mode & 0o777) === 0o600 && process.hrtime.bigint() / 1000n < cutoff) return;
+            if ((s.mode & 0o777) === 0o600) return;
           } catch (e) { if (e.code !== 'ENOENT') throw e; }
-          if (process.hrtime.bigint() / 1000n >= cutoff) fail();
           await new Promise(resolve => setTimeout(resolve, 10));
         }
       }
@@ -166,6 +176,7 @@ function createNativeStartup({ registry, driver, command, registrationPolicy = L
           queued[role] = true;
           if (abortPermit) require('./worker-native-startup-abort.cjs').registerStartupAbortTarget(abortPermit, role, entries[role]);
           stage = 'entry-' + role; await bounded(() => entered(role), ENTRY_OBSERVATION_MS);
+          stage = 'socket-' + role; await bounded(() => socketReady(role), SOCKET_MS);
           if (role === 'worker') {
             stage = 'worker-readiness'; bound.worker = 'unknown';
             const ready = await bounded(() => createNativeWorkerReadiness({ registry, driver }).probe(), BIND_MS);

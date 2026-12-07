@@ -13,6 +13,7 @@ const { LIMITS } = require('./worker-systemd-policy.cjs');
 const execute = promisify(execFile);
 const drivers = new WeakSet(), nativeDrivers = new WeakMap(), exitInspectors = new WeakMap();
 const EXTRA = ['Transient', 'SendSIGKILL', 'UMask'];
+const { workerExecStartUs } = require('./worker-startup-budget.cjs');
 const STAGED = ['Type', 'NotifyAccess', 'TimeoutStartUSec'];
 const ACTIVATION = ['SubState', 'InactiveExitTimestampMonotonic', 'ActiveEnterTimestampMonotonic'];
 const REASONS = ['stop', 'panic', 'expired', 'revoked', 'controller-exit'];
@@ -294,7 +295,7 @@ function createSystemdInstanceDriver({ registry, allowStop = false, guardSelfObs
             inside(own.managerPath, before.ControlGroup) || inside(before.ControlGroup, own.managerPath) ||
             !['systemd-v1', 'unified-v2'].includes(own.managerHierarchy) ||
             parseSystemdDurationUs(before.RuntimeMaxUSec) !== BigInt(initial.spec.runtimeMaxUs) ||
-            parseSystemdDurationUs(before.TimeoutStartUSec) > 1500000n) fail('WORKER_SYSTEMD_DISCOVERY_IDENTITY_UNVERIFIED');
+            parseSystemdDurationUs(before.TimeoutStartUSec) !== BigInt(workerExecStartUs(initial.spec))) fail('WORKER_SYSTEMD_DISCOVERY_IDENTITY_UNVERIFIED');
         const observed = { unit: expected.unit, invocationId: before.InvocationID, processIdentity: expected.processIdentity,
           controlGroup: before.ControlGroup, managerHierarchy: own.managerHierarchy, killMode: 'control-group' };
         if (!await processAlive(observed, check) || await groupEmpty(observed, check)) fail('WORKER_SYSTEMD_DISCOVERY_PROCESS_UNVERIFIED');

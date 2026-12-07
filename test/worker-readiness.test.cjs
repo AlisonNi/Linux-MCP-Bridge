@@ -78,3 +78,9 @@ test('worker readiness: late RPC cannot bind or resume a failed transaction', as
   assert.equal((await f.registry.inspect()).entries[0].state, 'reserved');
   await assert.rejects(createNativeWorkerReadiness({ registry: f.registry, driver: f.driver }).probe(), /EEXIST/);
 });
+
+test('reserved discovery rejects an exec start timeout different from the original claim policy', async t => {
+  const f = await fixture(t);
+  f.props.TimeoutStartUSec = '1500ms';
+  await assert.rejects(f.driver.discoverWorker(), /IDENTITY_UNVERIFIED/);
+});

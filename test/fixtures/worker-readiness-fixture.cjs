@@ -56,7 +56,7 @@ async function fixture(t, hierarchy = 'unified-v2', runtimeMaxUs = null) {
     InvocationID: crypto.randomBytes(16).toString('hex'), ControlGroup: group, KillMode: 'control-group', Restart: 'no',
     UnitFileState: 'transient', BindsTo: '', PartOf: '', Requires: 'basic.target', NoNewPrivileges: 'yes',
     TimeoutStopUSec: '15s', RuntimeMaxUSec: spec.runtimeMaxUs + 'us', Transient: 'yes', SendSIGKILL: 'yes', UMask: '0077',
-    Type: 'exec', NotifyAccess: 'none', TimeoutStartUSec: '1500ms', SubState: 'running',
+    Type: 'exec', NotifyAccess: 'none', TimeoutStartUSec: require('../../src/worker-startup-budget.cjs').workerExecStartUs(spec) + 'us', SubState: 'running',
     InactiveExitTimestampMonotonic: spec.dispatchMonotonicUs,
     ActiveEnterTimestampMonotonic: (BigInt(spec.dispatchMonotonicUs) + 1000n).toString() };
   const f = { registry, root, directory, context, workspace, entry, props, calls: [], afterQuery: null,

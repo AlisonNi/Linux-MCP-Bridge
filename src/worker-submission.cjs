@@ -14,7 +14,7 @@ const { registrationMode } = require('./worker-registration-policy.cjs');
 const { isPausedStateReader, matchesPausedStateReader } = require('./worker-registration-state.cjs');
 const { loadPrototype, processIdentity } = require('./worker-prototype.cjs');
 const { authorizationFingerprint } = require('./worker-guard.cjs');
-const { claimWindowMs, confirmSubmission } = require('./worker-startup-budget.cjs');
+const { claimWindowMs, workerExecStartUs, confirmSubmission } = require('./worker-startup-budget.cjs');
 const ENTRY = path.join(__dirname, 'worker-native-worker.cjs');
 const UNPARSED_BINDING_LEASE = Symbol('unparsed-private-binding-lease');
 const REQUEST = 'native-worker-request.json', OUTCOME = 'native-worker-outcome.json', ENTERED = 'native-worker-entered.json';
@@ -28,6 +28,24 @@ async function once(registry, name, value, beforeWrite) {
   finally { await file?.close(); }
   const dir = await fs.open(registry.directory, constants.O_RDONLY | constants.O_DIRECTORY);
   try { await dir.sync(); } finally { await dir.close(); }
+}
+// The parent polls this record before the socket exists. Publish complete JSON
+// under a one-shot claim, and recheck the dispatch deadline before publication.
+async function publishNativeEntered(registry, role, value, checkClock) {
+  await registry.check();
+  const target = path.join(registry.directory, 'native-' + role + '-entered.json');
+  const temp = target + '.' + crypto.randomUUID();
+  await fs.mkdir(target + '.claim', { mode: 0o700 });
+  let file;
+  try {
+    try { await fs.lstat(target); fail('ENTRY_EXPIRED_OR_CHANGED'); } catch (error) { if (error.code !== 'ENOENT') throw error; }
+    file = await fs.open(temp, 'wx', 0o600);
+    await file.writeFile(JSON.stringify(value)); await file.sync(); await file.close(); file = null;
+    await registry.check(); checkClock();
+    await fs.rename(temp, target);
+    const dir = await fs.open(registry.directory, constants.O_RDONLY | constants.O_DIRECTORY);
+    try { await dir.sync(); } finally { await dir.close(); }
+  } finally { await file?.close(); await fs.unlink(temp).catch(error => { if (error.code !== 'ENOENT') throw error; }); }
 }
 function budget(anchor, context, now) {
   // Reuse strict anchor validation; never create a replacement for a missing original anchor.
@@ -134,7 +152,7 @@ function validatePlan(plan, registry, state) {
 function nativeWorkerCommandArgs(spec, directory) {
   // CLI setters use Sec names in v245, while systemctl show exposes USec properties.
   const props = ['Type=exec', 'KillMode=control-group', 'SendSIGKILL=yes', 'Restart=no', 'UMask=0077', 'NoNewPrivileges=yes',
-    'TimeoutStartSec=1500ms', 'TimeoutStopSec=15s', 'RuntimeMaxSec=' + spec.runtimeMaxUs + 'us',
+    'TimeoutStartSec=' + workerExecStartUs(spec) + 'us', 'TimeoutStopSec=15s', 'RuntimeMaxSec=' + spec.runtimeMaxUs + 'us',
     'WorkingDirectory=' + directory, 'Environment=PATH=/usr/bin:/bin',
     'UnsetEnvironment=NODE_OPTIONS NODE_PATH LD_PRELOAD LD_LIBRARY_PATH BASH_ENV ENV'];
   return ['--user', '--collect', '--no-ask-password', '--no-block', '--unit=' + spec.unit,
@@ -217,17 +235,17 @@ async function claimNativeWorker(registry, clock = sampleClock) {
   const state = await scope(registry), spec = await registry.read(REQUEST);
   validateRequest(spec, state, registry);
   const claimMs = Number((BigInt(spec.entryUntilMonotonicUs) - BigInt(spec.dispatchMonotonicUs)) / 1000n);
-  function checkClock() {
+  function checkClock(claiming = true) {
     const now = clock(), b = budget(state.owner.clockAnchor, registry.context, now);
-    if (now.wallMs < spec.dispatchWallMs || now.wallMs >= spec.dispatchWallMs + claimMs ||
-        b.mono < BigInt(spec.dispatchMonotonicUs) || b.mono >= BigInt(spec.entryUntilMonotonicUs)) fail('ENTRY_EXPIRED_OR_CHANGED');
+    if (now.wallMs < spec.dispatchWallMs || b.mono < BigInt(spec.dispatchMonotonicUs) ||
+        claiming && (now.wallMs >= spec.dispatchWallMs + claimMs || b.mono >= BigInt(spec.entryUntilMonotonicUs))) fail('ENTRY_EXPIRED_OR_CHANGED');
     if (BigInt(spec.entryUntilMonotonicUs) + BigInt(spec.runtimeMaxUs) > b.cutoff) fail('REQUEST_INVALID');
   }
-  async function verifyEvidence() {
+  async function verifyEvidence(claiming = true) {
     if (!same(await registry.read(REQUEST), spec)) fail('ENTRY_EXPIRED_OR_CHANGED');
     const outcome = await registry.read(OUTCOME);
     if (outcome && (outcome.status !== 'queued' || outcome.requestHash !== hash(spec))) fail('SUBMISSION_UNVERIFIED');
-    checkClock();
+    checkClock(claiming);
   }
   const grantAtDispatch = budget(state.owner.clockAnchor, registry.context,
     { wallMs: spec.dispatchWallMs, monotonicUs: spec.dispatchMonotonicUs });
@@ -239,11 +257,11 @@ async function claimNativeWorker(registry, clock = sampleClock) {
     const current = await scope(registry);
     if (!same(current.owner, state.owner) || !same(current.status, state.status) ||
         !same(current.entry, state.entry)) fail('ENTRY_EXPIRED_OR_CHANGED');
-    await verifyEvidence();
+    await verifyEvidence(false);
   };
   const identity = await processIdentity();
   if (identity.pid === state.owner.owner.pid) fail('ENTRY_OWNER_COLLISION');
-  await once(registry, ENTERED, { version: 1, requestHash: hash(spec),
+  await publishNativeEntered(registry, 'worker', { version: 1, requestHash: hash(spec),
     processIdentity: { pid: identity.pid, bootId: identity.bootId, startTime: identity.startTime } }, checkClock);
   return { spec, workspace: state.workspace, check, remaining: () => budget(state.owner.clockAnchor, registry.context, clock()).remainingMs };
 }
@@ -263,4 +281,4 @@ async function inspectNativeWorkerStart(registry, { allowBound = false } = {}) {
       state.entry.state === 'bound' && !same(state.entry.observed.processIdentity, entered.processIdentity)) fail('DISCOVERY_PROCESS_CHANGED');
   return { ...state, spec, outcome, entered, requestHash: hash(spec) };
 }
-module.exports = { UNPARSED_BINDING_LEASE, nativeLaunchScope: scope, nativeLaunchBudget: budget, nativeWorkerCommandArgs, createNativeWorkerSubmitter, openNativeWorkerState, claimNativeWorker, inspectNativeWorkerStart };
+module.exports = { publishNativeEntered, UNPARSED_BINDING_LEASE, nativeLaunchScope: scope, nativeLaunchBudget: budget, nativeWorkerCommandArgs, createNativeWorkerSubmitter, openNativeWorkerState, claimNativeWorker, inspectNativeWorkerStart };
