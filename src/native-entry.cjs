@@ -984,7 +984,11 @@ async function inspectNativeEntryEvidence({ entryDir, configPath, port, captureP
   const backendExecutionVerified = mcpAudit.runCommandJobIds.every(id => workerAudit.commandStartedJobIds.includes(id));
   const submissionJournalConsistent = commandSubmissionsCount >= mcpAudit.runCommandJobIds.length;
   const archiveLockReleasedIfClosed = inspected.state !== 'closed' || archiveLockPresent === false;
-  const closedReceiptVerifiedIfClosed = inspected.state !== 'closed' || closedReceipt.ownerOutcome?.phase === 'closed';
+  const closedReceiptVerifiedIfClosed = inspected.state !== 'closed' ||
+    (closedReceipt.present && closedReceipt.ownerOutcome?.phase === 'closed' &&
+      same(closedReceipt.ownerOutcome, inspected.ownerOutcome));
+  const terminalCleanupVerifiedIfClosed = inspected.state !== 'closed' ||
+    inspected.ownerOutcome?.terminalCleanupVerified === true;
 
   const report = {
     evidence: 'native-entry-evidence-v1',
@@ -1025,6 +1029,7 @@ async function inspectNativeEntryEvidence({ entryDir, configPath, port, captureP
       submissionJournalConsistent,
       archiveLockReleasedIfClosed,
       closedReceiptVerifiedIfClosed,
+      terminalCleanupVerifiedIfClosed,
       ...(protocolSnapshot ? {
         protocolCaptureVerified: protocolSnapshot.connectionInfoCall.isError === false &&
           !!protocolSnapshot.connectionInfoCall.metaLocalbridge?.requestId &&

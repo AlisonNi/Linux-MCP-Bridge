@@ -618,6 +618,7 @@ test('P4 Native evidence bundle: live/archive --capture-protocol, backend execut
   assert.equal(archEv.checks.submissionJournalConsistent, true);
   assert.equal(archEv.checks.archiveLockReleasedIfClosed, true);
   assert.equal(archEv.checks.closedReceiptVerifiedIfClosed, true);
+  assert.equal(archEv.checks.terminalCleanupVerifiedIfClosed, true);
   assert.deepEqual(archEv.mcpAudit.runCommandJobIds, [job.jobId]);
   assert.deepEqual(archEv.workerAudit.commandStartedJobIds, [job.jobId]);
   assert.equal(archEv.closedReceipt.handoffs.length, 1);

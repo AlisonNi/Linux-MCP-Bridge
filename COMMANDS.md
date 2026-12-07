@@ -172,7 +172,7 @@ LOCALBRIDGE_WORKER_BACKEND=0 ./scripts/lb start
 从客户端调用 `connection_info`，确认 `commandPersistence=memory`。对已运行的服务，先用 `lb status` 检查实例，再在授权维护窗口处理需要切换的实例。
 
 - **实验性 Prototype Worker 接入（`src/worker-backend-optin.cjs`）**：仅在非公网模式下同时设置 `LOCALBRIDGE_WORKER_BACKEND=1`、`LOCALBRIDGE_WORKER_BACKEND_ACK=I_UNDERSTAND_EXPLICIT_WORKER_BACKEND_OPT_IN` 及 4 项绑定参数（`LOCALBRIDGE_WORKER_CONFIG_PATH` / `LOCALBRIDGE_WORKER_SOCKET_PATH` / `LOCALBRIDGE_WORKER_RUNTIME_ID` / `LOCALBRIDGE_WORKER_UNTIL`）时生效，任意校验失败均 fail-closed，不静默回退。
-- **Native Worker 受管回环入口（`scripts/lb native-*`）**：0.6.0 的生产级显式 opt-in 支持 Linux 用户级 systemd 三角色、单工作区与回环 Streamable HTTP。产品发布由 owner 授权，运行与取证字段 `admitted=false`、`deploymentReady=false` 沿用原约束。使用非 root Linux 用户、Node.js 24 或以上和 bubblewrap，首次构建通知组件需本地 C 编译器。选用已启用且获授权的工作区，命令使用沙箱，宿主 Shell 和桌面权限关闭。启动前确认所选端口可用。若指定自定义 `--entry-dir`，后续管理命令沿用该路径，接受 `--config` 的查询也沿用原配置。
+- **Native Worker 受管回环入口（`scripts/lb native-*`）**：0.6.0 开发候选的显式 opt-in 支持 Linux 用户级 systemd 三角色、单工作区与回环 Streamable HTTP。产品发布由 owner 授权，运行与取证字段 `admitted=false`、`deploymentReady=false` 沿用原约束。使用非 root Linux 用户、Node.js 24 或以上和 bubblewrap，首次构建通知组件需本地 C 编译器。选用已启用且获授权的工作区，命令使用沙箱，宿主 Shell 和桌面权限关闭。启动前确认所选端口可用。若指定自定义 `--entry-dir`，后续管理命令沿用该路径，接受 `--config` 的查询也沿用原配置。
 
 ```bash
 # 1. 在私有 0700 目录构建/核验 READY=1 通知组件（首次构建，后续幂等校验）
@@ -204,11 +204,13 @@ native_job_id='替换为原 jobId'
 
 `native-start` 保持前台运行。在另一个终端查询状态，确认 `ready` 后才配置客户端。完整 URL 只在私有终端读取。客户端的 `connection_info` 应显示 `commandPersistence=worker-native` 和 `commandBackend.kind=native-worker-mcp-v1`。
 
+安装或升级时，在单独目录准备候选源码和锁定依赖，确认受管安装的所有祖先、启动器、Node.js 和依赖符合 Runtime Trust。先核对旧实例的关闭回执，再从新安装目录显式启动。保留原入口状态及作业归档供回退和对账。
+
 维护前暂缓新作业，通过 `native-status` 记录原 Worker 和截止时间，通过客户端 `list_commands` 记录仍在运行的 jobId。执行 `native-handoff` 后，确认 `ready`、同端口和原 Worker，以新 MCP 会话查原 jobId。正常停机用 `native-stop`，并核对 `state=closed`、`ownerOutcome.terminalCleanupVerified=true` 和已发布关闭回执。遇到需紧急停机的运行状态用 `native-panic`，同样核对终态。
 
 遇到 `unverified`、owner 失联或关闭收据缺失时，冻结新作业并保存 `native-status` 和脱敏 `native-evidence`。涉及可能已提交的维护动作时，保留原 `operationId` 供 owner 对账。核实原代次已关闭后，才允许通过 `native-jobs`、`native-job` 或回环 `native-archive-mcp` 查询有授权的原作业和归档。切回普通 Jobs 时先完成上述关闭核对，再按本节的默认命令显式启动。恢复查询使用原 jobId，未确认执行结果保持未核实。
 
-`native-evidence` 的 `verified=true` 要求入口为 `ready` 或 `closed` 且适用检查通过。网页执行证据需要用网页实际返回的 `jobId` 对账。空作业清单只能证明本次未观察到作业。
+`native-evidence` 的 `verified=true` 要求入口为 `ready` 或 `closed` 且适用检查通过。关闭态还要求独立读取到的回执与 owner 已验证结果一致，并明确记录 `terminalCleanupVerified=true`。缺少此字段的历史回执仍可按原规则检查归档授权。网页执行证据需要用网页实际返回的 `jobId` 对账。空作业清单只能证明本次未观察到作业。
 
 ### Native HTTPS 入口
 
