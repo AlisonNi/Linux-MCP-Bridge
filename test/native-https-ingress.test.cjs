@@ -511,3 +511,26 @@ test('missing local state is no proof of route revocation', async t => {
     state: 'none', routeRevoked: false, cleanup: { state: 'not-observed' }
   });
 });
+
+test('a valid replacement MCP proof arriving after grace cannot keep the route', async t => {
+  const { start, advance, entryState, configPath, fakeTs } = await ingressFixture(t);
+  let late = false;
+  const [workspace] = await require('../src/config.cjs').loadConfig(configPath);
+  const handle = await start({ probeHealth: async (_port, nonce) => {
+    if (late) advance(2);
+    const proof = require('../src/worker-product-wire.cjs').ingressProof(workspace, nonce,
+      entryState.workerRuntimeInstanceId, entryState.generation, entryState.mcpRuntimeInstanceId);
+    return { ok: true, status: 'development', proof };
+  } });
+  entryState.state = 'maintaining';
+  await handle.checkLifecycle();
+  advance(9999);
+  entryState.state = 'ready';
+  entryState.mcpRuntimeInstanceId = 'mcp-2';
+  late = true;
+  await handle.checkLifecycle();
+  assert.equal(fakeTs.isIsolatedActive(), false);
+  const closed = await handle.waitUntilStopped();
+  assert.equal(closed.stopReason, 'native-entry-unavailable');
+  assert.equal(closed.cleanup.externalReachability, 'unverified');
+});

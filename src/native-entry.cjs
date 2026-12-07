@@ -256,6 +256,40 @@ async function pollOperation(client, operationId, initial, waitMs) {
   return result;
 }
 
+async function verifyNativeWorkspace({ configPath, entryDir, workspaceId, transportDirectory }) {
+  const workspaces = await loadConfig(configPath, { allowSharedWorkspace: true });
+  const workspace = workspaces.find(w => w.id === workspaceId);
+  if (!workspaceWorkerAllowed(workspace))
+    fail('NATIVE_ENTRY_WORKSPACE_REFUSED');
+  if (inside(workspace.root, entryDir) || inside(entryDir, workspace.root) ||
+      inside(workspace.root, transportDirectory) || inside(entryDir, transportDirectory))
+    fail('NATIVE_ENTRY_LOCATION_REFUSED');
+
+  await verifyReadyTransportArtifacts(transportDirectory);
+  return workspace;
+}
+
+async function preflightNativeEntry({ configPath, entryDir, workspaceId, transportDirectory } = {}) {
+  if (process.platform !== 'linux' || process.getuid() === 0) fail('NATIVE_ENTRY_NON_ROOT_LINUX_REQUIRED');
+  if (Number(process.versions.node.split('.')[0]) < 24) fail('NATIVE_ENTRY_NODE_VERSION_UNSUPPORTED');
+  if (!canonicalPath(configPath) || !canonicalPath(entryDir) || !canonicalPath(transportDirectory) ||
+      typeof workspaceId !== 'string' || !/^[a-zA-Z0-9_-]{1,80}$/.test(workspaceId))
+    fail('NATIVE_ENTRY_INPUT_INVALID');
+  const workspace = await verifyNativeWorkspace({ configPath, entryDir, workspaceId, transportDirectory });
+  const scope = await captureWorkspace(workspace);
+  if (workspace.filesystemTrust) await scope.verifyAcl();
+  if (workspace.commands) {
+    const bwrap = require('./jobs.cjs').findBwrap();
+    if (!bwrap) fail('NATIVE_ENTRY_BUBBLEWRAP_MISSING');
+    await fs.access(bwrap, require('node:fs').constants.X_OK).catch(() => fail('NATIVE_ENTRY_BUBBLEWRAP_MISSING'));
+  }
+  const existing = await inspectNativeEntry({ entryDir, configPath });
+  if (!['none', 'closed'].includes(existing.state)) fail('NATIVE_ENTRY_CONFLICT');
+  return { state: 'preflight-verified', architecture: process.arch,
+    node: process.versions.node, workspaceMode: workspace.filesystemTrust?.mode || 'private',
+    bubblewrap: workspace.commands ? 'executable' : 'not-required' };
+}
+
 async function startNativeEntry({ entryDir, configPath, workspaceId, transportDirectory, durationMs = DEFAULT_DURATION_MS,
   port: requestedPort = 0, ack, publicMode = false } = {}, { bindManager, publishReady = () => {}, probeHealth = defaultProbeHealth } = {}) {
   if (publicMode) fail('NATIVE_ENTRY_PUBLIC_REFUSED');
@@ -274,15 +308,7 @@ async function startNativeEntry({ entryDir, configPath, workspaceId, transportDi
     fail('NATIVE_ENTRY_CONFLICT', { existingState: existing.state });
   }
 
-  const workspaces = await loadConfig(configPath, { allowSharedWorkspace: true });
-  const workspace = workspaces.find(w => w.id === workspaceId);
-  if (!workspaceWorkerAllowed(workspace))
-    fail('NATIVE_ENTRY_WORKSPACE_REFUSED');
-  if (inside(workspace.root, entryDir) || inside(entryDir, workspace.root) ||
-      inside(workspace.root, transportDirectory) || inside(entryDir, transportDirectory))
-    fail('NATIVE_ENTRY_LOCATION_REFUSED');
-
-  await verifyReadyTransportArtifacts(transportDirectory);
+  const workspace = await verifyNativeWorkspace({ configPath, entryDir, workspaceId, transportDirectory });
   const workspaceScope = await captureWorkspace(workspace);
   const sharedScope = workspace.filesystemTrust ? workspaceScope : null;
   const rootStat = await fs.stat(workspace.root);
@@ -926,6 +952,16 @@ async function captureLocalMcpProtocol({ endpointUrl, probePath, timeoutMs = 100
   }
 }
 
+function nativeClosedEvidenceChecks(inspected, receipt) {
+  return {
+    closedReceiptVerifiedIfClosed: inspected.state !== 'closed' ||
+      (receipt.present === true && receipt.ownerOutcome?.phase === 'closed' &&
+        same(receipt.ownerOutcome, inspected.ownerOutcome)),
+    terminalCleanupVerifiedIfClosed: inspected.state !== 'closed' ||
+      inspected.ownerOutcome?.terminalCleanupVerified === true
+  };
+}
+
 async function inspectNativeEntryEvidence({ entryDir, configPath, port, captureProtocol = false,
   probePath = '__native_missing_probe__.txt' } = {},
   { fetchImpl = globalThis.fetch, probeHealthStatus = defaultProbeHealthStatus } = {}) {
@@ -984,11 +1020,7 @@ async function inspectNativeEntryEvidence({ entryDir, configPath, port, captureP
   const backendExecutionVerified = mcpAudit.runCommandJobIds.every(id => workerAudit.commandStartedJobIds.includes(id));
   const submissionJournalConsistent = commandSubmissionsCount >= mcpAudit.runCommandJobIds.length;
   const archiveLockReleasedIfClosed = inspected.state !== 'closed' || archiveLockPresent === false;
-  const closedReceiptVerifiedIfClosed = inspected.state !== 'closed' ||
-    (closedReceipt.present && closedReceipt.ownerOutcome?.phase === 'closed' &&
-      same(closedReceipt.ownerOutcome, inspected.ownerOutcome));
-  const terminalCleanupVerifiedIfClosed = inspected.state !== 'closed' ||
-    inspected.ownerOutcome?.terminalCleanupVerified === true;
+  const closedChecks = nativeClosedEvidenceChecks(inspected, closedReceipt);
 
   const report = {
     evidence: 'native-entry-evidence-v1',
@@ -1028,8 +1060,7 @@ async function inspectNativeEntryEvidence({ entryDir, configPath, port, captureP
       backendExecutionVerified,
       submissionJournalConsistent,
       archiveLockReleasedIfClosed,
-      closedReceiptVerifiedIfClosed,
-      terminalCleanupVerifiedIfClosed,
+      ...closedChecks,
       ...(protocolSnapshot ? {
         protocolCaptureVerified: protocolSnapshot.connectionInfoCall.isError === false &&
           !!protocolSnapshot.connectionInfoCall.metaLocalbridge?.requestId &&
@@ -1050,7 +1081,7 @@ async function inspectNativeEntryEvidence({ entryDir, configPath, port, captureP
 
 module.exports = {
   NATIVE_ENTRY_ACK, STATUS_FILE, BOUNDARY,
-  inspectNativeEntry, startNativeEntry, stopNativeEntry, handoffNativeEntry, restartNativeEntry,
+  inspectNativeEntry, preflightNativeEntry, startNativeEntry, stopNativeEntry, handoffNativeEntry, restartNativeEntry,
   listNativeEntryJobs, readNativeEntryJob,
-  prepareNativeTransport, serveNativeEntryArchive, resolveNativeEntryUrl, inspectNativeEntryEvidence
+  prepareNativeTransport, serveNativeEntryArchive, resolveNativeEntryUrl, inspectNativeEntryEvidence, nativeClosedEvidenceChecks
 };

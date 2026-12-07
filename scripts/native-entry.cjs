@@ -9,7 +9,7 @@ const { defaultConfigPath } = require('../src/config.cjs');
 const { createSystemdInstanceDriver } = require('../src/worker-systemd.cjs');
 const {
   NATIVE_ENTRY_ACK, BOUNDARY,
-  inspectNativeEntry, startNativeEntry, stopNativeEntry, handoffNativeEntry, restartNativeEntry,
+  inspectNativeEntry, preflightNativeEntry, startNativeEntry, stopNativeEntry, handoffNativeEntry, restartNativeEntry,
   listNativeEntryJobs, readNativeEntryJob,
   prepareNativeTransport, serveNativeEntryArchive, resolveNativeEntryUrl, inspectNativeEntryEvidence
 } = require('../src/native-entry.cjs');
@@ -18,6 +18,7 @@ const fail = code => { throw Object.assign(new Error(code), { code }); };
 const USAGE = [
   'Usage:',
   '  scripts/lb native-build-transport <abs-dir>',
+  '  scripts/lb native-check --workspace <id> --transport-dir <abs-dir> [--config <abs-file>] [--entry-dir <abs-dir>]',
   '  scripts/lb native-start --workspace <id> --transport-dir <abs-dir> --ack ' + NATIVE_ENTRY_ACK + ' [--config <abs-file>] [--entry-dir <abs-dir>] [--port <0..65535>] [--duration-ms <ms>]',
   '  scripts/lb native-status [--entry-dir <abs-dir>] [--config <abs-file>]',
   '  scripts/lb native-url [--entry-dir <abs-dir>] [--config <abs-file>] [--port <1..65535>] [--origin <https://host>]',
@@ -78,6 +79,25 @@ async function runCli(argv, { bindManager = defaultBindManager, publishReady, si
   if (sub === 'build-transport') {
     if (rest.length !== 1 || !rest[0] || rest[0].startsWith('--')) fail('NATIVE_ENTRY_OPTIONS_REFUSED');
     return prepareNativeTransport({ transportDirectory: rest[0] });
+  }
+  if (sub === 'check') {
+    const flags = parseFlags(rest, ['--workspace', '--transport-dir', '--config', '--entry-dir']);
+    await require('../src/public.cjs').assertRuntimeTrust();
+    const result = await preflightNativeEntry({
+      workspaceId: flags.get('--workspace'),
+      transportDirectory: flags.get('--transport-dir'),
+      configPath: flags.get('--config') || process.env.LOCALBRIDGE_CONFIG_PATH || defaultConfigPath(),
+      entryDir: flags.get('--entry-dir') || defaultEntryDir()
+    });
+    const uid = process.getuid();
+    const manager = await promisify(execFile)('/usr/bin/systemctl', ['--user', 'show', '-p', 'Version'], {
+      timeout: 2000, maxBuffer: 4096, encoding: 'utf8',
+      env: { PATH: '/usr/bin:/bin', XDG_RUNTIME_DIR: '/run/user/' + uid,
+        DBUS_SESSION_BUS_ADDRESS: 'unix:path=/run/user/' + uid + '/bus' }
+    }).catch(() => fail('NATIVE_ENTRY_MANAGER_UNAVAILABLE'));
+    const version = /^Version=([0-9][A-Za-z0-9.+~_-]*)$/m.exec(manager.stdout)?.[1];
+    if (!version) fail('NATIVE_ENTRY_MANAGER_UNAVAILABLE');
+    return { ...result, systemdUserManager: version };
   }
   if (sub === 'status') {
     const flags = parseFlags(rest, ['--entry-dir', '--config']);

@@ -177,6 +177,8 @@ LOCALBRIDGE_WORKER_BACKEND=0 ./scripts/lb start
 ```bash
 # 1. 在私有 0700 目录构建/核验 READY=1 通知组件（首次构建，后续幂等校验）
 ./scripts/lb native-build-transport "$HOME/.local/state/localbridge-linux/ready-transport"
+./scripts/lb native-check --workspace <ID> \
+  --transport-dir "$HOME/.local/state/localbridge-linux/ready-transport"
 
 # 2. 启动受管 Native Worker 会话（可选 --port 指定回环端口，默认 0 随机端口；--duration-ms 为 10000..1800000）
 native_workspace_id='替换为实际工作区 ID'
@@ -237,7 +239,7 @@ native_job_id='替换为原 jobId'
 
 显式使用 Funnel 时默认端口为 8443，也支持 10000。即使端口不同，只要目标 daemon 已有 Serve 或 Funnel 配置，入口就返回 `NATIVE_HTTPS_INGRESS_DAEMON_NOT_IDLE`。业务 443 Funnel 与 Native HTTPS 分别使用独立 daemon。需要同一 daemon 时，先在获授权的维护窗口核实原路由已撤销，再启动下一条入口。
 
-正常交接期间，入口最多容忍 10 秒已核实的维护状态，保留原 HTTPS 路由。MCP 子进程替换期间客户端可能需要重新连接。执行结果不确定时用原 jobId 查询，避免重放。在线入口在工作区撤权、owner 失联、绑定改变或租期截止时撤销路由，租期取原 Worker 截止时间与 `--max-duration-ms` 中较早者（上限 30 分钟）。收尾时先用 `native-https-stop` 核对 `routeRevoked=true`，再按需 `native-stop`。原 Worker 已核实关闭后，可以启动 `native-archive-mcp`，再用 `native-https-ingress --archive-mode` 建立有独立租期的只读归档入口。旧版本写入的 HTTPS 状态缺少进程身份时，使用原前台终端退出其进程。
+正常交接期间，入口最多容忍 10 秒已核实的维护状态。新 MCP 身份挑战和原 daemon 路由核验均须在该窗口内完成。连接中断后，客户端使用同一 HTTPS origin 和原工作区授权创建新 Streamable HTTP 会话，重新执行 initialize 和 tools/list，再以原 jobId 查询作业，避免重放。在线入口在工作区撤权、owner 失联、绑定改变或租期截止时撤销路由，租期取原 Worker 截止时间与 `--max-duration-ms` 中较早者（上限 30 分钟）。收尾时先用 `native-https-stop` 核对 `routeRevoked=true`，再按需 `native-stop`。状态中的 `cleanup.scope=local-daemon` 仅记录本地配置清除的证据。Serve 需从独立 Tailnet 客户端复核，Funnel 需从 Tailnet 外网络复核。保留 `cleanup-warning` 及 daemon 租约证据，避免使用全局 reset。原 Worker 已核实关闭后，可以启动 `native-archive-mcp`，再用 `native-https-ingress --archive-mode` 建立有独立租期的只读归档入口。旧版本写入的 HTTPS 状态缺少进程身份时，使用原前台终端退出其进程。
 
 省略 `--transport` 时使用 Tailnet 内的 Serve。使用公网 Funnel 须显式指定 `--transport funnel` 并确认公网访问范围。两种方式都要求专用私有 daemon，发现其他路由时拒绝启动。受管启动先检查 Runtime，入口再验证原 MCP 后端的身份挑战。
 
@@ -262,3 +264,5 @@ native_job_id='替换为原 jobId'
 Trusted Group 的根层文件通过同文件系统的私有暂存目录发布。服务用户须能在工作区的受保护父目录创建该暂存目录。创建采用原子排他发布，并要求 `expectedVersion=new`。同名文件返回 `STALE_FILE`，MCP 不覆盖现有文件。Linux 协作用户可直接编辑现有文件，LocalBridge 不为外部编辑器提供跨进程原子 CAS。子目录继承 GID 和 Default ACL，当前 MCP 文件操作范围为根层。共享命令、Git、构建和递归共享写入尚未开放。进程继续使用 `UMask=0077`。
 
 把移除组成员视为部署撤权操作。除修改本地授权外，还要核对旧服务、受管作业和协作者的存量进程，避免旧 Linux 凭据继续持有组权限。
+
+`native-check` 只读检查候选 Runtime、工作区权限与 ACL、已构建通知组件、命令工作区的 bubblewrap 可执行文件、入口状态和实际用户 manager。bubblewrap 的运行隔离能力仍须通过实际作业验证。预检不启动 Worker，也不操作 Tailscale。

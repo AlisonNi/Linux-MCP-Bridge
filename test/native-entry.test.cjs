@@ -764,3 +764,19 @@ for (const mode of ['group-read', 'trusted-group']) test('Native shared entry ('
   assert.equal(closed.archiveRecoveryAvailable, false);
   assert.equal(closed.state, 'closed');
 });
+
+test('closed evidence requires a matching receipt and affirmative terminal cleanup', () => {
+  const { nativeClosedEvidenceChecks } = require('../src/native-entry.cjs');
+  const closed = ownerOutcome => ({ state: 'closed', ownerOutcome });
+  const receipt = ownerOutcome => ({ present: true, ownerOutcome });
+  const verified = { phase: 'closed', terminalCleanupVerified: true, reason: 'stop' };
+  const passes = (entry, saved) => Object.values(nativeClosedEvidenceChecks(entry, saved)).every(Boolean);
+  assert.equal(passes(closed(verified), receipt({ ...verified })), true);
+  assert.equal(passes(closed(verified), { present: false }), false);
+  assert.equal(passes(closed(verified), receipt({ ...verified, reason: 'panic' })), false);
+  for (const legacy of [{ phase: 'closed' }, { phase: 'closed', terminalCleanupVerified: false }]) {
+    const checks = nativeClosedEvidenceChecks(closed(legacy), receipt(legacy));
+    assert.equal(checks.closedReceiptVerifiedIfClosed, true);
+    assert.equal(checks.terminalCleanupVerifiedIfClosed, false);
+  }
+});

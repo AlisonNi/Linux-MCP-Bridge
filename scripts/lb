@@ -386,7 +386,7 @@ case "$cmd" in
   status) show_status ;;
   maintenance) maintenance ;;
   owner-maintenance) exec "$NODE" "$PROJECT/scripts/owner-maintenance.cjs" "$@" ;;
-  native-start|native-restart|native-archive-mcp)
+  native-check|native-start|native-restart|native-archive-mcp)
     unset NODE_OPTIONS NODE_PATH
     trust_managed_runtime || die "untrusted Native runtime"
     exec "$NODE" --no-global-search-paths "$PROJECT/scripts/native-entry.cjs" "${cmd#native-}" "$@" ;;

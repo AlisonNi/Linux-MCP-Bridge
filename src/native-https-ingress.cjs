@@ -459,8 +459,9 @@ async function startIsolatedNativeHttpsIngress({
         }
       } else {
         if (!await backendMatches(current)) return await stop('backend-unverified');
-        handoffUntil = null;
-        clearTimeout(handoffTimer);
+        if (stopped) return;
+        if (expired()) return await stop('deadline-expired');
+        if (handoffExpired()) return await stop('native-entry-unavailable');
       }
       const daemon = await queryDaemon(['status', '--json']).catch(() => null);
       if (stopped) return;
@@ -471,6 +472,12 @@ async function startIsolatedNativeHttpsIngress({
       if (observedSession !== stateRecord.sessionId) return await stop('route-unverified');
       if (expired()) return await stop('deadline-expired');
       if (handoffExpired()) return await stop('native-entry-unavailable');
+      // End maintenance only after both the backend proof and the original
+      // daemon session have been observed within the same grace window.
+      if (!archiveMode && current.state === 'ready') {
+        handoffUntil = null;
+        clearTimeout(handoffTimer);
+      }
     } finally {
       checking = false;
     }
