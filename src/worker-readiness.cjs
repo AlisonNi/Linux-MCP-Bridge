@@ -46,7 +46,7 @@ function createNativeWorkerReadiness({ registry, driver,
         const p = value?.processIdentity;
         if (value?.prototype !== MARKER || value.runtimeInstanceId !== registry.context.workerRuntimeInstanceId ||
             value.workspaceId !== registry.context.workspace.id || value.root !== registry.context.workspace.root ||
-            value.deadline !== registry.context.deadline || value.commandMode !== 'sandbox' || value.automaticReplay !== false ||
+            value.deadline !== registry.context.deadline || value.commandMode !== (initial.workspace.filesystemTrust ? 'disabled' : 'sandbox') || value.automaticReplay !== false ||
             !p || !['pid', 'bootId', 'startTime'].every(k => p[k] === expected.processIdentity[k]) ||
             !same(await socket(), originalSocket)) fail('RPC_IDENTITY_UNVERIFIED');
       }

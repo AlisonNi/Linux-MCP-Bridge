@@ -74,7 +74,7 @@ async function makeFixture(t, { extraWorkspace = false } = {}) {
 
 function makeFakeTailscale(host, httpsPort, localPort, { business = false, forcePublic = false } = {}) {
   let isolatedActive = false;
-  let routeTransport;
+  let routeTransport, foregroundChild;
   const serveConfig = () => ({
     Foreground: {
       ...(business ? { business: {
@@ -103,7 +103,7 @@ function makeFakeTailscale(host, httpsPort, localPort, { business = false, force
   };
 
   const spawnChild = (_bin, args) => {
-    const child = new EventEmitter();
+    const child = foregroundChild = new EventEmitter();
     child.pid = 424242;
     routeTransport = args[1];
     isolatedActive = true;
@@ -115,7 +115,8 @@ function makeFakeTailscale(host, httpsPort, localPort, { business = false, force
     return child;
   };
 
-  return { run, spawnChild, isIsolatedActive: () => isolatedActive, transport: () => routeTransport };
+  return { run, spawnChild, isIsolatedActive: () => isolatedActive, transport: () => routeTransport,
+    exitForeground: () => foregroundChild.kill('SIGTERM') };
 }
 
 test('refuses port 443, missing ACK, and non-isolated multi-workspace configs', async t => {
@@ -142,7 +143,8 @@ test('refuses port 443, missing ACK, and non-isolated multi-workspace configs', 
 
 async function ingressFixture(t, {
   transport = 'funnel',
-  duration = 60_000, archiveMode = false, business = false, forcePublic = false
+  duration = 60_000, archiveMode = false, business = false, forcePublic = false,
+  launch = startIsolatedNativeHttpsIngress, cleanupTimeoutMs = 8000
 } = {}) {
   const fx = await makeFixture(t);
   const host = 'native-fixture.test.ts.net';
@@ -157,12 +159,13 @@ async function ingressFixture(t, {
     port: 6799,
     generation: 'gen-1',
     workerRuntimeInstanceId: 'worker-1',
+    mcpRuntimeInstanceId: 'mcp-1',
     expiresAt: new Date(currentTime + duration).toISOString()
   };
   const health = { ok: true, status: 'read-only-archive' };
 
   const start = async (hooks = {}) => {
-    const handle = await startIsolatedNativeHttpsIngress({
+    const handle = await launch({
       entryDir: fx.entryDir,
       configPath: fx.configPath,
       workspaceId: fx.workspaceId,
@@ -171,12 +174,19 @@ async function ingressFixture(t, {
       ack: NATIVE_HTTPS_INGRESS_ACK,
       executable: fx.fakeBin,
       socketPath: fx.socketPath,
-      watchdogMs: 60_000
+      watchdogMs: 60_000, cleanupTimeoutMs
     }, {
       run: fakeTs.run,
       spawnChild: fakeTs.spawnChild,
       inspect: async () => ({ ...entryState }),
-      probeHealth: async () => health,
+      probeHealth: async (_port, challenge) => {
+        const { loadConfig } = require('../src/config.cjs');
+        const [ws] = await loadConfig(fx.configPath, { allowSharedWorkspace: true });
+        const proof = require('../src/worker-product-wire.cjs').ingressProof(ws, challenge,
+          entryState.workerRuntimeInstanceId, archiveMode ? 'closed' : entryState.generation,
+          archiveMode ? 'archive' : entryState.mcpRuntimeInstanceId);
+        return { ...health, status: archiveMode ? health.status : 'development', proof };
+      },
       now: () => currentTime,
       monotonicNow: () => elapsed,
       ...hooks
@@ -297,7 +307,7 @@ test('private Serve rejects a route with public Funnel enabled', async t => {
 test('stop refuses an ingress record with an unverified supervisor PID', async t => {
   const { entryDir } = await makeFixture(t);
   await fs.writeFile(path.join(entryDir, 'native-https-ingress.json'), JSON.stringify({
-    state: 'ready', pid: process.pid, childPid: process.pid
+    version: 1, state: 'ready', pid: process.pid, childPid: process.pid
   }), { mode: 0o600 });
   const result = await stopIsolatedNativeHttpsIngress({ entryDir, waitMs: 1 });
   assert.equal(result.state, 'stale');
@@ -407,4 +417,97 @@ test('the entry deadline revokes a starting route without waiting for probe comp
   assert.equal(closed.stopReason, 'deadline-expired');
   pending.resolve();
   await rejected;
+});
+
+test('shared Ingress pins the live Native policy and root identity', async t => {
+  const trust = require('../src/public.cjs');
+  const capture = trust.captureWorkspace;
+  const modulePath = require.resolve('../src/native-https-ingress.cjs'), previous = require.cache[modulePath];
+  let launch;
+  trust.captureWorkspace = async () => ({ rootIdentity: '12:34', async verifyAcl() {} });
+  try {
+    delete require.cache[modulePath];
+    launch = require(modulePath).startIsolatedNativeHttpsIngress;
+  } finally {
+    trust.captureWorkspace = capture;
+    require.cache[modulePath] = previous;
+  }
+  const e = await ingressFixture(t, { launch });
+  const config = JSON.parse(await fs.readFile(e.configPath, 'utf8'));
+  const w = config.workspaces[0];
+  w.commands = false;
+  w.filesystemTrust = { mode: 'trusted-group', gid: 1234 };
+  await fs.writeFile(e.configPath, JSON.stringify(config));
+  await assert.rejects(e.start(), /NATIVE_HTTPS_INGRESS_WORKSPACE_MISMATCH/);
+  e.entryState.saved = { configPath: e.configPath, workspaceTrust: trust.workspaceTrustKey(w), workspaceRootIdentity: '12:34' };
+  const ingress = await e.start();
+  assert.equal(e.fakeTs.isIsolatedActive(), true);
+  e.entryState.saved.workspaceRootIdentity = '12:35';
+  await ingress.checkLifecycle();
+  assert.equal(e.fakeTs.isIsolatedActive(), false);
+});
+
+test('live backend HTTP success cannot substitute for the original MCP binding', async t => {
+  const e = await ingressFixture(t);
+  await assert.rejects(e.start({
+    probeHealth: async () => ({ ok: true, status: 'development', proof: '0'.repeat(64) })
+  }), { code: 'NATIVE_HTTPS_INGRESS_BACKEND_UNVERIFIED' });
+  assert.equal(e.fakeTs.isIsolatedActive(), false);
+});
+
+for (const transport of ['serve', 'funnel']) {
+  test(transport + ' retains a cleanup warning and lease when daemon evidence is unavailable', async t => {
+    const e = await ingressFixture(t, { transport, cleanupTimeoutMs: 150 });
+    let queryUnavailable = false;
+    const handle = await e.start({
+      run: async (bin, args) => {
+        assert.ok(args.includes('status'));
+        if (queryUnavailable) return new Promise(() => {});
+        return e.fakeTs.run(bin, args);
+      }
+    });
+    queryUnavailable = true;
+    const closed = await handle.stop();
+    assert.equal(closed.childExitObserved, true);
+    assert.equal(closed.routeRevoked, false);
+    assert.equal(closed.state, 'cleanup-warning');
+    assert.deepEqual(closed.cleanup, { state: 'warning', scope: 'local-daemon', externalReachability: 'unverified' });
+    assert.equal((await inspectIsolatedNativeHttpsIngress({ entryDir: e.entryDir })).state, 'cleanup-warning');
+    assert.equal((await fs.stat(path.join(path.dirname(e.socketPath), 'localbridge-funnel.lock'))).mode & 0o777, 0o600);
+    await assert.rejects(e.start(), { code: 'NATIVE_HTTPS_INGRESS_ENTRY_BUSY' });
+  });
+}
+
+test('unexpected foreground exit finalizes cleanup without waiting for the watchdog', async t => {
+  const e = await ingressFixture(t);
+  const handle = await e.start();
+  e.fakeTs.exitForeground();
+  const closed = await handle.waitUntilStopped();
+  assert.equal(closed.stopReason, 'child-exited');
+  assert.equal(closed.childExitObserved, true);
+  assert.equal(closed.routeRevoked, true);
+});
+
+test('Serve withdraws when the daemon goes offline even with the old route still configured', async t => {
+  const e = await ingressFixture(t, { transport: 'serve' });
+  let online = true;
+  const handle = await e.start({
+    run: async (bin, args) => {
+      if (!online && args[1] === 'status') return { stdout: '{"BackendState":"NeedsLogin"}' };
+      return e.fakeTs.run(bin, args);
+    }
+  });
+  online = false;
+  assert.equal(e.fakeTs.isIsolatedActive(), true);
+  await handle.checkLifecycle();
+  const closed = await handle.waitUntilStopped();
+  assert.equal(closed.stopReason, 'daemon-unavailable');
+  assert.equal(closed.routeRevoked, true);
+});
+
+test('missing local state is no proof of route revocation', async t => {
+  const { entryDir } = await makeFixture(t);
+  assert.deepEqual(await stopIsolatedNativeHttpsIngress({ entryDir }), {
+    state: 'none', routeRevoked: false, cleanup: { state: 'not-observed' }
+  });
 });

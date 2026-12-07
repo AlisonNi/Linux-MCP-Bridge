@@ -5,7 +5,7 @@ const fs = require('node:fs/promises');
 const path = require('node:path');
 const { initPublic, modifyWorkspace, showUrl } = require('../src/setup.cjs');
 const { loadConfig, matchWorkspace } = require('../src/config.cjs');
-const { assertPublicReady } = require('../src/public.cjs');
+const { assertPublicReady, capturePrivateWorkspace } = require('../src/public.cjs');
 const { mkTempDir } = require('../scripts/lb-temp-root.cjs');
 const { start } = require('../src/server.cjs');
 const { AuditLog } = require('../src/audit.cjs');
@@ -54,9 +54,10 @@ test('preflight rejects writable code, dependencies, test workspace and external
   const { base, project: workspace } = await fixture(t);
   const app = path.join(base, 'app');
   await fs.mkdir(path.join(app, 'src'), { recursive: true });
-  await fs.mkdir(path.join(app, 'node_modules'));
-  for (const file of ['package.json', 'package-lock.json', 'src/server.cjs'])
-    await fs.writeFile(path.join(app, file), '{}');
+  await fs.mkdir(path.join(app, 'node_modules'), { mode: 0o755 });
+  await fs.mkdir(path.join(app, 'scripts'), { mode: 0o755 });
+  for (const file of ['package.json', 'package-lock.json', 'src/server.cjs', 'src/bridge.cjs', 'scripts/lb'])
+    await fs.writeFile(path.join(app, file), '{}', { mode: 0o600 });
   const node = path.join(base, 'node');
   await fs.writeFile(node, 'node');
   const args = { homeRoot: base, projectRoot: app, workspaceRoot: workspace, nodeExecutable: node };
@@ -64,12 +65,15 @@ test('preflight rejects writable code, dependencies, test workspace and external
   // Set fixture modes explicitly: default mkdir/writeFile modes follow the process umask
   // (e.g. Ubuntu desktop 0002 yields group-writable paths that the preflight must reject).
   for (const dir of [app, path.join(app, 'src'), path.join(app, 'node_modules')]) await fs.chmod(dir, 0o755);
-  for (const file of ['package.json', 'package-lock.json', 'src/server.cjs']) await fs.chmod(path.join(app, file), 0o644);
+  for (const file of ['package.json', 'package-lock.json', 'src/server.cjs', 'src/bridge.cjs', 'scripts/lb']) await fs.chmod(path.join(app, file), 0o644);
   await fs.chmod(node, 0o644);
   assert.equal((await assertPublicReady(args)).ready, true);
   await fs.chmod(app, 0o775);
   await assert.rejects(assertPublicReady(args), /PUBLIC_UNTRUSTED_PATH/);
   await fs.chmod(app, 0o755);
+  await fs.chmod(path.join(app, 'scripts', 'lb'), 0o777);
+  await assert.rejects(assertPublicReady(args), /PUBLIC_UNTRUSTED_PATH/);
+  await fs.chmod(path.join(app, 'scripts', 'lb'), 0o755);
   await fs.chmod(path.join(app, 'src/server.cjs'), 0o664);
   await assert.rejects(assertPublicReady(args), /PUBLIC_UNTRUSTED_PATH/);
   await fs.chmod(path.join(app, 'src/server.cjs'), 0o644);
@@ -90,27 +94,149 @@ async function externalFixture(t) {
   t.after(() => fs.rm(base, { recursive: true, force: true }));
   const home = path.join(base, 'home'), app = path.join(home, 'app');
   const mount = path.join(base, 'media'), workspace = path.join(mount, 'reference');
-  for (const dir of [home, app, path.join(app, 'src'), path.join(app, 'node_modules'), mount, workspace])
+  for (const dir of [home, app, path.join(app, 'src'), path.join(app, 'node_modules'), path.join(app, 'scripts'), mount, workspace])
     await fs.mkdir(dir, { mode: 0o700 });
   const node = path.join(home, 'node');
-  for (const file of [node, ...['package.json', 'package-lock.json', 'src/server.cjs'].map(f => path.join(app, f))])
+  for (const file of [node, ...['package.json', 'package-lock.json', 'src/server.cjs', 'src/bridge.cjs', 'scripts/lb'].map(f => path.join(app, f))])
     await fs.writeFile(file, '{}', { mode: 0o600 });
   return { base, home, app, mount, workspace, node,
     args: { homeRoot: home, projectRoot: app, workspaceRoot: workspace, nodeExecutable: node } };
 }
 
-test('public preflight accepts a private workspace outside home while keeping runtime scoped to home', async t => {
+test('public preflight accepts current-user runtime, Node, and a private workspace outside simulated home', async t => {
   const f = await externalFixture(t);
-  const before = await fs.stat(f.workspace);
-  assert.equal((await assertPublicReady(f.args)).workspace, f.workspace);
-  assert.equal((await fs.stat(f.workspace)).mode, before.mode);
-  // Moving runtime or Node outside home is still refused.
-  const externalApp = path.join(f.base, 'external-app');
-  await fs.mkdir(externalApp, { mode: 0o700 });
-  await assert.rejects(assertPublicReady({ ...f.args, projectRoot: externalApp }), /PUBLIC_PATH_SCOPE/);
+  const installParent = path.join(f.base, 'opt');
+  await fs.mkdir(installParent, { mode: 0o700 });
+  const externalApp = path.join(installParent, 'external-app');
   const externalNode = path.join(f.base, 'node');
-  await fs.writeFile(externalNode, '{}', { mode: 0o600 });
-  await assert.rejects(assertPublicReady({ ...f.args, nodeExecutable: externalNode }), /PUBLIC_PATH_SCOPE/);
+  await fs.rename(f.app, externalApp);
+  await fs.rename(f.node, externalNode);
+  const args = { ...f.args, nodeExecutable: externalNode, projectRoot: externalApp };
+  assert.equal((await assertPublicReady(args)).workspace, f.workspace);
+  await fs.chmod(installParent, 0o775);
+  await assert.rejects(assertPublicReady(args), /PUBLIC_UNTRUSTED_PATH/);
+  await fs.chmod(installParent, 0o700);
+  await fs.symlink(externalNode, f.node);
+  await assert.rejects(assertPublicReady({ ...args, nodeExecutable: f.node }), /PUBLIC_UNTRUSTED_PATH/);
+});
+
+test('runtime accepts simulated root ownership on a HOME-external installation and Node', async t => {
+  const f = await externalFixture(t);
+  const app = path.join(f.base, 'opt-localbridge'), node = path.join(f.base, 'system-node');
+  await fs.rename(f.app, app);
+  await fs.rename(f.node, node);
+  const realLstat = fs.lstat;
+  t.mock.method(fs, 'lstat', async file => {
+    const st = await realLstat(file);
+    if (file === node || file === app || file.startsWith(app + path.sep)) st.uid = 0;
+    return st;
+  });
+  const args = { ...f.args, projectRoot: app, nodeExecutable: node };
+  assert.equal((await assertPublicReady(args)).ready, true);
+  await fs.chmod(node, 0o775);
+  await assert.rejects(assertPublicReady(args), /PUBLIC_UNTRUSTED_PATH/);
+});
+
+test('private workspace binding refuses permission drift and a same-path inode replacement', async t => {
+  const f = await externalFixture(t);
+  const scope = capturePrivateWorkspace(f.workspace);
+  for (const mode of [0o750, 0o2770]) {
+    await fs.chmod(f.workspace, mode);
+    assert.throws(() => capturePrivateWorkspace(f.workspace), /PUBLIC_UNTRUSTED_PATH/);
+    assert.throws(() => scope.verify(), /PUBLIC_UNTRUSTED_PATH/);
+  }
+  await fs.rename(f.workspace, f.workspace + '-old');
+  await fs.mkdir(f.workspace, { mode: 0o700 });
+  assert.throws(() => scope.verify(), /PUBLIC_WORKSPACE_CHANGED/);
+});
+
+test('Group Read checks owning group, object mode and extended ACLs', async t => {
+  const f = await externalFixture(t);
+  const nodeFs = require('node:fs');
+  if (!process.getegid() || !nodeFs.existsSync('/usr/bin/getfacl') || !nodeFs.existsSync('/usr/bin/setfacl')) {
+    t.skip('requires a nonzero service GID and Linux ACL tools');
+    return;
+  }
+  const gid = process.getegid();
+  await fs.chmod(f.workspace, 0o750);
+  const sample = path.join(f.workspace, 'example');
+  await fs.writeFile(sample, 'data', { mode: 0o640 });
+  await fs.chmod(sample, 0o640);
+  const original = nodeFs.lstatSync, realLstat = fs.lstat;
+  // The managed scratch ancestors stay 0700. Simulate traversal permission on
+  // those ancestors and system ownership of the ACL tool ancestry only.
+  t.mock.method(nodeFs, 'lstatSync', (file, args) => {
+    const st = original(file, args);
+    if (file !== f.workspace && f.workspace.startsWith(file + '/') && st.gid === BigInt(gid))
+      st.mode |= 0o010n;
+    return st;
+  });
+  t.mock.method(fs, 'lstat', async (file, args) => {
+    const st = await realLstat(file, args);
+    if (file === '/usr' || file === '/usr/bin') { st.uid = 0; st.mode &= ~0o022; }
+    return st;
+  });
+  const filename = require.resolve('../src/public.cjs');
+  const cached = require.cache[filename];
+  delete require.cache[filename];
+  let capture, captureWorkspace;
+  try { ({ captureGroupReadWorkspace: capture, captureWorkspace } = require(filename)); }
+  finally { require.cache[filename] = cached; }
+  const scope = await capture(f.workspace, gid);
+  await assert.rejects(capture(f.workspace, 0xffffffff), /PUBLIC_GROUP_READ_GROUP_REQUIRED/);
+  await fs.chmod(sample, 0o660);
+  await assert.rejects(scope.verifyRead(), /PUBLIC_GROUP_READ_OBJECT_UNTRUSTED/);
+  await fs.chmod(sample, 0o640);
+  require('node:child_process').execFileSync('/usr/bin/setfacl', ['-m', 'u:65534:r--', '--', sample]);
+  await assert.rejects(scope.verifyRead(), /PUBLIC_GROUP_READ_ACL_UNSUPPORTED/);
+  require('node:child_process').execFileSync('/usr/bin/setfacl', ['-b', '--', sample]);
+  require('node:child_process').execFileSync('/usr/bin/setfacl', ['-m', 'd:g::r-x', '--', f.workspace]);
+  await assert.rejects(scope.verifyAcl(), /PUBLIC_GROUP_READ_ACL_UNSUPPORTED/);
+  await fs.chmod(f.workspace, 0o770);
+  assert.throws(() => scope.verify(), /PUBLIC_GROUP_READ_OBJECT_UNTRUSTED/);
+  // Trusted Group relies on actual Linux inheritance and FD-based publication.
+  const files = require('../src/files.cjs');
+  await fs.chmod(f.workspace, 0o2770);
+  await fs.chmod(sample, 0o770);
+  require('node:child_process').execFileSync('/usr/bin/setfacl', ['-m', 'd:u::rwx,d:g::rwx,d:o::---', '--', f.workspace]);
+  const trusted = await captureWorkspace({ root: f.workspace, filesystemTrust: { mode: 'trusted-group', gid } });
+  const { sha } = files;
+  const previous = process.umask(0o077);
+  try {
+    const created = await files.writeSharedFile(trusted, 'created', 'first', 'new');
+    assert.equal(created.version, sha(Buffer.from('first')));
+    assert.equal((await fs.stat(path.join(f.workspace, 'created'))).mode & 0o7777, 0o660);
+    assert.equal((await files.readSharedFile(trusted, 'created')).content, 'first');
+    const results = await Promise.allSettled([
+      files.writeSharedFile(trusted, 'parallel', 'second', 'new'),
+      files.writeSharedFile(trusted, 'parallel', 'third', 'new')
+    ]);
+    assert.equal(results.filter(item => item.status === 'fulfilled').length, 1);
+    assert.equal(results.find(item => item.status === 'rejected').reason.message, 'FILE_BUSY');
+    await assert.rejects(files.writeSharedFile(trusted, 'example', 'revised', sha(Buffer.from('data'))), /PATH_DENIED/);
+    await assert.rejects(files.writeSharedFile(trusted, 'example', 'revised', 'new'), /STALE_FILE/);
+    assert.equal(await fs.readFile(sample, 'utf8'), 'data');
+    assert.equal((await fs.stat(sample)).mode & 0o7777, 0o770);
+    let rootChecks = 0;
+    const racer = { ...trusted, async verifyRootHandle(handle) {
+      await trusted.verifyRootHandle(handle);
+      if (++rootChecks === 2)
+        await fs.writeFile(path.join(f.workspace, 'from-editor'), 'editor version', { flag: 'wx', mode: 0o660 });
+    } };
+    await assert.rejects(files.writeSharedFile(racer, 'from-editor', 'MCP version', 'new'), /STALE_FILE/);
+    assert.equal(await fs.readFile(path.join(f.workspace, 'from-editor'), 'utf8'), 'editor version');
+    await files.createSharedDirectory(trusted, 'child');
+    assert.equal((await fs.stat(path.join(f.workspace, 'child'))).mode & 0o7777, 0o2770);
+    await assert.rejects(files.writeSharedFile(trusted, 'child/nested', 'no', 'new'), /PATH_DENIED/);
+    await fs.symlink(sample, path.join(f.workspace, 'link'));
+    await assert.rejects(files.readSharedFile(trusted, 'link'), /ELOOP/);
+    await fs.rename(f.workspace, f.workspace + '-old');
+    await fs.mkdir(f.workspace, { mode: 0o700 });
+    await fs.chmod(f.workspace, 0o2770);
+    await assert.rejects(files.writeSharedFile(trusted, 'blocked', 'data', 'new'), /PUBLIC_WORKSPACE_CHANGED/);
+    await assert.rejects(fs.stat(path.join(f.workspace, 'blocked')), { code: 'ENOENT' });
+  } finally { process.umask(previous); }
+
 });
 
 test('external workspace preflight rejects writable ancestors, symlink aliases and non-private roots', async t => {

@@ -262,6 +262,9 @@ test('normalizeHardwareTests rejects cross-kind grant mismatch', () => {
 });
 
 test('unified RK3588 MCP executes V4L2, RKNN, and RGA and transitions capabilities not_tested -> verified -> expired', async t => {
+  // Control the broker's wall clock while leaving job and HTTP timers real.
+  // Three sequential jobs can take longer than the first job's 120 ms TTL.
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
   const srv = await makeUnifiedServer(t, { verificationTtlMs: 120 });
   const client = await mcpClient(srv.port, srv.token);
 
@@ -295,7 +298,8 @@ test('unified RK3588 MCP executes V4L2, RKNN, and RGA and transitions capabiliti
   assert.equal(rgaRes.success, true);
   assert.equal(rgaRes.hardwareEvidence.maxChannelError, 0);
 
-  // Immediately verified in both list_capabilities and workspace_info.
+  // Verify both views one millisecond before the boundary.
+  t.mock.timers.tick(119);
   const verifiedCaps = hwCaps((await client.call('list_capabilities')).structuredContent.capabilities);
   assert.equal(verifiedCaps['hardware.v4l2'].verification, 'verified');
   assert.equal(verifiedCaps['hardware.rknn'].verification, 'verified');
@@ -310,8 +314,8 @@ test('unified RK3588 MCP executes V4L2, RKNN, and RGA and transitions capabiliti
   assert.equal(listed.count, 3);
   assert.deepEqual(listed.jobs.map(j => j.hardwareKind).sort(), ['rga', 'rknn', 'v4l2']);
 
-  // After verificationTtlMs elapses, verification transitions to expired.
-  await new Promise(resolve => setTimeout(resolve, 160));
+  // At the exact expiry boundary all three verification records expire.
+  t.mock.timers.tick(1);
   const expiredCaps = hwCaps((await client.call('list_capabilities')).structuredContent.capabilities);
   assert.equal(expiredCaps['hardware.v4l2'].verification, 'expired');
   assert.equal(expiredCaps['hardware.rknn'].verification, 'expired');

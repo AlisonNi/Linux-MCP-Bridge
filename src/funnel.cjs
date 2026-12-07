@@ -116,11 +116,11 @@ class Funnel {
       let stored;
       try { stored = JSON.parse(await fs.readFile(this.lockPath, 'utf8')); } catch { throw failure('FUNNEL_LOCK_UNTRUSTED'); }
       if (stored.version !== 1 || !stored.nonce) throw failure('FUNNEL_LOCK_UNTRUSTED');
-      const matchesManaged = managed && stored.owner?.pid === managedOwner.pid && await confirmedAlive(stored.owner) &&
+      const matchesManaged = managed && !stored.retainOnOwnerLoss && stored.owner?.pid === managedOwner.pid && await confirmedAlive(stored.owner) &&
         stored.child && await confirmedAlive(stored.child) &&
         (empty(config) || (typeof stored.foregroundId === 'string' && ownedRoute(config, host, managedOwner.port, stored.foregroundId)));
       if (managed && !matchesManaged) throw failure('FUNNEL_RESTART_OWNER_UNVERIFIED');
-      if (!matchesManaged && stored.nonce !== this.lease?.nonce && (await alive(stored.owner) || (stored.child && await alive(stored.child))))
+      if (!matchesManaged && stored.nonce !== this.lease?.nonce && (stored.retainOnOwnerLoss || await alive(stored.owner) || (stored.child && await alive(stored.child))))
         throw failure('FUNNEL_OWNER_ACTIVE');
     } catch (e) {
       if (e.code !== 'ENOENT') throw e;
@@ -129,9 +129,9 @@ class Funnel {
     this.host = host; this.baseUrl = 'https://' + host;
     return { ready: true };
   }
-  async takeLease() {
+  async takeLease({ retainOnOwnerLoss = false } = {}) {
     this.lockPath = path.join(path.dirname(this.socketPath), 'localbridge-funnel.lock');
-    this.lease = { version: 1, nonce: crypto.randomUUID(), owner: await processMark(process.pid), child: null, foregroundId: null };
+    this.lease = { version: 1, nonce: crypto.randomUUID(), owner: await processMark(process.pid), child: null, foregroundId: null, ...(retainOnOwnerLoss ? { retainOnOwnerLoss: true } : {}) };
     for (let i = 0; i < 2; i++) {
       try { await fs.writeFile(this.lockPath, JSON.stringify(this.lease), { flag: 'wx', mode: 0o600 }); return; }
       catch (e) { if (e.code !== 'EEXIST') throw failure('FUNNEL_LOCK_UNAVAILABLE'); }
@@ -140,7 +140,7 @@ class Funnel {
         throw failure('FUNNEL_LOCK_UNTRUSTED');
       let old; const before = await fs.readFile(this.lockPath, 'utf8');
       try { old = JSON.parse(before); } catch { throw failure('FUNNEL_LOCK_UNTRUSTED'); }
-      if (old.version !== 1 || !old.nonce || await alive(old.owner) || (old.child && await alive(old.child)))
+      if (retainOnOwnerLoss || old.retainOnOwnerLoss || old.version !== 1 || !old.nonce || await alive(old.owner) || (old.child && await alive(old.child)))
         throw failure('FUNNEL_OWNER_ACTIVE');
       if (!empty(await this.rules())) throw failure('FUNNEL_EXISTING_OR_UNKNOWN_CONFIG');
       const latest = await fs.lstat(this.lockPath);
@@ -151,11 +151,13 @@ class Funnel {
     throw failure('FUNNEL_LOCK_UNAVAILABLE');
   }
   async releaseLease() {
-    if (!this.lockPath || !this.lease) return;
+    if (!this.lockPath || !this.lease) return false;
     try {
       const stored = JSON.parse(await fs.readFile(this.lockPath, 'utf8'));
-      if (stored.nonce === this.lease.nonce) await fs.unlink(this.lockPath);
-    } catch { /* Preserve unknown/stale ownership for local inspection. */ }
+      if (stored.nonce !== this.lease.nonce) return false;
+      await fs.unlink(this.lockPath);
+      return true;
+    } catch { return false; }
   }
   async writeLease() {
     const temporary = this.lockPath + '.' + this.lease.nonce;
@@ -295,7 +297,8 @@ class Funnel {
       if (performance.now() >= deadline) break;
       await delay(Math.min(this.pollMs, Math.max(0, deadline - performance.now())));
     }
-    this.cleanup = { state: verified && exited ? 'verified' : 'warning', code: verified && exited ? null : 'FUNNEL_CLEANUP_UNVERIFIED' };
+    this.cleanup = { state: verified && exited ? 'verified' : 'warning', code: verified && exited ? null : 'FUNNEL_CLEANUP_UNVERIFIED',
+      scope: 'local-daemon', childExitObserved: exited, daemonConfigClearObserved: verified, externalReachability: 'unverified' };
     this.state = this.cleanup.state === 'verified' ? 'off' : 'cleanup-warning';
     this.error = this.cleanup.code; this.health = { state: 'stopped' };
     if (this.cleanup.state === 'verified') await this.releaseLease();

@@ -1,4 +1,5 @@
 'use strict';
+const { workspaceWorkerAllowed } = require('./public.cjs');
 // Worker-only native submission prototype. No native command implementation is selected by default.
 const fs = require('node:fs/promises');
 const proc = require('./worker-proc.cjs');
@@ -113,7 +114,7 @@ async function scope(registry, { self = false, allowBound = false, role = 'worke
       String(st.dev) !== root.dev || String(st.ino) !== root.ino) fail('ROOT_CHANGED');
   const config = await registry.read('prototype.json'); if (!config) fail('CONFIG_MISSING');
   const { workspace, deadline } = await loadPrototype(path.join(registry.directory, 'prototype.json'));
-  if (!workspace.enabled || !workspace.commands || workspace.id !== root.id || workspace.root !== root.root ||
+  if (!workspaceWorkerAllowed(workspace) || workspace.id !== root.id || workspace.root !== root.root ||
       deadline !== Date.parse(registry.context.deadline) || authorizationFingerprint(workspace, deadline) !== registry.context.authorizationHash)
     fail('AUTHORIZATION_CHANGED');
   await ownerAlive(owner, registry, self, pausedLedgerReader, publicationTarget === 'ledger' ? ledger : null); return { owner, status, entry, workspace, ...(denialOnlyMutationView || registrationView ? { deniedLeaseSnapshot: lease } : {}), ...(registrationView ? { registrationLedger: ledger } : {}) };

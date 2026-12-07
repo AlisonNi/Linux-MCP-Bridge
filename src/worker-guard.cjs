@@ -1,4 +1,5 @@
 'use strict';
+const { workspaceTrustKey } = require('./public.cjs');
 // Explicit local prototype. No systemctl implementation, worker launch, command replay,
 // remote tool or production backend selection. Only branded injected managers can execute.
 const fs = require('node:fs/promises');
@@ -67,7 +68,8 @@ const publicCodes = new Set([
 ]);
 const codeOf = e => publicCodes.has(e?.code || e?.message) ? e.code || e.message : 'WORKER_GUARD_FAILED_UNVERIFIED';
 const fingerprint = (w, deadline) => hash({ id: w.id, root: w.root, token: w.token, enabled: w.enabled, write: w.write,
-  commands: w.commands, shell: w.shell, desktop: w.desktop, publicReadOnly: !!w.publicReadOnly, deadline });
+  commands: w.commands, shell: w.shell, desktop: w.desktop, publicReadOnly: !!w.publicReadOnly, deadline,
+  ...(w.filesystemTrust ? { workspaceTrust: workspaceTrustKey(w) } : {}) });
 async function bounded(action, ms, onTimeout = () => {}) {
   let timer;
   try { return await Promise.race([Promise.resolve().then(action), new Promise((_, reject) => {
@@ -166,7 +168,7 @@ class EventGuardBackend {
     this.checkBudget(); const w = await this.config();
     const info = await new WorkerClient(path.join(this.directory, 'worker.sock'), w.token, { requestTimeoutMs: 1000 }).call('info');
     if (info.prototype !== MARKER || info.runtimeInstanceId !== this.workerRuntimeInstanceId || info.workspaceId !== this.workspace.id ||
-        info.root !== this.workspace.root || Date.parse(info.deadline) !== this.deadline || info.commandMode !== 'sandbox' ||
+        info.root !== this.workspace.root || Date.parse(info.deadline) !== this.deadline || info.commandMode !== w.commandMode ||
         !info.processIdentity || !same(key(info.processIdentity), this.identity) || await gone(this.identity)) fail('WORKER_GUARD_IDENTITY_UNVERIFIED');
     return info;
   }

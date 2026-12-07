@@ -1,4 +1,5 @@
 'use strict';
+const { workspaceWorkerAllowed } = require('./public.cjs');
 // Product-only scope; never changes the existing registration/lease reader rules.
 const fs = require('node:fs/promises'), path = require('node:path'), crypto = require('node:crypto');
 const { constants } = require('node:fs');
@@ -92,7 +93,7 @@ function createProductScope(registry, offer, actor) {
     await Promise.all([offer.owner, ...Object.values(offer.roles)].map(live));
     const config = await loadPrototype(path.join(registry.directory, 'prototype.json')), root = await fs.lstat(c.workspace.root);
     if (authorizationFingerprint(config.workspace, config.deadline) !== c.authorizationHash || config.deadline !== Date.parse(c.deadline) ||
-        !config.workspace.enabled || !config.workspace.commands || config.workspace.shell || config.workspace.desktop ||
+        !workspaceWorkerAllowed(config.workspace) ||
         !root.isDirectory() || root.isSymbolicLink() || String(root.dev) !== c.workspace.dev || String(root.ino) !== c.workspace.ino ||
         await fs.realpath(c.workspace.root) !== c.workspace.root || await pinned(registry.directory) !== offer.pinHash ||
         hash(await registry.inspect()) !== offer.ledgerHash || await readPrivate(registry.directory, 'lease.json', { optional: true }) !== MISSING ||

@@ -1,4 +1,5 @@
 'use strict';
+const { createHmac } = require('node:crypto');
 const http = require('node:http'), fs = require('node:fs/promises');
 const { outputSchema } = require('./tool-schemas.cjs');
 const fail = () => { throw new Error('WORKER_PRODUCT_UNVERIFIED'); };
@@ -59,12 +60,18 @@ async function probeProductMcp(port, workspace, deadline, workerRuntimeInstanceI
         connection.commandBackend?.explicitMaintenanceHandoff !== true ||
         connection.commandBackend?.handoffSemantics !== 'owner-child-replace' ||
         connection.commandRecovery?.runningJobs?.acrossExplicitMaintenanceHandoff !== true ||
-        connection.commandMode !== 'sandbox' ||
+        connection.commandMode !== (workspace.commands ? 'sandbox' : 'disabled') ||
         connection.hostShellAllowed !== false || connection.accessWindow?.expiresAt !== deadline || info.id !== workspace.id ||
-        info.root !== workspace.root || info.write !== workspace.write || info.commands !== true || info.shell !== false || info.desktop !== false) fail();
+        info.root !== workspace.root || info.write !== workspace.write || info.commands !== workspace.commands || info.shell !== false || info.desktop !== false) fail();
     return { runtimeInstanceId: connection.runtimeInstanceId, workerRuntimeInstanceId, port };
   } finally {
     if (sid) await fetch(url, { method: 'DELETE', headers: { 'Mcp-Session-Id': sid }, signal: AbortSignal.timeout(500) }).catch(() => {});
   }
 }
-module.exports = { productRpc, socketIdentity, probeProductMcp };
+function ingressProof(workspace, challenge, workerId, generation, mcpId) {
+  return createHmac('sha256', Buffer.from(workspace.token, 'hex'))
+    .update(JSON.stringify(['localbridge-native-ingress-v1', challenge, workspace.id,
+      require('./public.cjs').workspaceTrustKey(workspace), workerId, generation, mcpId]))
+    .digest('hex');
+}
+module.exports = { ingressProof, productRpc, socketIdentity, probeProductMcp };

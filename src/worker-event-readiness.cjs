@@ -62,7 +62,7 @@ function createEventReadinessReview({ registry, driver } = {}) {
             if (!same(initial.registration.socket, { dev: sock.dev, ino: sock.ino })) fail();
             const info = await bounded(() => new WorkerClient(sock.file, initial.workspace.token, { requestTimeoutMs: 1000 }).call('info'));
             if (info.prototype !== MARKER || info.runtimeInstanceId !== registry.context.workerRuntimeInstanceId || info.workspaceId !== registry.context.workspace.id ||
-                info.root !== registry.context.workspace.root || info.deadline !== registry.context.deadline || info.commandMode !== 'sandbox' ||
+                info.root !== registry.context.workspace.root || info.deadline !== registry.context.deadline || info.commandMode !== (initial.workspace.filesystemTrust ? 'disabled' : 'sandbox') ||
                 info.automaticReplay !== false || !same(key(info.processIdentity), expected.processIdentity)) fail();
           } else {
             const info = await bounded(() => readControlInfo(sock.file, initial.workspace.token));

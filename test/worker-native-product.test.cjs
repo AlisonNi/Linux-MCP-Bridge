@@ -465,7 +465,12 @@ test('native expiry closes MCP at original T while prearmed cleanup may survive 
 test('native command revocation keeps only original cleanup permission', { timeout: 30000 }, async t => {
   const f = await nativeProductFixture(t), session = await f.product().start();
   const file = path.join(f.directory, 'prototype.json'), config = JSON.parse(await fs.readFile(file));
-  config.workspaces[0].commands = false; await fs.writeFile(file, JSON.stringify(config));
+  config.workspaces[0].commands = false;
+  // Mirror native-entry's atomic revocation publisher. Truncating the live
+  // config exposes invalid JSON to the already-armed terminal watchdogs.
+  const next = file + '.revoked';
+  await fs.writeFile(next, JSON.stringify(config), { mode: 0o600, flag: 'wx' });
+  await fs.rename(next, file);
   await assert.rejects(session.handoff()); const result = await session.stop('revoked');
   assert.equal(result.phase, 'closed', JSON.stringify(result));
   assert.equal(f.stopCalls[0], 'controller'); assert.ok(f.stopCalls.filter(x => x === 'worker').length <= 1);
@@ -547,4 +552,26 @@ test('native owner death closes original entry without manufacturing an E2 permi
   await assert.rejects(fs.lstat(path.join(report.directory, 'terminal-claim-v1.json')), { code: 'ENOENT' });
   await assert.rejects(fs.lstat(path.join(report.directory, 'terminal-closed-v1.json')), { code: 'ENOENT' });
   await assert.rejects(fetch('http://127.0.0.1:' + report.port + '/healthz', { signal: AbortSignal.timeout(1000) }));
+});
+
+test('E2 refuses a half-written authorization and never fabricates a stop', { timeout: 35000 }, async t => {
+  const f = await nativeProductFixture(t), session = await f.product().start();
+  const file = path.join(f.directory, 'prototype.json');
+  const original = await fs.readFile(file, 'utf8');
+  await fs.truncate(file);
+  const terminalSocket = path.join(f.directory, 'terminal-controller-v1.sock');
+  const deadline = performance.now() + 3000;
+  while (await fs.lstat(terminalSocket).then(() => true, error => {
+    if (error.code !== 'ENOENT') throw error;
+    return false;
+  })) {
+    assert.ok(performance.now() < deadline, 'terminal watchdog did not withdraw its socket');
+    await new Promise(resolve => setTimeout(resolve, 20));
+  }
+  const replacement = file + '.complete';
+  await fs.writeFile(replacement, original, { mode: 0o600, flag: 'wx' });
+  await fs.rename(replacement, file);
+  const closed = await session.stop('revoked');
+  assert.equal(closed.phase, 'unverified');
+  assert.deepEqual(f.stopCalls, []);
 });

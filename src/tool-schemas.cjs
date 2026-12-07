@@ -134,6 +134,7 @@ const schemas = {
     content: text.describe('Exact selected UTF-8 text, preserving line endings and U+FEFF at the start of a BOM file when line 1 is selected.'),
     hasUtf8Bom: bool.describe('Whether the entire file begins with a UTF-8 BOM, even when this page starts after line 1.'),
     hasMore: bool, nextStartLine: integer.nullable(), lineEnding }),
+  create_directory: object({ path: text, created: bool }),
   write_file: object({ path: text, version, bytes: integer, created: bool }),
   apply_patch: object({ path: text, previousVersion: version, proposedVersion: version, bytesBefore: integer,
     bytesAfter: integer, hunksApplied: integer, dryRun: bool.optional(), unchanged: bool.optional(), version: version.optional() }),

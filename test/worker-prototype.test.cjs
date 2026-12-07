@@ -69,3 +69,96 @@ test('worker prototype: ordinary MCP configuration cannot start the opt-in proto
   await fs.writeFile(env.configPath, JSON.stringify({ version: 2, workspaces: [env.workspace] }), { mode: 0o600 });
   await assert.rejects(startPrototype(env.configPath), /PROTOTYPE_OPT_IN_REQUIRED/);
 });
+
+test('Native worker scope binds shared policy and rejects command RPCs', async t => {
+  const { mkTempDir } = require('../scripts/lb-temp-root.cjs');
+  const trust = require('../src/public.cjs');
+  const base = await mkTempDir('.lb-ns-');
+  let worker;
+  t.after(async () => {
+    await worker?.stop().catch(() => {});
+    await fs.rm(base, { recursive: true, force: true });
+  });
+  const directory = path.join(base, 's'), root = path.join(base, 'w');
+  await fs.mkdir(directory, { mode: 0o700 });
+  await fs.mkdir(root, { mode: 0o700 });
+  const configPath = path.join(directory, 'prototype.json');
+  const modulePath = require.resolve('../src/worker-prototype.cjs'), previous = require.cache[modulePath];
+  const capture = trust.captureWorkspace;
+  let policyRevoked = false, workerModule;
+  trust.captureWorkspace = async () => ({ async verifyAcl() {
+    if (policyRevoked) throw new Error('PUBLIC_WORKSPACE_CHANGED');
+  } });
+  try {
+    delete require.cache[modulePath];
+    workerModule = require(modulePath);
+  } finally {
+    trust.captureWorkspace = capture;
+    require.cache[modulePath] = previous;
+  }
+  const deadline = Date.now() + 15000;
+  const workspace = { id: 'shared', name: 'shared', root, token: crypto.randomBytes(32).toString('hex'),
+    enabled: true, write: true, commands: false, shell: false, desktop: false,
+    filesystemTrust: { mode: 'trusted-group', gid: 1234 } };
+  const { authorizationFingerprint } = require('../src/worker-guard.cjs');
+  const hash = authorizationFingerprint(workspace, deadline);
+  assert.notEqual(hash, authorizationFingerprint({ ...workspace, filesystemTrust: { mode: 'trusted-group', gid: 1235 } }, deadline));
+  await fs.writeFile(configPath, JSON.stringify({ version: 2,
+    prototype: { mode: workerModule.MARKER, deadline: new Date(deadline).toISOString() },
+    workspaces: [workspace] }), { mode: 0o600 });
+  await assert.rejects(workerModule.startPrototype(configPath), /PROTOTYPE_AUTHORIZATION_INVALID/);
+  worker = await workerModule.startPrototype(configPath, {
+    submissionScope: { generationId: crypto.randomUUID(), authorizationHash: hash }
+  });
+  const client = new WorkerClient(path.join(directory, 'worker.sock'), workspace.token);
+  assert.equal((await client.call('info')).commandMode, 'disabled');
+  await assert.rejects(client.call('run', { command: 'true' }), { code: 'PERMISSION_DENIED' });
+  assert.equal((await fs.stat(configPath)).mode & 0o777, 0o600);
+  assert.equal((await fs.stat(path.join(directory, 'worker.sock'))).mode & 0o777, 0o600);
+  policyRevoked = true;
+  await assert.rejects(client.call('info'));
+});
+
+test('Worker configuration reads one complete inode across atomic revocation', async t => {
+  const { mkTempDir } = require('../scripts/lb-temp-root.cjs');
+  const { loadPrototype, MARKER } = require('../src/worker-prototype.cjs');
+  const base = await mkTempDir('.lb-ns-');
+  t.after(() => fs.rm(base, { recursive: true, force: true }));
+  const root = path.join(base, 'w'), file = path.join(base, 'prototype.json'), next = file + '.next';
+  await fs.mkdir(root, { mode: 0o700 });
+  const data = { version: 2, prototype: { mode: MARKER, deadline: new Date().toISOString() },
+    workspaces: [{ id: 'w', name: 'workspace', root, token: 'ab'.repeat(32), enabled: true,
+      write: true, commands: true, shell: false, desktop: false }] };
+  await fs.writeFile(file, JSON.stringify(data), { mode: 0o600 });
+  data.workspaces[0].commands = false;
+  await fs.writeFile(next, JSON.stringify(data), { mode: 0o600 });
+  const open = fs.open;
+  let swapped = false, swapBeforeStat = false;
+  t.mock.method(fs, 'open', async (...args) => {
+    const handle = await open(...args);
+    if (args[0] !== file || swapped) return handle;
+    swapped = true;
+    let first = true;
+    return {
+      stat: async (...opts) => {
+        if (first && swapBeforeStat) { first = false; await fs.rename(next, file); }
+        return handle.stat(...opts);
+      },
+      close: () => handle.close(),
+      read: async (...opts) => {
+        if (first) { first = false; await fs.rename(next, file); }
+        return handle.read(...opts);
+      }
+    };
+  });
+  // The replacement is forced precisely between first fstat and first read.
+  assert.equal((await loadPrototype(file)).workspace.commands, true);
+  assert.equal((await loadPrototype(file)).workspace.commands, false);
+  // rename can also unlink the FD's inode before its first fstat.
+  data.workspaces[0].commands = true;
+  await fs.writeFile(next, JSON.stringify(data), { mode: 0o600 });
+  swapped = false;
+  swapBeforeStat = true;
+  assert.equal((await loadPrototype(file)).workspace.commands, false);
+  assert.equal((await loadPrototype(file)).workspace.commands, true);
+});

@@ -3,6 +3,7 @@
 // These checks do NOT sandbox a separately authorized shell or hostile same-user processes.
 const fs = require('node:fs/promises');
 const path = require('node:path');
+const { constants, linkSync, unlinkSync } = require('node:fs');
 const crypto = require('node:crypto');
 const MAX_FILE_BYTES = 4 * 1024 * 1024;
 const MAX_READ_BYTES = 512 * 1024;
@@ -80,11 +81,14 @@ async function readRaw(root, relative) {
   }
   if (!st.isFile() || st.size > MAX_FILE_BYTES) throw new Error('FILE_LIMIT: regular file up to 4 MiB required');
   const bytes = await fs.readFile(target);
+  return decodeRaw(target, bytes, st.mode);
+}
+function decodeRaw(target, bytes, mode) {
   if (bytes.length > MAX_FILE_BYTES || bytes.includes(0)) throw new Error('FILE_LIMIT: text file required');
   let text;
   try { text = decodeUtf8(bytes); }
   catch { throw new Error('FILE_ENCODING: valid UTF-8 required'); }
-  return { target, bytes, text, version: sha(bytes), mode: st.mode };
+  return { target, bytes, text, version: sha(bytes), mode };
 }
 function lineEnding(text) {
   let lf = false, crlf = false, bareCr = false;
@@ -96,14 +100,14 @@ function lineEnding(text) {
   }
   return bareCr || (lf && crlf) ? 'mixed' : crlf ? 'crlf' : lf ? 'lf' : 'none';
 }
-async function readFile(root, relative, { startLine = 1, endLine, maxBytes = MAX_READ_BYTES } = {}) {
+async function readFile(root, relative, { startLine = 1, endLine, maxBytes = MAX_READ_BYTES } = {}, load = readRaw) {
   if (!Number.isInteger(startLine) || startLine < 1 || (endLine !== undefined && (!Number.isInteger(endLine) || endLine < startLine)) ||
       !Number.isInteger(maxBytes) || maxBytes < 1 || maxBytes > MAX_READ_BYTES) {
     const error = new Error('INVALID_READ_RANGE: startLine/endLine are 1-based, endLine must be >= startLine, and maxBytes must be 1..524288');
     error.details = { fields: ['startLine', 'endLine', 'maxBytes'], constraint: 'endLine >= startLine; 1 <= maxBytes <= 524288' };
     throw error;
   }
-  const { text, bytes, version } = await readRaw(root, relative);
+  const { text, bytes, version } = await load(root, relative);
   const starts = text.length ? [0] : [];
   for (let i = 0; i < text.length; i++) if (text[i] === '\n' && i + 1 < text.length) starts.push(i + 1);
   const totalLines = starts.length;
@@ -168,6 +172,107 @@ async function writeFile(root, relative, content, expectedVersion, { createParen
     await fs.rename(tmp, target); tmp = null;
     return { path: relative, version: sha(Buffer.from(content)), bytes: Buffer.byteLength(content), created: previous === null };
   } finally { locks.delete(target); if (tmp) await fs.unlink(tmp).catch(() => {}); }
+}
+const rootFdPath = handle => '/proc/self/fd/' + handle.fd;
+async function withSharedRoot(scope, action) {
+  await scope.verifyAcl();
+  const root = await fs.open(scope.root, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
+  try {
+    await scope.verifyRootHandle(root);
+    return await action(root);
+  } finally { await root.close(); }
+}
+function singlePart(relative) {
+  const names = parts(relative);
+  if (names.length !== 1) throw new Error('PATH_DENIED: trusted-group file operations require a root-level path');
+  return names[0];
+}
+async function openSharedFile(root, name, scope) {
+  const target = path.join(rootFdPath(root), name);
+  const handle = await fs.open(target, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  try {
+    const st = await handle.stat({ bigint: true });
+    scope.validateObject(st);
+    if (!st.isFile() || st.dev !== scope.dev || st.size > BigInt(MAX_FILE_BYTES))
+      throw new Error('PATH_DENIED: trusted-group regular file required');
+    await scope.verifyObjectAcl('/proc/' + process.pid + '/fd/' + handle.fd);
+    return { handle, st, target };
+  } catch (error) { await handle.close(); throw error; }
+}
+async function sharedRaw(root, name, scope) {
+  const { handle, st, target } = await openSharedFile(root, name, scope);
+  try {
+    const buffer = Buffer.alloc(MAX_FILE_BYTES + 1);
+    let bytesRead = 0;
+    while (bytesRead < buffer.length) {
+      const result = await handle.read(buffer, bytesRead, buffer.length - bytesRead, bytesRead);
+      if (!result.bytesRead) break;
+      bytesRead += result.bytesRead;
+    }
+    return { ...decodeRaw(target, buffer.subarray(0, bytesRead), Number(st.mode)), stat: st };
+  } finally { await handle.close(); }
+}
+async function readSharedFile(scope, relative, options) {
+  const name = singlePart(relative);
+  return withSharedRoot(scope, root => readFile(scope.root, relative, options, () => sharedRaw(root, name, scope)));
+}
+async function writeSharedFile(scope, relative, content, expectedVersion, { createParents = false } = {}) {
+  const name = singlePart(relative);
+  if (createParents) throw new Error('PATH_DENIED: use create_directory for trusted-group directories');
+  if (typeof content !== 'string' || Buffer.byteLength(content) > MAX_FILE_BYTES || content.includes('\0'))
+    throw new Error('FILE_LIMIT: UTF-8 text up to 4 MiB required');
+  if (expectedVersion !== 'new')
+    throw new Error('PATH_DENIED: trusted-group publication requires expectedVersion=new');
+  const lock = path.join(scope.root, name);
+  if (locks.has(lock)) throw new Error('FILE_BUSY');
+  locks.add(lock);
+  try {
+    return await withSharedRoot(scope, async root => {
+      const target = path.join(rootFdPath(root), name);
+      // The workspace parent is protected from group writes. Stage on the
+      // same mount and keep peers out until the directory entry is published.
+      const stage = path.join(path.dirname(scope.root), '.lb-stage-' + crypto.randomUUID());
+      await fs.mkdir(stage, { mode: 0o700 });
+      const staged = path.join(stage, 'file');
+      try {
+        const stageStat = await fs.lstat(stage, { bigint: true });
+        if (!stageStat.isDirectory() || stageStat.uid !== BigInt(process.geteuid()) || (stageStat.mode & 0o777n) !== 0o700n)
+          throw new Error('PATH_DENIED: private staging required');
+        const handle = await fs.open(staged, 'wx', 0o600);
+        try {
+          const st = await handle.stat({ bigint: true });
+          if (st.dev !== scope.dev) throw new Error('PATH_DENIED: staging must be on the workspace filesystem');
+          await handle.writeFile(content);
+          await handle.chown(process.geteuid(), scope.gid);
+          await handle.chmod(0o660);
+          scope.validateObject(await handle.stat({ bigint: true }));
+          await scope.verifyObjectAcl('/proc/' + process.pid + '/fd/' + handle.fd);
+          await handle.sync();
+        } finally { await handle.close(); }
+        await scope.verifyRootHandle(root);
+        try { linkSync(staged, target); }
+        catch (error) { if (error.code === 'EEXIST') throw new Error('STALE_FILE: target already exists'); throw error; }
+        unlinkSync(staged);
+        return { path: relative, version: sha(Buffer.from(content)), bytes: Buffer.byteLength(content), created: true };
+      } finally {
+        await fs.unlink(staged).catch(error => { if (error.code !== 'ENOENT') throw error; });
+        await fs.rmdir(stage);
+      }
+    });
+  } finally { locks.delete(lock); }
+}
+async function createSharedDirectory(scope, relative) {
+  const name = singlePart(relative);
+  return withSharedRoot(scope, async root => {
+    const target = path.join(rootFdPath(root), name);
+    await fs.mkdir(target, { mode: 0o770 });
+    const handle = await fs.open(target, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
+    try {
+      scope.validateObject(await handle.stat({ bigint: true }));
+      await scope.verifyObjectAcl('/proc/' + process.pid + '/fd/' + handle.fd, true);
+    } finally { await handle.close(); }
+    return { path: relative, created: true };
+  });
 }
 const MAX_CANDIDATE_LINES = 10;
 function textMatches(text, needle) {
@@ -256,4 +361,4 @@ async function applyPatch(root, relative, expectedVersion, hunks, { dryRun = fal
   const saved = await writeFile(root, relative, result, expectedVersion);
   return { ...preview, ...saved, dryRun: false };
 }
-module.exports = { MAX_FILE_BYTES, sha, decodeUtf8, parts, resolve, listDirectory, readFile, writeFile, applyPatch };
+module.exports = { MAX_FILE_BYTES, sha, decodeUtf8, parts, resolve, listDirectory, readFile, writeFile, applyPatch, readSharedFile, writeSharedFile, createSharedDirectory };

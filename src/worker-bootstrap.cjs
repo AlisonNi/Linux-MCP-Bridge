@@ -1,4 +1,5 @@
 'use strict';
+const { workspaceWorkerAllowed } = require('./public.cjs');
 // Local object capabilities only. No serializable permission, RPC endpoint or production selection.
 const fs = require('node:fs/promises');
 const { constants } = require('node:fs');
@@ -115,7 +116,7 @@ async function releaseBootstrapLease(permit, registry, generations, lock) {
     if (!s.taken || !same(lock.bootstrap, { registrationId: s.issued.registrationId, permitId: s.issued.permitId,
       launchId: s.issued.launchId, generations: s.generations })) fail('WORKER_BOOTSTRAP_SCOPE_CHANGED');
     const config = await require('./worker-prototype.cjs').loadPrototype(path.join(registry.directory, 'prototype.json'));
-    if (!config.workspace.enabled || !config.workspace.commands || config.deadline !== Date.parse(registry.context.deadline) ||
+    if (!workspaceWorkerAllowed(config.workspace) || config.deadline !== Date.parse(registry.context.deadline) ||
         require('./worker-guard.cjs').authorizationFingerprint(config.workspace, config.deadline) !== registry.context.authorizationHash)
       fail('WORKER_BOOTSTRAP_SCOPE_CHANGED');
   }
@@ -139,7 +140,7 @@ async function coordinateBootstrapPublication(permit, registry, generations, slo
     const s = await check(permit, registry, generations);
     if (!s.taken) fail('WORKER_BOOTSTRAP_SCOPE_CHANGED');
     const config = await require('./worker-prototype.cjs').loadPrototype(path.join(registry.directory, 'prototype.json'));
-    if (!config.workspace.enabled || !config.workspace.commands || config.deadline !== Date.parse(registry.context.deadline) ||
+    if (!workspaceWorkerAllowed(config.workspace) || config.deadline !== Date.parse(registry.context.deadline) ||
         require('./worker-guard.cjs').authorizationFingerprint(config.workspace, config.deadline) !== registry.context.authorizationHash)
       fail('WORKER_BOOTSTRAP_SCOPE_CHANGED');
   }

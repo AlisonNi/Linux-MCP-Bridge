@@ -48,7 +48,7 @@ async function fixture(t, overrides = {}) {
     c.kill = signal => { c.signals.push(signal); if (!f.ignoreAll && !(f.ignoreTerm && signal === 'SIGTERM')) c.finish(null, signal); return true; };
     f.children.push(c); return c;
   };
-  f.options = { executable: '/bin/true', socketPath, run: f.run, spawn: f.spawn,
+  f.options = { executable: process.execPath, socketPath, run: f.run, spawn: f.spawn,
     fetch: async () => { if (!f.health) throw new Error('SECRET_NETWORK_DETAILS'); return { ok: true, json: async () => ({ service: 'LocalBridge-Linux' }) }; },
     healthIntervalMs: 0, queryTimeoutMs: 50, startTimeoutMs: 100, pollMs: 5,
     cleanupTimeoutMs: 100, killGraceMs: 10, killWaitMs: 10, retryDelays: [5], ...overrides };
@@ -80,7 +80,12 @@ test('Funnel owns only the exact HTTPS foreground target, validates health, and 
   assert.equal(await a.start(18794), 'https://' + host);
   await a.probe(); assert.equal(a.status().health.state, 'healthy');
   assert.equal((await fs.stat(path.join(f.dir, 'localbridge-funnel.lock'))).mode & 0o777, 0o600);
-  assert.equal((await a.stop()).state, 'verified'); assert.equal(a.status().state, 'off');
+  const cleanup = await a.stop();
+  assert.equal(cleanup.state, 'verified');
+  assert.equal(cleanup.childExitObserved, true);
+  assert.equal(cleanup.daemonConfigClearObserved, true);
+  assert.equal(cleanup.externalReachability, 'unverified');
+  assert.equal(a.status().state, 'off');
   assert.deepEqual(f.config, {}); await assert.rejects(fs.stat(path.join(f.dir, 'localbridge-funnel.lock')), /ENOENT/);
   assert.deepEqual(f.children[0].signals, ['SIGTERM']);
   assert.ok(f.calls.every(args => args[0].startsWith('--socket=')));
@@ -255,19 +260,126 @@ async function bridgeFixture(t, extra = {}) {
   const configPath = path.join(f.dir, 'workspaces.json'), auditPath = path.join(f.dir, 'audit.jsonl'), statusPath = path.join(f.dir, 'status.json');
   const setup = require('../src/setup.cjs');
   await setup.init(root, 'isolated funnel integration', configPath, auditPath);
-  const pub = require('../src/public.cjs'), original = pub.assertPublicReady;
+  if (extra.configure) await extra.configure({ root, configPath });
+  const pub = require('../src/public.cjs'), original = pub.assertRuntimeTrust;
+  const originalShared = pub.captureWorkspace;
   let b;
   f.beforeCleanup.push(async () => { await b?.stop(); await fs.rm(root, { recursive: true, force: true }); });
-  // Bridge wiring is under test. Runtime path preflight has its own real tests; this /tmp fixture stubs it.
-  pub.assertPublicReady = async () => true;
+  // Bridge wiring is under test. Runtime preflight has its own tests. Keep the real workspace binding here.
+  pub.assertRuntimeTrust = async () => true;
+  if (extra.captureWorkspace) pub.captureWorkspace = extra.captureWorkspace;
   try {
     delete require.cache[require.resolve('../src/bridge.cjs')];
     const { runBridge, PUBLIC_ACK } = require('../src/bridge.cjs');
     b = await runBridge({ configPath, auditPath, statusPath, port: 0, tunnel: true, ack: PUBLIC_ACK,
       tunnelOptions: { ...f.options, mode: 'funnel', ...(typeof extra.tunnelOptions === 'function' ? extra.tunnelOptions(f) : extra.tunnelOptions) }, ...extra.options });
-  } finally { pub.assertPublicReady = original; }
+  } finally {
+    pub.assertRuntimeTrust = original;
+    pub.captureWorkspace = originalShared;
+  }
   return { f, b, root, configPath, statusPath, auditPath };
 }
+
+test('Group Read Funnel only offers read tools and withdraws on a policy change', async t => {
+  const { loadConfig } = require('../src/config.cjs');
+  const { Client } = require('@modelcontextprotocol/sdk/client/index.js');
+  const { StreamableHTTPClientTransport } = require('@modelcontextprotocol/sdk/client/streamableHttp.js');
+  const configEdit = async (configPath, edit) => {
+    const config = JSON.parse(await fs.readFile(configPath, 'utf8'));
+    edit(config.workspaces[0]);
+    await fs.writeFile(configPath, JSON.stringify(config));
+  };
+  let reads = 0;
+  const e = await bridgeFixture(t, {
+    configure: async ({ root, configPath }) => {
+      await fs.writeFile(path.join(root, 'example.txt'), 'fixture data', { mode: 0o640 });
+      await configEdit(configPath, w => {
+        w.write = false;
+        w.commands = false;
+        w.filesystemTrust = { mode: 'group-read', gid: 1234 };
+      });
+      await assert.rejects(loadConfig(configPath), /explicitly supported/);
+    },
+    // The UID, ACL and ancestor policy is exercised in public.test.cjs.
+    captureWorkspace: async ({ root }) => ({
+      root, verify() {}, async verifyAcl() {}, async verifyRead() { reads++; }
+    })
+  });
+  await until(() => e.b.tunnel.state === 'running');
+  const [w] = await loadConfig(e.configPath, { allowSharedWorkspace: true });
+  const client = new Client({ name: 'group-read-test', version: '1' });
+  t.after(() => client.close());
+  await client.connect(new StreamableHTTPClientTransport(new URL('http://127.0.0.1:' + e.b.instance.port + '/mcp/' + w.token)));
+  const { tools } = await client.listTools();
+  assert.deepEqual(tools.map(tool => tool.name).sort(),
+    ['connection_info', 'find_files', 'list_directory', 'read_file', 'search_files', 'workspace_info']);
+  const read = await client.callTool({ name: 'read_file', arguments: { path: 'example.txt' } });
+  assert.equal(read.structuredContent.content, 'fixture data');
+  assert.equal(reads, 2);
+  await configEdit(e.configPath, item => { delete item.filesystemTrust; });
+  await until(() => e.b.status.stopReason === 'workspace-revoked', 8000);
+  assert.equal(e.b.status.tunnel.cleanup.state, 'verified');
+});
+
+test('Trusted Group Funnel publishes files but advertises no execution', async t => {
+  const gid = process.getegid();
+  if (!gid) return t.skip('fixture requires a nonzero service GID');
+  const { loadConfig } = require('../src/config.cjs');
+  const { Client } = require('@modelcontextprotocol/sdk/client/index.js');
+  const { StreamableHTTPClientTransport } = require('@modelcontextprotocol/sdk/client/streamableHttp.js');
+  const e = await bridgeFixture(t, {
+    configure: async ({ configPath }) => {
+      const config = JSON.parse(await fs.readFile(configPath, 'utf8'));
+      Object.assign(config.workspaces[0], { commands: false, filesystemTrust: { mode: 'trusted-group', gid } });
+      await fs.writeFile(configPath, JSON.stringify(config));
+    },
+    captureWorkspace: async ({ root }) => ({
+      root, gid, dev: (await fs.stat(root, { bigint: true })).dev,
+      verify() {}, async verifyAcl() {}, async verifyRootHandle() {}, async verifyObjectAcl() {},
+      validateObject(st) { assert.equal(st.mode & 0o777n, 0o660n); }
+    })
+  });
+  const [w] = await loadConfig(e.configPath, { allowSharedWorkspace: true });
+  const client = new Client({ name: 'trusted-group-test', version: '1' });
+  t.after(() => client.close());
+  await client.connect(new StreamableHTTPClientTransport(new URL('http://127.0.0.1:' + e.b.instance.port + '/mcp/' + w.token)));
+  assert.deepEqual((await client.listTools()).tools.map(tool => tool.name).sort(),
+    ['connection_info', 'create_directory', 'list_directory', 'read_file', 'workspace_info', 'write_file']);
+  const created = await client.callTool({ name: 'write_file', arguments: { path: 'example', content: 'shared', expectedVersion: 'new' } });
+  assert.equal(created.structuredContent.created, true);
+  assert.equal((await fs.stat(path.join(e.root, 'example'))).mode & 0o777, 0o660);
+});
+
+test('workspace inode replacement revokes Jobs and verifies Funnel cleanup', async t => {
+  const e = await bridgeFixture(t);
+  await until(() => e.b.tunnel.state === 'running');
+  const [w] = await require('../src/config.cjs').loadConfig(e.configPath);
+  const job = await e.b.instance.jobs.run(w, 'sleep 60', { timeoutSeconds: 60, waitMs: 0 });
+  // Keep the original inode alive until the identity check completes.
+  const replacement = await mkTempDir('.lb-funnel-workspace-');
+  t.after(() => fs.rm(replacement, { recursive: true, force: true }));
+  await fs.rename(e.root, path.join(replacement, 'old-root'));
+  await fs.mkdir(e.root, { mode: 0o700 });
+  await assert.rejects(e.b.instance.jobs.run(w, 'true', { timeoutSeconds: 5 }), /PERMISSION_DENIED/);
+  const denied = await fetch('http://127.0.0.1:' + e.b.instance.port + '/mcp/' + w.token).catch(() => null);
+  assert.ok(denied === null || denied.status === 404);
+  await until(() => e.b.status.stopReason === 'workspace-revoked', 8000);
+  await e.b.stop();
+  assert.equal(e.b.instance.jobs.jobs.get(job.jobId).done, true);
+  assert.equal(e.b.status.tunnel.cleanup.state, 'verified');
+});
+
+test('workspace mode drift revokes idle MCP and reports an unverified Funnel removal', async t => {
+  const e = await bridgeFixture(t);
+  await until(() => e.b.tunnel.state === 'running');
+  e.f.keepRule = true;
+  await fs.chmod(e.root, 0o750);
+  await until(() => e.b.status.stopReason === 'workspace-revoked', 8000);
+  await e.b.stop();
+  assert.equal(e.b.status.tunnel.state, 'cleanup-warning');
+  assert.equal(e.b.status.tunnel.cleanup.state, 'warning');
+  await assert.rejects(fetch('http://127.0.0.1:' + e.b.instance.port + '/healthz'));
+});
 
 test('bridge Funnel panic closes real jobs/backend while unknown revocation is bounded and reported', async t => {
   let freeze = false, queryStarted = false, releaseQuery;
@@ -334,18 +446,22 @@ test('bridge Funnel rechecks the original deadline after preflight before openin
   const f = await fixture(t), root = await mkTempDir('.lb-funnel-deadline-');
   const configPath = path.join(f.dir, 'workspaces.json'), auditPath = path.join(f.dir, 'audit.jsonl');
   await require('../src/setup.cjs').init(root, 'deadline fixture', configPath, auditPath);
-  const pub = require('../src/public.cjs'), original = pub.assertPublicReady;
+  const pub = require('../src/public.cjs'), original = pub.assertRuntimeTrust;
   let b;
   f.beforeCleanup.push(async () => { await b?.stop(); await fs.rm(root, { recursive: true, force: true }); });
-  pub.assertPublicReady = async () => true;
+  pub.assertRuntimeTrust = async () => true;
   try {
     delete require.cache[require.resolve('../src/bridge.cjs')];
     const { runBridge, PUBLIC_ACK } = require('../src/bridge.cjs');
+    const deadline = Date.now() + 10000;
+    const now = t.mock.method(Date, 'now', Date.now);
     await assert.rejects(runBridge({ configPath, auditPath, statusPath: path.join(f.dir, 'status.json'), port: 0,
-      tunnel: true, ack: PUBLIC_ACK, publicHours: 1, publicUntil: new Date(Date.now() + 50).toISOString(),
-      tunnelOptions: { ...f.options, mode: 'funnel', queryTimeoutMs: 500, run: async (...args) => { await wait(80); return f.run(...args); } }
+      tunnel: true, ack: PUBLIC_ACK, publicHours: 1, publicUntil: new Date(deadline).toISOString(),
+      tunnelOptions: { ...f.options, mode: 'funnel', queryTimeoutMs: 500, run: async (...args) => { now.mock.mockImplementation(() => deadline + 1); return f.run(...args); } }
     }).then(value => { b = value; return value; }), /PUBLIC_DEADLINE_EXPIRED/);
-  } finally { pub.assertPublicReady = original; }
+  } finally {
+    pub.assertRuntimeTrust = original;
+  }
   assert.equal(f.children.length, 0); assert.doesNotMatch(await fs.readFile(auditPath, 'utf8'), /bridge.starting/);
 });
 

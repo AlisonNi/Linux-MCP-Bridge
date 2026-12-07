@@ -1,4 +1,5 @@
 'use strict';
+const { captureWorkspace, workspaceTrustKey, workspaceWorkerAllowed } = require('./public.cjs');
 // P3 local Native entry coordinator. One original owner coordinates the three
 // transient Native roles, the single controller-owned MCP child and the saved
 // closed outcome. Never switches the default ordinary-Jobs backend, never
@@ -41,6 +42,8 @@ const statusSchema = z.object({
   state: z.enum(['starting', 'ready', 'maintaining', 'stopping', 'closed', 'failed', 'unverified']),
   backend: z.literal('native-worker-mcp-v1'),
   workspaceId: z.string().min(1).max(80),
+  workspaceTrust: z.string().max(1024).optional(),
+  workspaceRootIdentity: z.string().regex(/^\d+:\d+$/).optional(),
   generationId: uuid.optional(),
   sessionId: uuid.optional(),
   workerRuntimeInstanceId: uuid,
@@ -122,9 +125,9 @@ function validateHttpsOrigin(origin) {
 
 async function verifyLiveUserWorkspace(userConfigPath, expected, expectedRootStat = null) {
   let list;
-  try { list = await loadConfig(userConfigPath); } catch { fail('OWNER_JOB_ACCESS_REFUSED'); }
+  try { list = await loadConfig(userConfigPath, { allowSharedWorkspace: !!expected.filesystemTrust }); } catch { fail('OWNER_JOB_ACCESS_REFUSED'); }
   const w = list.find(item => item.id === expected.id);
-  if (!w || !w.enabled || !w.commands || w.shell || w.desktop || w.publicReadOnly ||
+  if (!workspaceWorkerAllowed(w) || workspaceTrustKey(w) !== workspaceTrustKey(expected) ||
       w.root !== expected.root || w.token !== expected.token ||
       (expected.write !== undefined && w.write !== expected.write)) fail('OWNER_JOB_ACCESS_REFUSED');
   if (expectedRootStat) {
@@ -271,15 +274,17 @@ async function startNativeEntry({ entryDir, configPath, workspaceId, transportDi
     fail('NATIVE_ENTRY_CONFLICT', { existingState: existing.state });
   }
 
-  const workspaces = await loadConfig(configPath);
+  const workspaces = await loadConfig(configPath, { allowSharedWorkspace: true });
   const workspace = workspaces.find(w => w.id === workspaceId);
-  if (!workspace || !workspace.enabled || !workspace.commands || workspace.shell || workspace.desktop || workspace.publicReadOnly)
+  if (!workspaceWorkerAllowed(workspace))
     fail('NATIVE_ENTRY_WORKSPACE_REFUSED');
   if (inside(workspace.root, entryDir) || inside(entryDir, workspace.root) ||
       inside(workspace.root, transportDirectory) || inside(entryDir, transportDirectory))
     fail('NATIVE_ENTRY_LOCATION_REFUSED');
 
   await verifyReadyTransportArtifacts(transportDirectory);
+  const workspaceScope = await captureWorkspace(workspace);
+  const sharedScope = workspace.filesystemTrust ? workspaceScope : null;
   const rootStat = await fs.stat(workspace.root);
   const self = await processIdentity();
   const owner = { pid: self.pid, bootId: self.bootId, startTime: self.startTime };
@@ -294,7 +299,8 @@ async function startNativeEntry({ entryDir, configPath, workspaceId, transportDi
     prototype: { mode: MARKER, deadline: deadlineIso },
     workspaces: [{
       id: workspace.id, name: workspace.name, root: workspace.root, token: workspace.token,
-      enabled: true, write: workspace.write, commands: true, shell: false, desktop: false
+      enabled: true, write: workspace.write, commands: workspace.commands, shell: false, desktop: false,
+      ...(workspace.filesystemTrust ? { filesystemTrust: workspace.filesystemTrust } : {})
     }]
   };
   await fs.writeFile(path.join(stateDir, 'prototype.json'), JSON.stringify(prototypeConfig, null, 2) + '\n', { mode: 0o600 });
@@ -308,6 +314,7 @@ async function startNativeEntry({ entryDir, configPath, workspaceId, transportDi
   const startedAt = new Date().toISOString();
   let record = await writeEntryStatus(entryDir, {
     version: 1, state: 'starting', backend: 'native-worker-mcp-v1', workspaceId: workspace.id,
+    ...(sharedScope ? { workspaceTrust: workspaceTrustKey(workspace), workspaceRootIdentity: sharedScope.rootIdentity } : {}),
     workerRuntimeInstanceId, ...(requestedPort > 0 ? { port: requestedPort } : {}), deadline: deadlineIso,
     owner, configPath, stateDir, startedAt, updatedAt: startedAt
   });
@@ -341,6 +348,8 @@ async function startNativeEntry({ entryDir, configPath, workspaceId, transportDi
     const probed = await probeProductMcp(port, workspace, deadlineIso, workerRuntimeInstanceId, workerEntry.generationId);
     if (probed.runtimeInstanceId !== liveStatus.result.runtimeInstanceId || !await probeHealth(port))
       fail('NATIVE_ENTRY_READY_VERIFY_FAILED');
+    workspaceScope.verify();
+    await sharedScope?.verifyAcl();
     await verifyLiveUserWorkspace(configPath, workspace, rootStat).catch(() => fail('NATIVE_ENTRY_WORKSPACE_REFUSED'));
 
     record = await writeEntryStatus(entryDir, {
@@ -358,7 +367,14 @@ async function startNativeEntry({ entryDir, configPath, workspaceId, transportDi
     configWatchTimer = setInterval(() => {
       if (configChecking || configRevoked || Date.now() >= deadlineMs) return;
       configChecking = true;
-      verifyLiveUserWorkspace(configPath, workspace, rootStat).catch(async () => {
+      verifyLiveUserWorkspace(configPath, workspace, rootStat).then(async live => {
+        workspaceScope.verify();
+        if (sharedScope) {
+          if (path.resolve(live.configuredRoot) !== sharedScope.root || live.configuredRoot.split('/').includes('..'))
+            throw new Error('NATIVE_ENTRY_WORKSPACE_REFUSED');
+          await sharedScope.verifyAcl();
+        }
+      }).catch(async () => {
         if (configRevoked || Date.now() >= deadlineMs) return;
         configRevoked = true;
         clearInterval(configWatchTimer);
@@ -673,7 +689,7 @@ async function resolveNativeEntryUrl({ entryDir, configPath, port, origin } = {}
   const userConfigPath = configPath || saved.configPath;
   if (userConfigPath) {
     await verifyLiveUserWorkspace(userConfigPath, {
-      id: proto.workspace.id, root: proto.workspace.root, token: proto.workspace.token
+      id: proto.workspace.id, root: proto.workspace.root, token: proto.workspace.token, filesystemTrust: proto.workspace.filesystemTrust
     });
   }
 

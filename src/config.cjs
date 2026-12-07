@@ -8,14 +8,14 @@ const { normalizeLinuxObservation } = require('./linux-observation.cjs');
 const { normalizeBuildProfiles } = require('./build.cjs');
 const { normalizeHardwareTests } = require('./hardware-test.cjs');
 function defaultPath() { return path.join(process.env.XDG_CONFIG_HOME || path.join(os.homedir(), '.config'), 'localbridge-linux', 'workspaces.json'); }
-async function loadConfig(file = process.env.LOCALBRIDGE_CONFIG_PATH || defaultPath()) {
+async function loadConfig(file = process.env.LOCALBRIDGE_CONFIG_PATH || defaultPath(), { allowSharedWorkspace = false } = {}) {
   const st = await fs.lstat(file);
   if (!st.isFile() || st.isSymbolicLink() || st.size > 128 * 1024) throw new Error('CONFIG_INVALID: regular config file required');
   if (process.platform === 'linux' && ((st.mode & 0o077) !== 0 || st.uid !== process.getuid())) throw new Error('CONFIG_PERMISSIONS: owner-only file required');
   const data = JSON.parse(await fs.readFile(file, 'utf8'));
-  return normalizeConfig(data, () => fs.realpath(file).then(path.dirname));
+  return normalizeConfig(data, () => fs.realpath(file).then(path.dirname), { allowSharedWorkspace });
 }
-async function normalizeConfig(data, configDirectory) {
+async function normalizeConfig(data, configDirectory, { allowSharedWorkspace = false } = {}) {
   if (!data || ![1, 2].includes(data.version) || !Array.isArray(data.workspaces) || data.workspaces.length < 1 || data.workspaces.length > 24) throw new Error('CONFIG_INVALID: version and workspaces required');
   const tokens = new Set(), ids = new Set();
   const workspaces = [];
@@ -31,6 +31,16 @@ async function normalizeConfig(data, configDirectory) {
     if (w.publicReadOnly !== undefined && typeof w.publicReadOnly !== 'boolean') throw new Error('CONFIG_INVALID: public flag');
     if (w.desktop !== undefined && typeof w.desktop !== 'boolean') throw new Error('CONFIG_INVALID: desktop flag');
     const desktop = w.desktop === true;
+    const trust = w.filesystemTrust;
+    if (trust !== undefined && (!allowSharedWorkspace || data.version !== 2 || !trust ||
+        !['group-read', 'trusted-group'].includes(trust.mode) ||
+        Object.keys(trust).some(key => !['mode', 'gid', 'owners'].includes(key)) ||
+        !Number.isInteger(trust.gid) || trust.gid <= 0 || trust.gid >= 0xffffffff ||
+        (trust.owners !== undefined && (trust.mode !== 'trusted-group' || !Array.isArray(trust.owners) ||
+          trust.owners.length > 64 || trust.owners.some(uid => !Number.isInteger(uid) || uid <= 0 || uid >= 0xffffffff))) ||
+        (trust.mode === 'group-read' && w.write) || w.commands || w.shell || desktop || publicReadOnly ||
+        w.buildProfiles || w.hardwareTests || w.linuxObservation))
+      throw new Error('CONFIG_INVALID: shared workspace requires an explicitly supported read-only execution policy');
     const linuxObservation = normalizeLinuxObservation(w.linuxObservation);
     if (linuxObservation && (data.version !== 2 || publicReadOnly))
       throw new Error('CONFIG_INVALID: linuxObservation requires a private version 2 workspace');
@@ -60,11 +70,15 @@ async function normalizeConfig(data, configDirectory) {
       continue;
     }
     ids.add(w.id); tokens.add(w.token);
-    workspaces.push({ id: w.id, name: w.name, root, token: w.token, enabled: w.enabled, write: w.write,
+    const workspace = { id: w.id, name: w.name, root, token: w.token, enabled: w.enabled, write: w.write,
       commands: policy.enabled, shell: data.version === 2 && w.shell, commandMode: policy.mode, legacyConfig: data.version === 1, desktop,
       publicReadOnly, expiresAt: publicReadOnly ? w.expiresAt : undefined,
       ...(linuxObservation ? { linuxObservation } : {}), ...(buildProfiles.length ? { buildProfiles } : {}),
-      ...(hardwareTests ? { hardwareTests } : {}) });
+      ...(hardwareTests ? { hardwareTests } : {}) };
+    if (trust) workspace.filesystemTrust = Object.freeze({ mode: trust.mode, gid: trust.gid,
+      ...(trust.owners ? { owners: Object.freeze([...new Set(trust.owners)].sort((a, b) => a - b)) } : {}) });
+    Object.defineProperty(workspace, 'configuredRoot', { value: w.root });
+    workspaces.push(workspace);
   }
   return workspaces;
 }

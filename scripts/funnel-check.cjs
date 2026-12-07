@@ -2,10 +2,15 @@
 // Read-only local preflight. No lease, daemon startup, login or public route creation.
 const { Funnel } = require('../src/funnel.cjs');
 const { loadConfig } = require('../src/config.cjs');
+const { captureWorkspace } = require('../src/public.cjs');
 const fs = require('node:fs/promises');
 const { setTimeout: delay } = require('node:timers/promises');
 async function checkFunnel(options = {}) {
-  const workspaces = await loadConfig(options.workspaceConfig);
+  const workspaces = await loadConfig(options.workspaceConfig, { allowSharedWorkspace: true });
+  for (const w of workspaces) {
+    if (w.enabled && w.filesystemTrust)
+      await captureWorkspace(w);
+  }
   const funnel = new Funnel(() => {}, { ...options, workspaceRoots: workspaces.map(w => w.root) });
   let managedOwner = null;
   if (options.managedStatusPath) {

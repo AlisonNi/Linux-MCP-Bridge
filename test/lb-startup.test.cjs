@@ -64,7 +64,7 @@ async function privateFunnel(t, f) {
   const socket = net.createServer(), socketPath = path.join(dir, 'private 100%.sock');
   await new Promise(resolve => socket.listen(socketPath, resolve)); await fs.chmod(socketPath, 0o600);
   t.after(async () => { await new Promise(resolve => socket.close(resolve)); await fs.rm(dir, { recursive: true, force: true }); });
-  const cli = path.join(dir, 'fake-tailscale.cjs');
+  const cli = path.join(f.env.LB_TEST_BASE, 'bin', 'fake-tailscale.cjs');
   await fs.writeFile(cli, '#!' + process.execPath + '\n' +
     "if(process.env.LB_FAKE_FUNNEL_FAIL){console.error('SECRET_MANAGEMENT_URL');process.exit(1);}" +
     "console.log(JSON.stringify(process.argv.includes('funnel')?{}:{BackendState:'Running',Self:{Online:true,DNSName:'rk.fixture.ts.net'}}));\n", { mode: 0o700 });
@@ -76,10 +76,56 @@ test('lb Funnel mode is explicit, timed, private-socket-only and independent of 
   const result = await start(env, ['--funnel']);
   assert.equal(result.code, 0, result.stderr); assert.match(result.stdout, /Type|ENABLED/);
   const unit = await fs.readFile(f.unit, 'utf8');
-  assert.match(unit, /src\/bridge.cjs --funnel/); assert.match(unit, /LOCALBRIDGE_TUNNEL_MODE=funnel/);
+  assert.match(unit, /scripts\/lb" _funnel-exec/); assert.match(unit, /LOCALBRIDGE_TUNNEL_MODE=funnel/);
   assert.match(unit, /LOCALBRIDGE_PUBLIC_HOURS=12/); assert.match(unit, /LOCALBRIDGE_PUBLIC_UNTIL=/);
   assert.ok(unit.includes(env.LB_TAILSCALE_SOCKET.replaceAll('%', '%%')));
   assert.match(unit, /KillMode=control-group/); assert.doesNotMatch(unit, /^\[Install\]$|--bg|enable-linger/m);
+});
+
+test('Funnel service launcher checks runtime before loading the bridge', async t => {
+  const root = await mkTempDir('.lb-cli-start-');
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  for (const dir of ['src', 'scripts', 'node_modules']) await fs.mkdir(path.join(root, dir), { mode: 0o700 });
+  for (const file of ['scripts/lb', 'src/public.cjs'])
+    await fs.writeFile(path.join(root, file), await fs.readFile(path.join(__dirname, '..', file)), { mode: 0o600 });
+  for (const file of ['package.json', 'package-lock.json']) await fs.writeFile(path.join(root, file), '{}', { mode: 0o600 });
+  const entry = path.join(root, 'src/bridge.cjs');
+  await fs.writeFile(entry, 'console.log("fixture bridge loaded");', { mode: 0o600 });
+  const args = [path.join(root, 'scripts/lb'), '_funnel-exec', process.execPath];
+  const env = { ...process.env, LB_TAILSCALE: '', NODE_OPTIONS: '--require=/nonexistent-preload' };
+  const launch = () => execute('/bin/bash', args, { env });
+  assert.match((await launch()).stdout, /fixture bridge loaded/);
+  await fs.chmod(entry, 0o662);
+  await assert.rejects(launch(), error => {
+    assert.equal(error.code, 78);
+    assert.equal(error.stdout, '');
+    assert.match(error.stderr, /PUBLIC_UNTRUSTED_PATH/);
+    return true;
+  });
+});
+
+test('Native launchers check Runtime before loading Worker or Ingress entry scripts', async t => {
+  const root = await mkTempDir('.lb-cli-start-');
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  for (const dir of ['src', 'scripts', 'node_modules']) await fs.mkdir(path.join(root, dir), { mode: 0o700 });
+  for (const file of ['scripts/lb', 'src/public.cjs'])
+    await fs.writeFile(path.join(root, file), await fs.readFile(path.join(__dirname, '..', file)), { mode: 0o600 });
+  for (const file of ['package.json', 'package-lock.json', 'src/bridge.cjs'])
+    await fs.writeFile(path.join(root, file), '{}', { mode: 0o600 });
+  for (const [command, script] of [['native-start', 'native-entry.cjs'], ['native-https-ingress', 'native-https-ingress.cjs']]) {
+    const entry = path.join(root, 'scripts', script);
+    await fs.writeFile(entry, 'console.log("fixture entry loaded");', { mode: 0o600 });
+    const launch = () => execute('/bin/bash', [path.join(root, 'scripts/lb'), command],
+      { env: { ...process.env, NODE_OPTIONS: '--require=/nonexistent-preload' } });
+    assert.match((await launch()).stdout, /fixture entry loaded/);
+    await fs.chmod(entry, 0o620);
+    await assert.rejects(launch(), error => {
+      assert.equal(error.stdout, '');
+      assert.match(error.stderr, /PUBLIC_UNTRUSTED_PATH/);
+      return true;
+    });
+    await fs.chmod(entry, 0o600);
+  }
 });
 
 test('lb Funnel preflight/zero-hours rejection does not stop a live service or leak CLI diagnostics', async t => {

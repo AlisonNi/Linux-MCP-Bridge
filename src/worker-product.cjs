@@ -1,4 +1,5 @@
 'use strict';
+const { workspaceWorkerAllowed } = require('./public.cjs');
 // Explicit owner-only laboratory composition. Never selected by lb/start/public.
 const fs = require('node:fs/promises'), path = require('node:path'), crypto = require('node:crypto');
 const { constants } = require('node:fs');
@@ -58,7 +59,7 @@ async function startLocalProductSession({ registry, execution, permit, startupBu
     if (Date.now() >= Date.parse(offer.deadline)) return { reason: 'expired', authorizationState: 'expired' };
     try {
       const config = await loadPrototype(path.join(registry.directory, 'prototype.json'));
-      if (!config.workspace.enabled || !config.workspace.commands || config.workspace.write !== scope.workspace.write)
+      if (!workspaceWorkerAllowed(config.workspace) || config.workspace.write !== scope.workspace.write)
         return { reason: 'revoked', authorizationState: 'revoked' };
       if (config.deadline !== Date.parse(offer.deadline) || !same(config.workspace, scope.workspace)) return { reason: 'stop', authorizationState: 'changed' };
     } catch { return { reason: 'revoked', authorizationState: 'unverified' }; }

@@ -1,4 +1,5 @@
 'use strict';
+const { captureWorkspace, workspaceWorkerAllowed, workspaceTrustKey } = require('./public.cjs');
 // Explicitly local-only prototype. Never selected by the normal server/bridge entrypoints.
 const fs = require('node:fs/promises');
 const { readProcText } = require('./worker-proc.cjs');
@@ -6,7 +7,7 @@ const path = require('node:path');
 const http = require('node:http');
 const crypto = require('node:crypto');
 const { z } = require('zod');
-const { loadConfig, matchWorkspace } = require('./config.cjs');
+const { normalizeConfig, matchWorkspace } = require('./config.cjs');
 const { Jobs, LIMITS } = require('./jobs.cjs');
 const { JobArchive } = require('./job-archive.cjs');
 const { openCommandSubmissions } = require('./worker-command-submissions.cjs');
@@ -45,17 +46,38 @@ const requestSchema = z.object({ action: z.enum(Object.keys(schemas)), arguments
   nativeBinding: nativeBindingSchema.optional() }).strict();
 const effectfulActions = new Set(['run', 'cancel', 'stop', 'submit-command']);
 async function loadPrototype(file) {
-  const st = await fs.lstat(file);
   const invalid = check => Object.assign(new Error('PROTOTYPE_CONFIG_INVALID'), { code: 'PROTOTYPE_CONFIG_INVALID',
     privateState: Object.freeze({ kind: 'CONFIG', check }) });
-  if (!st.isFile() || st.isSymbolicLink()) throw invalid('TYPE');
-  if ((st.mode & 0o077) || st.uid !== process.getuid()) throw invalid('ATTRIBUTES');
-  if (st.size > 65536) throw invalid('SIZE');
-  const data = JSON.parse(await fs.readFile(file, 'utf8'));
+  const { O_RDONLY, O_NOFOLLOW, O_NONBLOCK } = require('node:fs').constants;
+  const handle = await fs.open(file, O_RDONLY | O_NOFOLLOW | O_NONBLOCK).catch(error => {
+    if (error.code === 'ELOOP') throw invalid('TYPE');
+    throw error;
+  });
+  let data;
+  try {
+    const before = await handle.stat({ bigint: true });
+    if (!before.isFile()) throw invalid('TYPE');
+    if ((before.mode & 0o077n) || before.uid !== BigInt(process.getuid()) || before.nlink > 1n) throw invalid('ATTRIBUTES');
+    if (before.size > 65536n) throw invalid('SIZE');
+    const buffer = Buffer.alloc(65537);
+    let length = 0;
+    while (length < buffer.length) {
+      const { bytesRead } = await handle.read(buffer, length, buffer.length - length, null);
+      if (!bytesRead) break;
+      length += bytesRead;
+    }
+    const after = await handle.stat({ bigint: true });
+    // Atomic replacement may unlink the opened inode, but the contents of
+    // that inode must remain stable. An in-place edit never authorizes E2.
+    if (BigInt(length) !== before.size || before.size !== after.size || before.mtimeNs !== after.mtimeNs ||
+        before.mode !== after.mode || before.uid !== after.uid || after.nlink > 1n ||
+        (before.ctimeNs !== after.ctimeNs && after.nlink !== 0n)) throw invalid('CHANGED');
+    data = JSON.parse(buffer.subarray(0, length).toString('utf8'));
+  } finally { await handle.close(); }
   if (data.prototype?.mode !== MARKER || typeof data.prototype.deadline !== 'string') throw new Error('PROTOTYPE_OPT_IN_REQUIRED');
   const deadline = Date.parse(data.prototype.deadline);
   if (!Number.isFinite(deadline) || new Date(deadline).toISOString() !== data.prototype.deadline) throw new Error('PROTOTYPE_CONFIG_INVALID');
-  const list = await loadConfig(file);
+  const list = await normalizeConfig(data, () => fs.realpath(path.dirname(file)), { allowSharedWorkspace: true });
   if (list.length !== 1 || list[0].publicReadOnly || list[0].shell || list[0].desktop) throw new Error('PROTOTYPE_SANDBOX_ONLY');
   return { workspace: list[0], deadline };
 }
@@ -69,7 +91,8 @@ async function startPrototype(configPath, { runtimeInstanceId = crypto.randomUUI
   if (!st.isDirectory() || st.isSymbolicLink() || (st.mode & 0o077) || st.uid !== process.getuid() || await fs.realpath(directory) !== directory)
     throw new Error('PROTOTYPE_PRIVATE_DIRECTORY_REQUIRED');
   const { workspace, deadline } = await loadPrototype(configPath);
-  if (!workspace.enabled || !workspace.commands || deadline <= Date.now() || deadline - Date.now() > 3600000) throw new Error('PROTOTYPE_AUTHORIZATION_INVALID');
+  if (!workspaceWorkerAllowed(workspace) || (workspace.filesystemTrust && !submissionScope) || deadline <= Date.now() || deadline - Date.now() > 3600000) throw new Error('PROTOTYPE_AUTHORIZATION_INVALID');
+  const sharedScope = workspace.filesystemTrust ? await captureWorkspace(workspace) : null;
   const socketPath = path.join(directory, 'worker.sock');
   if (Buffer.byteLength(socketPath) > 100) throw new Error('PROTOTYPE_SOCKET_PATH_LIMIT');
   try { await fs.lstat(socketPath); throw new Error('PROTOTYPE_SOCKET_EXISTS'); } catch (e) { if (e.code !== 'ENOENT') throw e; }
@@ -93,9 +116,10 @@ async function startPrototype(configPath, { runtimeInstanceId = crypto.randomUUI
     assertExecution();
     const current = await loadPrototype(configPath), w = current.workspace;
     const rootNow = await fs.stat(w.root);
-    if (current.deadline !== deadline || !w.enabled || !w.commands || w.id !== workspace.id || w.root !== workspace.root || w.token !== workspace.token || w.write !== workspace.write ||
+    if (current.deadline !== deadline || !workspaceWorkerAllowed(w) || workspaceTrustKey(w) !== workspaceTrustKey(workspace) || w.id !== workspace.id || w.root !== workspace.root || w.token !== workspace.token || w.write !== workspace.write ||
         rootNow.dev !== rootIdentity.dev || rootNow.ino !== rootIdentity.ino)
       throw new Error('PERMISSION_DENIED');
+    await sharedScope?.verifyAcl();
     if (stopping || Date.now() >= deadline) throw new Error('PERMISSION_DENIED');
     assertExecution();
     return w;
@@ -132,6 +156,8 @@ async function startPrototype(configPath, { runtimeInstanceId = crypto.randomUUI
         const binding = parsed.data.nativeBinding;
         if (binding && (!submissions || binding.runtimeInstanceId !== runtimeInstanceId || binding.generationId !== submissionScope.generationId))
           throw Object.assign(new Error('WORKER_IDENTITY_MISMATCH'), { actionMayHaveCompleted: false });
+        if (!w.commands && ['run', 'submit-command', 'cancel'].includes(action))
+          throw new Error('PERMISSION_DENIED');
         const submit = action === 'submit-command', lookup = action === 'command-submission';
         if ((submit || lookup) && !submissions) throw new Error('INVALID_ARGUMENT: action requires Native Worker');
         const args = schemas[action].safeParse(parsed.data.arguments);
@@ -157,7 +183,7 @@ async function startPrototype(configPath, { runtimeInstanceId = crypto.randomUUI
         let result;
         if (action === 'info') result = { prototype: MARKER, runtimeInstanceId, workspaceId: workspace.id, root: workspace.root,
           processIdentity: identity, deadline: new Date(deadline).toISOString(), processSurvivesControllerDisconnect: true,
-          processSurvivesDeviceRestart: false, automaticReplay: false, commandMode: 'sandbox',
+          processSurvivesDeviceRestart: false, automaticReplay: false, commandMode: current.commandMode,
           ...(submissions ? { nativeCommandGenerationId: submissionScope.generationId } : {}),
           resultArchive: { available: archive.available, limits: archive.limits, metaReserve: archive.metaReserve } };
         if (action === 'run') result = await jobs.run(current, args.data.command, args.data);

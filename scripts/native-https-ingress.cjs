@@ -72,6 +72,7 @@ async function main() {
       waitMs: intFlag(flags, '--wait-ms', 10000)
     });
     process.stdout.write(JSON.stringify(result) + '\n');
+    if (result.state !== 'stopped' || result.routeRevoked !== true) process.exitCode = 78;
     return;
   }
   if (sub === 'start') {
@@ -104,6 +105,7 @@ async function main() {
       });
       const closed = await handle.waitUntilStopped();
       process.stdout.write(JSON.stringify(closed) + '\n');
+      if (closed.state === 'cleanup-warning') process.exitCode = 78;
     } finally {
       process.off('SIGTERM', terminate);
       process.off('SIGINT', interrupt);

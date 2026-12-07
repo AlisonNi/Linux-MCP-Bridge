@@ -63,7 +63,7 @@ async function createEntryHarness(t) {
 
   let genIndex = 0;
   const generations = [];
-  function makeBindManager({ loseStopAck = false, failStartup = false } = {}) {
+  function makeBindManager({ loseStopAck = false, failStartup = false, preload } = {}) {
     return async ({ registry, stateDir, port = 0 }) => {
       if (failStartup) throw Object.assign(new Error('INJECTED_MANAGER_FAILURE'), { code: 'INJECTED_MANAGER_FAILURE' });
       const idx = ++genIndex;
@@ -124,7 +124,7 @@ async function createEntryHarness(t) {
         const role = entry.role;
         const offset = args.indexOf('--');
         const child = spawn(args[offset + 1], args.slice(offset + 2), {
-          env: { ...process.env, NOTIFY_SOCKET: notifySocket },
+          env: { ...process.env, NOTIFY_SOCKET: notifySocket, ...(preload ? { NODE_OPTIONS: '--require=' + preload } : {}) },
           stdio: ['ignore', 'pipe', 'pipe']
         });
         const exited = new Promise(resolve => child.once('exit', () => resolve()));
@@ -629,4 +629,137 @@ test('P4 Native evidence bundle: live/archive --capture-protocol, backend execut
 
   archiveAbort.abort();
   await archiveRun;
+});
+
+for (const mode of ['group-read', 'trusted-group']) test('Native shared entry (' + mode + ') keeps its policy across handoff and withdraws on GID change', { timeout: 90000 }, async t => {
+  const h = await createEntryHarness(t);
+  const trust = require('../src/public.cjs');
+  const modulePath = require.resolve('../src/native-entry.cjs');
+  const originalModule = require.cache[modulePath];
+  const preload = path.join(h.base, 'preload.cjs');
+  // The manager is a substitute and the managed scratch ancestors remain
+  // private. Simulate only the shared scope check across the real role processes.
+  const capture = async workspace => {
+    const st = await require('node:fs/promises').stat(workspace.root, { bigint: true });
+    return { root: workspace.root, rootIdentity: st.dev + ':' + st.ino, dev: st.dev, gid: workspace.filesystemTrust.gid,
+      verify() {}, async verifyAcl() {}, async verifyRead() {}, async verifyObjectAcl() {}, async verifyRootHandle() {},
+      validateObject(file) {
+        if (file.gid !== BigInt(workspace.filesystemTrust.gid) || (file.mode & 0o777n) !== 0o660n) throw new Error('TEST_FILE_MODE');
+      } };
+  };
+  await fs.writeFile(preload, 'require(' + JSON.stringify(require.resolve('../src/public.cjs')) +
+    ').captureWorkspace = ' + capture.toString() + ';', { mode: 0o600 });
+  const gid = process.getegid();
+  const workspace = { ...h.workspace, commands: false, write: mode === 'trusted-group',
+    filesystemTrust: { mode, gid } };
+  const save = () => fs.writeFile(h.configPath, JSON.stringify({ version: 2, workspaces: [workspace] }));
+  await save();
+  let call;
+  t.mock.method(trust, 'captureWorkspace', capture);
+  try {
+    delete require.cache[modulePath];
+    call = require(modulePath).startNativeEntry;
+  } finally {
+    require.cache[modulePath] = originalModule;
+  }
+  let readyResolve;
+  const readyPromise = new Promise(resolve => { readyResolve = resolve; });
+  const running = call({ entryDir: h.entryDir, configPath: h.configPath,
+    workspaceId: workspace.id, transportDirectory: h.transportDirectory, durationMs: 60000, ack: NATIVE_ENTRY_ACK
+  }, { bindManager: h.makeBindManager({ preload }), publishReady: readyResolve });
+  const options = { entryDir: h.entryDir, configPath: h.configPath };
+  t.after(() => stopNativeEntry(options).catch(() => {}));
+  const ready = await Promise.race([readyPromise, running.then(() => { throw new Error('Native shared entry closed before ready'); })]);
+  const opened = await inspectNativeEntry(options);
+  assert.equal(opened.saved.workspaceTrust, trust.workspaceTrustKey(workspace));
+  const nonce = crypto.randomBytes(32).toString('hex');
+  const response = await fetch('http://127.0.0.1:' + ready.port + '/healthz', {
+    headers: { 'x-localbridge-ingress-challenge': nonce }
+  });
+  assert.equal(response.status, 200);
+  const expected = require('../src/worker-product-wire.cjs').ingressProof(workspace, nonce,
+    opened.workerRuntimeInstanceId, opened.generationId, opened.mcpRuntimeInstanceId);
+  assert.equal((await response.json()).proof, expected);
+
+  const client = new Client({ name: 'shared-worker-test', version: '1' });
+  await client.connect(new StreamableHTTPClientTransport(new URL('http://127.0.0.1:' + ready.port + '/mcp/' + workspace.token)));
+  try {
+    const tools = (await client.listTools()).tools;
+    assert.equal(tools.some(tool => tool.name === 'run_command'), false);
+    assert.equal(tools.some(tool => tool.name === 'write_file'), workspace.write);
+    if (workspace.write) {
+      const created = await client.callTool({ name: 'write_file', arguments: {
+        path: 'from-native.txt', content: 'fixture data', expectedVersion: 'new'
+      } });
+      assert.equal(created.structuredContent.created, true);
+      const st = await fs.stat(path.join(h.workspaceRoot, 'from-native.txt'));
+      assert.equal(st.mode & 0o777, 0o660);
+      assert.equal(st.gid, gid);
+    }
+    const info = await client.callTool({ name: 'workspace_info', arguments: {} });
+    assert.equal(info.structuredContent.commands, false);
+  } finally { await client.close(); }
+  // Exercise both foreground transport contracts against the real MCP child's
+  // nonce proof, with a private socket and a substitute Tailscale daemon.
+  const socketDir = await mkTempDir('.lb-state-fixture-', { location: 'credential-state' });
+  const socketPath = path.join(socketDir, 'fake.sock'), daemon = net.createServer();
+  t.after(async () => {
+    if (daemon.listening) await new Promise(resolve => daemon.close(resolve));
+    await fs.rm(socketDir, { recursive: true, force: true });
+  });
+  await new Promise((resolve, reject) => { daemon.once('error', reject); daemon.listen(socketPath, resolve); });
+  await fs.chmod(socketPath, 0o600);
+  const ingressFile = require.resolve('../src/native-https-ingress.cjs');
+  const oldIngress = require.cache[ingressFile];
+  delete require.cache[ingressFile];
+  const ingressModule = require(ingressFile);
+  if (oldIngress) require.cache[ingressFile] = oldIngress; else delete require.cache[ingressFile];
+  async function transport(transport) {
+    let active = false;
+    const host = 'native-fixture.test.ts.net', port = transport === 'serve' ? 443 : 8443;
+    const launch = await ingressModule.startIsolatedNativeHttpsIngress({
+      ...options, workspaceId: workspace.id, transport, executable: process.execPath, socketPath,
+      ack: ingressModule.NATIVE_HTTPS_INGRESS_ACK, watchdogMs: 60000
+    }, {
+      run: async (_binary, args) => {
+        assert.ok(args.includes('status'));
+        const entry = { TCP: { [port]: { HTTPS: true } },
+          Web: { [host + ':' + port]: { Handlers: { '/': { Proxy: 'http://127.0.0.1:' + ready.port } } } },
+          ...(transport === 'funnel' ? { AllowFunnel: { [host + ':' + port]: true } } : {}) };
+        return { stdout: JSON.stringify(args[1] === 'status'
+          ? { BackendState: 'Running', Self: { Online: true, DNSName: host } }
+          : active ? { Foreground: { fixture: entry } } : {}) };
+      },
+      spawnChild: (_binary, args) => {
+        assert.equal(args[1], transport);
+        const child = new (require('node:events').EventEmitter)();
+        child.pid = 424242;
+        active = true;
+        child.kill = () => { active = false; setImmediate(() => child.emit('exit', 0, 'SIGTERM')); };
+        return child;
+      }
+    });
+    t.after(() => launch.stop());
+    return { launch, active: () => active };
+  }
+  const serve = await transport('serve');
+  assert.equal(serve.active(), true);
+  assert.equal((await serve.launch.stop()).routeRevoked, true);
+  const funnel = await transport('funnel');
+  const handoff = await handoffNativeEntry(options);
+  assert.equal(handoff.state, 'ready');
+  await funnel.launch.checkLifecycle();
+  assert.equal(funnel.active(), true);
+
+  const after = await inspectNativeEntry(options);
+  assert.equal(after.generationId, opened.generationId);
+  assert.equal(after.saved.workspaceTrust, opened.saved.workspaceTrust);
+  workspace.filesystemTrust.gid = gid + 1;
+  await save();
+  await funnel.launch.checkLifecycle();
+  assert.equal((await funnel.launch.waitUntilStopped()).routeRevoked, true);
+  await running;
+  const closed = await inspectNativeEntry(options);
+  assert.equal(closed.archiveRecoveryAvailable, false);
+  assert.equal(closed.state, 'closed');
 });

@@ -32,10 +32,15 @@ const { HardwareTestJobs, hardwareTestInput } = require('./hardware-test.cjs');
 const { resolveRk3588HardwareAdapter } = require('./rk3588-hardware-optin.cjs');
 const VERSION = '0.6.0';
 
-function makeServer(workspace, active, audit, jobs, owner, desktop, runtimeInstanceId, getAccessWindow, allowLinux, builds, hardware) {
+const GROUP_READ_TOOLS = new Set(['connection_info', 'workspace_info', 'list_directory', 'find_files', 'search_files', 'read_file']);
+function makeServer(workspace, active, audit, jobs, owner, desktop, runtimeInstanceId, getAccessWindow, allowLinux, builds, hardware, verifySharedWorkspace) {
+  const groupRead = workspace.filesystemTrust?.mode === 'group-read';
+  const trustedGroup = workspace.filesystemTrust?.mode === 'trusted-group';
+  const shared = groupRead || trustedGroup;
   const backend = jobs.description ? jobs.description() : null;
   const archiveOnly = backend?.kind === 'native-worker-archive-v1';
   const native = backend?.kind === 'native-worker-mcp-v1' || archiveOnly;
+  if (shared && backend && !native) throw new Error('WORKSPACE_TRUST_BACKEND_UNSUPPORTED');
   const buildEnabled = builds && !workspace.publicReadOnly && workspace.buildProfiles?.length;
   const hardwareEnabled = hardware && !workspace.publicReadOnly && !!workspace.hardwareTests;
   const buildJob = id => buildEnabled && id.startsWith('build-');
@@ -55,6 +60,8 @@ function makeServer(workspace, active, audit, jobs, owner, desktop, runtimeInsta
   });
   const tools = new Map();
   function tool(name, description, inputSchema, action, permission = 'read') {
+    if (groupRead && !GROUP_READ_TOOLS.has(name)) return;
+    if (trustedGroup && !['connection_info', 'workspace_info', 'list_directory', 'read_file', 'write_file', 'create_directory'].includes(name)) return;
     // Phase 0: expose MCP tool annotations so clients can warn before destructive / open-world calls.
     const annotations = agent.annotations(permission, name);
     const input = z.object(describeInputs(name, inputSchema)).strict();
@@ -71,8 +78,12 @@ function makeServer(workspace, active, audit, jobs, owner, desktop, runtimeInsta
             (permission === 'desktop' && !w.desktop)) throw new Error('PERMISSION_DENIED');
         // Worker actions validate identity themselves; connection_info still needs a fresh handshake.
         if ((!backend && permission === 'shell') || name === 'connection_info') await jobs.prepare(w);
-        const result = await action(args, w);
+        const scope = shared ? await (verifySharedWorkspace ? verifySharedWorkspace(w) : jobs.sharedWorkspaceScope(w)) : null;
+        if (shared && !scope) throw new Error('PERMISSION_DENIED');
+        const result = await action(args, w, scope);
         actionCompleted = true;
+        if (shared && (!await (verifySharedWorkspace ? verifySharedWorkspace(w) : jobs.sharedWorkspaceScope(w)) || !await active().catch(() => null)))
+          throw new Error('WORKSPACE_TRUST_REVOKED');
         jobId = typeof result?.jobId === 'string' && /^[a-zA-Z0-9_-]{1,80}$/.test(result.jobId) ? result.jobId : null;
         await audit.record({ event: 'tool.ok', workspaceId: workspace.id, tool: name, requestId, jobId, ms: Date.now() - started });
         if (native && !await active().catch(() => null)) return agent.errorResult('PERMISSION_DENIED', { actionMayHaveCompleted: !annotations.readOnlyHint });
@@ -95,6 +106,8 @@ function makeServer(workspace, active, audit, jobs, owner, desktop, runtimeInsta
         };
         try { await audit.record({ event: 'tool.error', workspaceId: workspace.id, tool: name, requestId, outcome: uncertain ? 'inspect_state' : 'rejected' }); }
         catch { return auditFailure(); }
+        if (actionCompleted && e.message === 'WORKSPACE_TRUST_REVOKED')
+          return agent.errorResult('PERMISSION_DENIED', { actionMayHaveCompleted: !annotations.readOnlyHint });
         if (actionCompleted) return auditFailure();
         return backend ? jobs.errorResult(e, annotations.readOnlyHint)
           : agent.errorResult(e.message || 'TOOL_ERROR', { readOnly: annotations.readOnlyHint, details: e.details });
@@ -121,7 +134,7 @@ function makeServer(workspace, active, audit, jobs, owner, desktop, runtimeInsta
     agentWorkflow: ['Inspect workspace_info and project instructions', 'Search and read relevant files', 'Edit using the latest SHA-256 version', 'Run commands and poll jobId to completion', 'Report actual exit code, changes and remaining issues'],
     shellAvailable: archiveOnly ? false : commandPolicy(w).enabled, commandsAvailable: archiveOnly ? false : commandPolicy(w).enabled,
     commandsEnabled: archiveOnly ? false : commandPolicy(w).enabled, hostShellAllowed: archiveOnly ? false : commandPolicy(w).host, commandMode: archiveOnly ? 'disabled' : commandPolicy(w).mode,
-    gitAvailable: true, desktopAvailable: archiveOnly ? false : w.desktop, commandLimits: { maxRunning: LIMITS.maxRunning, maxTimeoutSeconds: LIMITS.maxTimeoutSeconds,
+    gitAvailable: !shared, desktopAvailable: archiveOnly ? false : w.desktop, commandLimits: { maxRunning: LIMITS.maxRunning, maxTimeoutSeconds: LIMITS.maxTimeoutSeconds,
       maxWaitMs: 10000, outputTailChars: LIMITS.maxOutputChars, outputHeadChars: 4096 },
     recovery: 'Commands belong to the workspace and survive session changes; after reconnecting use list_commands and get_command_output to check previous jobs instead of re-running them. The desktop lease belongs to this MCP session and ends when it closes or expires. Never replay an uncertain write, command or UI action; inspect state first.' }));
   tool('workspace_info', 'Read before coding: file paths and sandbox command cwd share this configured workspace root. Files there persist across independent tool calls and sessions; sandbox /tmp is private per command. Permissions describe technical capability, not authorization for an unrelated user task.', {}, (_a, w) => ({
@@ -143,7 +156,7 @@ function makeServer(workspace, active, audit, jobs, owner, desktop, runtimeInsta
     persistentScratchPath: '.localbridge-tasks', scratchPathAllocated: false,
     scratchPolicy: 'Suggested workspace-relative parent only; create a unique task subdirectory using write_file(createParents=true). No directory is created, reserved, or automatically cleaned by this field.',
     ephemeralPaths: commandPolicy(w).mode === 'sandbox' ? ['/tmp', '/dev/shm'] : [],
-    legacyConfig: w.legacyConfig === true, desktop: w.desktop, git: true,
+    legacyConfig: w.legacyConfig === true, desktop: w.desktop, git: !shared,
     commandSandbox: { available: !!findBwrap(), active: commandPolicy(w).mode === 'sandbox',
       scope: commandPolicy(w).host ? 'host Bash as the service Linux user; no bubblewrap' : 'workspace writable; host read-only except hidden credential directories; network shared',
       fileWriteSwitchConstrainsShell: false, fileToolProtectionConstrainsShell: false, gitReadOnlyConstrainsShell: false,
@@ -153,7 +166,10 @@ function makeServer(workspace, active, audit, jobs, owner, desktop, runtimeInsta
     parallelism: { maxRunningCommands: LIMITS.maxRunning, sharedAcrossAgents: true, edits: 'Read fresh versions and coordinate edits to the same file' }
   }));
   tool('list_directory', 'List safe directory entries with pagination.', { path: z.string().default('.'), offset: z.number().int().min(0).default(0), limit: z.number().int().min(1).max(500).default(200) },
-    (a, w) => files.listDirectory(w.root, a.path, a));
+    (a, w) => {
+      if (trustedGroup && a.path !== '.') throw new Error('PATH_DENIED: trusted-group listing is root-level');
+      return files.listDirectory(w.root, a.path, a);
+    });
   tool('find_files', 'Bounded glob file search; excludes protected paths, common dependencies and build outputs.', {
     path: z.string().default('.'), patterns: z.array(z.string()).min(1).max(20), maxResults: z.number().int().min(1).max(1000).default(200), maxDepth: z.number().int().min(0).max(40).default(20), respectGitignore: z.boolean().default(true)
   }, (a, w) => search.findFiles(w.root, a));
@@ -171,11 +187,15 @@ function makeServer(workspace, active, audit, jobs, owner, desktop, runtimeInsta
   tool('read_file', 'Read workspace-relative UTF-8 text, preserving BOM and line endings. version covers the whole file and is required for editing. On ENOENT inspect the parent directory; never assume the client sandbox is this device.', {
     path: z.string(), startLine: z.number().int().min(1).default(1), endLine: z.number().int().min(1).optional(),
     maxBytes: z.number().int().min(1).max(524288).default(524288)
-  }, (a, w) => files.readFile(w.root, a.path, a));
+  }, (a, w, scope) => trustedGroup ? files.readSharedFile(scope, a.path, a) : files.readFile(w.root, a.path, a));
   if (!archiveOnly) {
-  tool('write_file', 'Create or replace one file in this workspace; it is visible to later file, sandbox command and Git calls. Existing file needs its latest sha256 version; new file needs expectedVersion=new. On STALE_FILE read again and reconcile.', {
-    path: z.string(), content: z.string(), expectedVersion: z.string(), createParents: z.boolean().default(false)
-  }, (a, w) => files.writeFile(w.root, a.path, a.content, a.expectedVersion, { createParents: a.createParents }), 'write');
+  tool('write_file', trustedGroup ? 'Create one new root-level text file with expectedVersion=new. Existing names are preserved.' : 'Create or replace one file in this workspace; it is visible to later file, sandbox command and Git calls. Existing file needs its latest sha256 version; new file needs expectedVersion=new. On STALE_FILE read again and reconcile.', {
+    path: z.string(), content: z.string(), expectedVersion: trustedGroup ? z.literal('new') : z.string(),
+    createParents: trustedGroup ? z.literal(false).optional() : z.boolean().default(false)
+  }, (a, w, scope) => trustedGroup ? files.writeSharedFile(scope, a.path, a.content, a.expectedVersion, a) :
+      files.writeFile(w.root, a.path, a.content, a.expectedVersion, { createParents: a.createParents }), 'write');
+  if (trustedGroup) tool('create_directory', 'Create one root-level directory with the workspace group and default ACL.',
+    { path: z.string() }, (a, _w, scope) => files.createSharedDirectory(scope, a.path), 'write');
   tool('apply_patch', 'Apply exact text replacements using the latest file version. Each oldText must occur exactly once. dryRun=true previews without writing; false writes. On STALE_FILE re-read; on PATCH_CONFLICT inspect the exact anchor and whitespace.', {
     path: z.string(), expectedVersion: z.string(), hunks: z.array(z.object({
       oldText: z.string().describe('Nonempty exact anchor including original whitespace and line endings; must occur exactly once.'),
@@ -309,7 +329,7 @@ function makeServer(workspace, active, audit, jobs, owner, desktop, runtimeInsta
   return server;
 }
 function createApp({ configPath, audit, maxSessions = 24, publicGuard = null, codingGuard = null, publicIngress = false, desktopHelper = null, desktopLeaseMs,
-  getServiceDeadline = () => null,
+  getServiceDeadline = () => null, verifyWorkspace = null, verifySharedWorkspace = null,
   archiveDirectory = null, archiveOptions, commandBackend = null, hardwareAdapterFactory = null } = {}) {
   if (!audit) throw new Error('AUDIT_REQUIRED');
   const allowLinux = process.platform === 'linux' && !publicGuard && !codingGuard && !publicIngress && !commandBackend;
@@ -348,7 +368,10 @@ function createApp({ configPath, audit, maxSessions = 24, publicGuard = null, co
     const outcome = event === 'command.finished' ? (job.reason || (job.signal ? 'signal_' + job.signal : 'exit_' + job.exitCode)) : null;
     audit.record({ event, workspaceId: job.workspaceId, tool: 'run_command', jobId: job.id, outcome, ms: job.endedAt ? job.endedAt - job.startedAt : null }).catch(() => {});
   }, { archive, runtimeInstanceId, snapshotValidator: s => outputSchema('get_command_output').safeParse(s).success,
-    beforeSpawn: () => { if (!codingOpen()) throw new Error('PERMISSION_DENIED: coding window closed'); } });
+    beforeSpawn: workspace => {
+      if (!codingOpen() || closing || (verifyWorkspace && !verifyWorkspace(workspace)))
+        throw new Error('PERMISSION_DENIED: workspace unavailable');
+    } });
   if (!commandBackend) jobs.ready = archive ? loadConfig(configPath).then(list => archive.initialize(list.map(w => w.root))).catch(e => {
     archive.available = false;
     archive.unavailableCode = /^JOB_ARCHIVE_[A-Z_]+$/.test(e.message) ? e.message : 'JOB_ARCHIVE_UNAVAILABLE';
@@ -372,7 +395,7 @@ function createApp({ configPath, audit, maxSessions = 24, publicGuard = null, co
     watching = true;
     try {
       let list = null;
-      try { list = await loadConfig(configPath); } catch { list = null; }
+      try { list = await loadConfig(configPath, { allowSharedWorkspace: !!verifySharedWorkspace || native && !nativeArchive }); } catch { list = null; }
       for (const job of jobs.running()) {
         const w = list && list.find(x => x.id === job.workspaceId);
         const allowed = w && w.enabled && codingAllowed(w) && commandPolicy(w).enabled && w.root === job.workspaceRoot &&
@@ -388,11 +411,11 @@ function createApp({ configPath, audit, maxSessions = 24, publicGuard = null, co
   watchdog.unref?.();
   const currentWorkspace = async token => {
     if (closing) return null;
-    const list = await loadConfig(configPath);
+    const list = await loadConfig(configPath, { allowSharedWorkspace: !!verifySharedWorkspace || native && !nativeArchive });
     if (codingGuard && list.length !== 1) return null;
     const w = matchWorkspace(list, token);
     if (commandBackend && !(await commandBackend.allows(w, list))) return null;
-    if (!codingAllowed(w)) return null;
+    if (!codingAllowed(w) || (w && verifyWorkspace && !verifyWorkspace(w))) return null;
     // A later root edit must not expose the new private archive through file tools or shell.
     if (w && archive?.overlaps(w.root)) return null;
     // A public process must never silently become a private/write-enabled process after a config edit.
@@ -419,13 +442,17 @@ function createApp({ configPath, audit, maxSessions = 24, publicGuard = null, co
     for (const [id, session] of sessions) if (!session.inFlight && Date.now() - session.lastActive > 30 * 60 * 1000) void closeSession(id);
   }, 60000);
   pruner.unref?.();
-  app.get('/healthz', async (_req, res) => {
+  app.get('/healthz', async (req, res) => {
     if (nativeArchive) {
       try {
         await commandBackend.checkWorkspace(commandBackend.workspace);
         commandBackend.assertOpen();
       } catch { return res.status(503).json({ service: 'LocalBridge-Linux', version: VERSION, status: 'archive-unavailable' }); }
-      return res.json({ service: 'LocalBridge-Linux', version: VERSION, status: 'read-only-archive' });
+      const challenge = req.headers['x-localbridge-ingress-challenge'];
+      const proof = /^[a-f0-9]{64}$/.test(challenge || '') ? require('./worker-product-wire.cjs').ingressProof(
+        commandBackend.workspace, challenge, commandBackend.workerRuntimeInstanceId, 'closed', 'archive') : undefined;
+      return res.set('Cache-Control', 'no-store').json({ service: 'LocalBridge-Linux', version: VERSION,
+        status: 'read-only-archive', ...(proof ? { proof } : {}) });
     }
     if (native) {
       try {
@@ -434,7 +461,12 @@ function createApp({ configPath, audit, maxSessions = 24, publicGuard = null, co
         commandBackend.assertOpen();
       } catch { return res.status(503).json({ service: 'LocalBridge-Linux', version: VERSION, status: 'worker-unavailable' }); }
     }
-    return res.json({ service: 'LocalBridge-Linux', version: VERSION, status: 'development' });
+    const challenge = req.headers['x-localbridge-ingress-challenge'];
+    const binding = native && /^[a-f0-9]{64}$/.test(challenge || '') ? commandBackend.description() : null;
+    const proof = binding ? require('./worker-product-wire.cjs').ingressProof(commandBackend.workspace, challenge,
+      binding.workerRuntimeInstanceId, binding.workerGenerationId, runtimeInstanceId) : undefined;
+    return res.set('Cache-Control', 'no-store').json({ service: 'LocalBridge-Linux', version: VERSION, status: 'development',
+      ...(proof ? { proof } : {}) });
   });
   app.all('/mcp/:token', async (req, res, next) => {
     try {
@@ -475,7 +507,7 @@ function createApp({ configPath, audit, maxSessions = 24, publicGuard = null, co
       const server = makeServer(w, async () => {
         const latest = await currentWorkspace(w.token);
         return latest?.id === w.id && latest.root === w.root ? latest : null;
-      }, audit, jobs, owner, desktop, runtimeInstanceId, getAccessWindow, allowLinux, builds, hardware);
+      }, audit, jobs, owner, desktop, runtimeInstanceId, getAccessWindow, allowLinux, builds, hardware, verifySharedWorkspace);
       const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: () => crypto.randomUUID(), enableJsonResponse: true,
         onsessioninitialized: id => sessions.set(id, { server, transport, owner, workspaceId: w.id, token: w.token, lastActive: Date.now(), inFlight: 0 }) });
       transport.onclose = () => { void desktop.release(owner, 'session_closed'); for (const [id, session] of sessions) if (session.transport === transport) sessions.delete(id); };
@@ -511,7 +543,7 @@ function createApp({ configPath, audit, maxSessions = 24, publicGuard = null, co
     ...(commandBackend && !native ? { panicPrototype: () => close('panic') } : {}) };
 }
 async function start({ configPath = process.env.LOCALBRIDGE_CONFIG_PATH, auditPath = process.env.LOCALBRIDGE_AUDIT_PATH || defaultAuditPath(),
-  port = Number(process.env.LOCALBRIDGE_PORT ?? 6793), getServiceDeadline, commandBackend = null, publicIngress = false } = {}) {
+  port = Number(process.env.LOCALBRIDGE_PORT ?? 6793), getServiceDeadline, commandBackend = null, publicIngress = false, verifyWorkspace = null, verifySharedWorkspace = null } = {}) {
   if (commandBackend) {
     const workerBackend = require('./worker-mcp.cjs');
     if (workerBackend.isNativeBackend(commandBackend) || workerBackend.isNativeClosedArchiveBackend(commandBackend))
@@ -520,7 +552,7 @@ async function start({ configPath = process.env.LOCALBRIDGE_CONFIG_PATH, auditPa
   // Explicit opt-in only: with no backend, effectiveConfigPath() is the original
   // configPath and every following line behaves exactly as before.
   const effectiveConfig = effectiveConfigPath(configPath, commandBackend);
-  const workspaces = await loadConfig(effectiveConfig);
+  const workspaces = await loadConfig(effectiveConfig, { allowSharedWorkspace: !!verifySharedWorkspace });
   // A Worker backend is pinned to one private prototype workspace and cannot be
   // combined with the short-lived public read-only guard.
   if (commandBackend && workspaces.some(w => w.publicReadOnly))
@@ -550,7 +582,7 @@ async function start({ configPath = process.env.LOCALBRIDGE_CONFIG_PATH, auditPa
   const publicWorkspace = workspaces.find(w => w.publicReadOnly) || null;
   const hardwareAdapterFactory = resolveRk3588HardwareAdapter({ publicIngress, publicWorkspace, commandBackend });
   const bridge = createApp({ ...appOptions({ configPath: effectiveConfig, audit, auditPath,
-    getServiceDeadline, publicWorkspace, commandBackend }), publicIngress, hardwareAdapterFactory });
+    getServiceDeadline, publicWorkspace, commandBackend }), publicIngress, hardwareAdapterFactory, verifyWorkspace, verifySharedWorkspace });
   let http;
   try {
     http = await new Promise((resolve, reject) => {

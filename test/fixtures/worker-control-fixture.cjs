@@ -14,8 +14,17 @@ async function controlFixture(t, role, hierarchy = 'unified-v2', bindingPolicy =
   const f = baseFixture || await fixture(t);
   const entry = (await f.registry.inspect()).entries.find(e => e.role === role && e.state === 'reserved') || await f.registry.allocate(role);
   const status = await f.registry.read('launch-status.json');
-  status.generations[role] = entry.generationId;
-  await fs.writeFile(path.join(f.directory, 'launch-status.json'), JSON.stringify(status), { mode: 0o600 });
+  // A pair fixture reserves both roles before it launches the first child.
+  // Rewriting the same status would briefly truncate it while that child
+  // is polling its startup scope.
+  if (status.generations[role] !== entry.generationId) {
+    status.generations[role] = entry.generationId;
+    const target = path.join(f.directory, 'launch-status.json');
+    const pending = target + '.fixture-' + crypto.randomUUID();
+    await fs.writeFile(pending, JSON.stringify(status), { mode: 0o600, flag: 'wx' });
+    try { await fs.rename(pending, target); }
+    finally { await fs.rm(pending, { force: true }); }
+  }
   const plan = { role, admissionClosed: true, context: f.registry.context, launchId: status.launchId, generationId: entry.generationId,
     unit: entry.unit, properties: { ...stagedUnitProperties({ role, remainingMs: 45000 }) } };
   if (role === 'controller' && grants.controllerRuntimeUs) plan.properties.RuntimeMaxUSec = grants.controllerRuntimeUs;
@@ -47,8 +56,14 @@ async function controlFixture(t, role, hierarchy = 'unified-v2', bindingPolicy =
     ready = new Promise((resolve, reject) => {
       let out = ''; const timer = setTimeout(() => reject(new Error('FIXTURE_TIMEOUT')), 3500);
       child.stdout.on('data', b => { out += b; if (out.includes('\n')) { clearTimeout(timer); resolve(); } });
-      child.once('exit', () => { clearTimeout(timer); reject(new Error('FIXTURE_ENTRY_EXIT')); });
+      child.once('close', (exitCode, signal) => {
+        clearTimeout(timer);
+        reject(Object.assign(new Error('FIXTURE_ENTRY_EXIT'), { exitCode, signal, refusal: diagnostic() }));
+      });
     });
+    // Submission may still be publishing its record when the child exits.
+    // Await the original rejection below without creating an unhandled one.
+    void ready.catch(() => {});
     return { stdout: '', stderr: '' };
   } }).submit(plan); await ready;
   const spec = await f.registry.read('native-' + role + '-request.json'), uid = process.getuid();

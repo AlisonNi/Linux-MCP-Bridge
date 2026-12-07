@@ -1,4 +1,5 @@
 'use strict';
+const { workspaceWorkerAllowed, workspaceTrustKey } = require('./public.cjs');
 // Explicit local-only Worker adapter; production selection requires worker-backend-optin.
 const fs = require('node:fs/promises');
 const path = require('node:path');
@@ -31,7 +32,7 @@ const nativeArchiveInstances = new WeakSet();
 const uuid = z.string().uuid();
 const identitySchema = z.object({ pid: z.number().int().positive(), bootId: uuid, startTime: z.string().regex(/^\d+$/) }).passthrough();
 const infoSchema = z.object({ prototype: z.literal(MARKER), runtimeInstanceId: uuid, workspaceId: z.string(), root: z.string(),
-  deadline: z.string().datetime(), processIdentity: identitySchema, commandMode: z.literal('sandbox'),
+  deadline: z.string().datetime(), processIdentity: identitySchema, commandMode: z.enum(['sandbox', 'disabled']),
   processSurvivesControllerDisconnect: z.literal(true), processSurvivesDeviceRestart: z.literal(false), automaticReplay: z.literal(false),
   resultArchive: z.object({ available: z.literal(true), metaReserve: z.number().int().positive(), limits: z.object({
     retentionMs: z.number().int().positive(), totalBytes: z.number().int().positive(), perJobBytes: z.number().int().positive(), maxJobs: z.number().int().positive()
@@ -89,11 +90,19 @@ class PrototypeBackend {
   async checkAuthorization(w = this.workspace) {
     if (Date.now() >= this.deadline) throw refusal('PERMISSION_DENIED');
     const current = await loadPrototype(this.configPath), expected = this.workspace;
-    if (current.deadline !== this.deadline || !w || !w.enabled || !w.commands || w.shell || w.desktop || w.publicReadOnly ||
+    if (current.deadline !== this.deadline || !workspaceWorkerAllowed(w) || workspaceTrustKey(w) !== workspaceTrustKey(expected) ||
         w.id !== expected.id || w.root !== expected.root || w.token !== expected.token || w.write !== expected.write ||
         current.workspace.id !== expected.id || current.workspace.root !== expected.root || current.workspace.token !== expected.token ||
-        !current.workspace.enabled || !current.workspace.commands || current.workspace.write !== expected.write ||
+        !workspaceWorkerAllowed(current.workspace) || workspaceTrustKey(current.workspace) !== workspaceTrustKey(expected) ||
+        current.workspace.write !== expected.write ||
         !sameFile(await fs.stat(w.root), this.rootStat)) throw refusal('PERMISSION_DENIED');
+    await this.sharedScope?.verifyAcl();
+  }
+  async sharedWorkspaceScope(w) {
+    if (!this.sharedScope) return null;
+    await this.checkWorkspace(w);
+    if (w.filesystemTrust.mode === 'group-read') await this.sharedScope.verifyRead();
+    return this.sharedScope;
   }
   async allows(w, list) {
     try { if (list.length !== 1) return false; await this.checkWorkspace(w); return true; } catch { return false; }
@@ -106,7 +115,7 @@ class PrototypeBackend {
     if (!parsed.success) throw refusal('WORKER_RESPONSE_UNCERTAIN');
     const info = parsed.data;
     if (info.workspaceId !== this.workspace.id || info.root !== this.workspace.root || info.runtimeInstanceId !== this.workerRuntimeInstanceId ||
-        Date.parse(info.deadline) !== this.deadline || (this.identity && !sameProcess(info.processIdentity, this.identity)))
+        info.commandMode !== this.workspace.commandMode || Date.parse(info.deadline) !== this.deadline || (this.identity && !sameProcess(info.processIdentity, this.identity)))
       throw refusal('WORKER_IDENTITY_MISMATCH');
     const now = await processIdentity(info.processIdentity.pid);
     if (!sameProcess(now, info.processIdentity) || ['Z', 'X'].includes(now.state)) throw refusal('WORKER_IDENTITY_MISMATCH');
@@ -362,7 +371,7 @@ class NativeClosedArchiveBackend {
   stop() { throw refusal('WORKER_ARCHIVE_READ_ONLY'); }
 }
 
-async function attachBackend({ configPath, socketPath, expectedRuntimeInstanceId, until, cleanupReserveMs = 0 } = {}, binding) {
+async function attachBackend({ configPath, socketPath, expectedRuntimeInstanceId, until, cleanupReserveMs = 0 } = {}, binding, bootstrapRegistry) {
   if (process.platform !== 'linux' || process.getuid() === 0) throw refusal('PROTOTYPE_NON_ROOT_LINUX_REQUIRED');
   if (!path.isAbsolute(configPath || '') || !path.isAbsolute(socketPath || '') || !uuid.safeParse(expectedRuntimeInstanceId).success ||
       !Number.isSafeInteger(cleanupReserveMs) || cleanupReserveMs < 0 || cleanupReserveMs > 60000 ||
@@ -378,13 +387,15 @@ async function attachBackend({ configPath, socketPath, expectedRuntimeInstanceId
   // The independent worker must already enforce the earliest budget, even when no MCP exists.
   // Refuse an earlier outer cutoff; do not silently renew or edit worker authorization.
   if (deadline > Date.parse(until) - cleanupReserveMs || deadline <= Date.now()) throw refusal('WORKER_DEADLINE_MISMATCH');
+  if (workspace.filesystemTrust && !binding && !bootstrapRegistry) throw refusal('WORKSPACE_TRUST_BACKEND_UNSUPPORTED');
   const backend = binding ? new NativeBackend() : new PrototypeBackend();
+  if (workspace.filesystemTrust) backend.sharedScope = await require('./public.cjs').captureWorkspace(workspace);
   const nativeBinding = binding ? { runtimeInstanceId: expectedRuntimeInstanceId, generationId: binding.generationId } : undefined;
   Object.assign(backend, { configPath, socketPath, directory, parentStat, socketStat, workspace: Object.freeze(workspace), deadline,
     workerRuntimeInstanceId: expectedRuntimeInstanceId, rootStat: await fs.stat(workspace.root),
     client: new WorkerClient(socketPath, workspace.token, { nativeBinding }) }, binding);
-  if (binding) {
-    const scope = binding.registry.context;
+  if (binding || bootstrapRegistry) {
+    const scope = (binding?.registry ?? bootstrapRegistry).context;
     if (scope.workspace.id !== workspace.id || scope.workspace.root !== workspace.root ||
         scope.workspace.dev !== String(backend.rootStat.dev) || scope.workspace.ino !== String(backend.rootStat.ino) ||
         deadline !== Date.parse(scope.deadline) || require('./worker-guard.cjs').authorizationFingerprint(workspace, deadline) !== scope.authorizationHash)
@@ -397,6 +408,13 @@ async function attachBackend({ configPath, socketPath, expectedRuntimeInstanceId
 }
 
 const attachPrototypeBackend = options => attachBackend(options);
+async function attachNativeBootstrapBackend(registry) {
+  if (!require('./worker-instances.cjs').isInstanceRegistry(registry)) throw refusal('WORKER_ATTACH_INVALID');
+  await registry.check();
+  return attachBackend({ configPath: path.join(registry.directory, 'prototype.json'),
+    socketPath: path.join(registry.directory, 'worker.sock'),
+    expectedRuntimeInstanceId: registry.context.workerRuntimeInstanceId, until: registry.context.deadline }, undefined, registry);
+}
 async function attachNativeBackend(registry, { ownerManaged = false } = {}) {
   if (!require('./worker-instances.cjs').isInstanceRegistry(registry)) throw refusal('WORKER_ATTACH_INVALID');
   const entry = (await registry.inspect()).entries.find(row => row.role === 'worker' && row.state === 'bound');
@@ -463,7 +481,7 @@ async function startWorkerMcp(options) {
   return { backend, http, port: http.address().port,
     ...require('./worker-entry-lifecycle.cjs').workerEntryLifecycle({ backend, bridge, http }) };
 }
-module.exports = { attachPrototypeBackend, attachNativeBackend: registry => attachNativeBackend(registry),
+module.exports = { attachPrototypeBackend, attachNativeBootstrapBackend, attachNativeBackend: registry => attachNativeBackend(registry),
   attachNativeClosedArchiveBackend, startNativeProductMcp, startWorkerMcp,
   isPrototypeBackend: value => instances.has(value), isNativeBackend: value => nativeInstances.has(value),
   isNativeClosedArchiveBackend: value => nativeArchiveInstances.has(value),

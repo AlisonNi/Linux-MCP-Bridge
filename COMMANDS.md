@@ -233,8 +233,30 @@ native_job_id='替换为原 jobId'
 ./scripts/lb native-https-stop
 ```
 
-Funnel 兼容原命令，省略 `--transport` 时使用 Funnel，默认 8443，也支持 10000。即使端口不同，只要目标 daemon 已有 Serve 或 Funnel 配置，入口就返回 `NATIVE_HTTPS_INGRESS_DAEMON_NOT_IDLE`。业务 443 Funnel 与 Native HTTPS 分别使用独立 daemon。需要同一 daemon 时，先在获授权的维护窗口核实原路由已撤销，再启动下一条入口。
+显式使用 Funnel 时默认端口为 8443，也支持 10000。即使端口不同，只要目标 daemon 已有 Serve 或 Funnel 配置，入口就返回 `NATIVE_HTTPS_INGRESS_DAEMON_NOT_IDLE`。业务 443 Funnel 与 Native HTTPS 分别使用独立 daemon。需要同一 daemon 时，先在获授权的维护窗口核实原路由已撤销，再启动下一条入口。
 
 正常交接期间，入口最多容忍 10 秒已核实的维护状态，保留原 HTTPS 路由。MCP 子进程替换期间客户端可能需要重新连接。执行结果不确定时用原 jobId 查询，避免重放。在线入口在工作区撤权、owner 失联、绑定改变或租期截止时撤销路由，租期取原 Worker 截止时间与 `--max-duration-ms` 中较早者（上限 30 分钟）。收尾时先用 `native-https-stop` 核对 `routeRevoked=true`，再按需 `native-stop`。原 Worker 已核实关闭后，可以启动 `native-archive-mcp`，再用 `native-https-ingress --archive-mode` 建立有独立租期的只读归档入口。旧版本写入的 HTTPS 状态缺少进程身份时，使用原前台终端退出其进程。
 
+省略 `--transport` 时使用 Tailnet 内的 Serve。使用公网 Funnel 须显式指定 `--transport funnel` 并确认公网访问范围。两种方式都要求专用私有 daemon，发现其他路由时拒绝启动。受管启动先检查 Runtime，入口再验证原 MCP 后端的身份挑战。
+
+收尾状态分别记录 `childExitObserved`、本地 daemon 的 `routeRevoked` 和 `cleanup.externalReachability`。本地验证要求前台进程已退出，且从原 daemon socket 连续读到两次空配置。外部 Tailnet 或公网探测须单独取证。出现 `cleanup-warning` 时相关命令以 78 退出，并保留入口和 daemon 的所有权记录供本地复核。状态为 `none` 只表示找不到本地记录，无法据此确认撤路。自动恢复、重放和全局 reset 保持关闭。
+
 `write_file` 更新既有文件及 `apply_patch` 的 `expectedVersion` 使用 `read_file` 返回的完整版本字串，格式为 `sha256:` 加 64 位小写十六进制。创建新文件时给 `write_file` 传 `new`。缺少前缀等格式错误会被拒绝（`write_file` 返回 `VERSION_REQUIRED`，`apply_patch` 返回 `INVALID_PATCH`）。格式正确但版本过期返回 `STALE_FILE`。
+
+### 共享工作区权限
+
+本地 owner 可在私有 v2 工作区配置中声明 `filesystemTrust`。省略该字段时使用 Private。受管公网和 Native 入口的 Private 根须由服务用户拥有，目录通常为 `0700`。
+
+| 模式 | `filesystemTrust` 示例 | MCP 能力 |
+|---|---|---|
+| Private | 省略 | 沿用入口和工作区授权 |
+| Group Read | `{"mode":"group-read","gid":1234}` | 读取、列表、搜索 |
+| Trusted Group | `{"mode":"trusted-group","gid":1234,"owners":[1001]}` | 根层列表、文本读取、排他新建及创建子目录；写入还须启用 `write` |
+
+共享条目须关闭 `commands`、`shell`、`desktop`。Group Read 还须关闭 `write`。共享模式适用于普通 Funnel、受管 Native Worker 和原生 HTTPS Ingress 的实时入口。关闭后的归档仍走独立私有授权。普通本地入口与 Prototype 不接收共享条目。
+
+共享树使用指定数字 GID，实际服务进程必须属于该组。Group Read 的目录使用 `0750`，文件使用 `0640` 或 `0750`。Trusted Group 根由服务用户拥有，目录使用 `2770`，文件使用 `0660` 或 `0770`。其他受信协作用户拥有的文件须通过 `owners` 声明数字 UID。Trusted Group 目录的 Default ACL 为 `user::rwx,group::rwx,other::---`。首版支持纯 owning-group ACL，拒绝 named ACL、额外 mask、链接和未知挂载。祖先必须允许指定组遍历，并保护工作区目录项。
+
+Trusted Group 的根层文件通过同文件系统的私有暂存目录发布。服务用户须能在工作区的受保护父目录创建该暂存目录。创建采用原子排他发布，并要求 `expectedVersion=new`。同名文件返回 `STALE_FILE`，MCP 不覆盖现有文件。Linux 协作用户可直接编辑现有文件，LocalBridge 不为外部编辑器提供跨进程原子 CAS。子目录继承 GID 和 Default ACL，当前 MCP 文件操作范围为根层。共享命令、Git、构建和递归共享写入尚未开放。进程继续使用 `UMask=0077`。
+
+把移除组成员视为部署撤权操作。除修改本地授权外，还要核对旧服务、受管作业和协作者的存量进程，避免旧 Linux 凭据继续持有组权限。

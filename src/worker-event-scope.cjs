@@ -1,4 +1,5 @@
 'use strict';
+const { workspaceWorkerAllowed } = require('./public.cjs');
 // Shared read-only registered scope. It grants no transport, lease or action authority.
 const fs = require('node:fs/promises');
 const path = require('node:path');
@@ -25,7 +26,7 @@ async function readScope(registry, side, terminalPreparation) {
       ledger.entries.length !== 3 || ledger.entries.some(e => e.state !== 'bound' || status.generations[e.role] !== e.generationId || e.observed.processIdentity.pid === owner.owner.pid) ||
       ledger.execution?.state !== 'complete' || await registry.read('lease.json') !== null ||
       !st.isDirectory() || st.isSymbolicLink() || await fs.realpath(root.root) !== root.root || String(st.dev) !== root.dev || String(st.ino) !== root.ino ||
-      !config.workspace.enabled || !config.workspace.commands || config.workspace.id !== root.id || config.workspace.root !== root.root ||
+      !workspaceWorkerAllowed(config.workspace) || config.workspace.id !== root.id || config.workspace.root !== root.root ||
       config.deadline !== Date.parse(registry.context.deadline) || authorizationFingerprint(config.workspace, config.deadline) !== registry.context.authorizationHash) fail();
   nativeLaunchBudget(owner.clockAnchor, registry.context, sampleClock());
   const binding = parseInstanceBinding({ version: 2, ...Object.fromEntries(ledger.entries.map(e => [e.role, e.observed])), generations: status.generations,

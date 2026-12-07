@@ -26,7 +26,7 @@ async function init(rootArgument, name = 'RK3588 project', configPath = process.
   await audit.checkLocation([root]);
   const body = JSON.stringify({ version: 2, workspaces: [workspace] }, null, 2) + '\n';
   await fs.writeFile(configPath, body, { flag: 'wx', mode: 0o600 });
-  await loadConfig(configPath);
+  await loadConfig(configPath, { allowSharedWorkspace: true });
   await audit.record({ event: 'config.created', workspaceId: workspace.id });
   return { configPath, id: workspace.id, name: workspace.name, read: true, write: !publicOptions, commands: !publicOptions, shell: false,
     publicReadOnly: !!publicOptions, expiresAt: workspace.expiresAt };
@@ -40,7 +40,7 @@ async function showUrl(port = 6793, configPath = process.env.LOCALBRIDGE_CONFIG_
   if (base !== null && !/^https:\/\/[a-z0-9-]+(\.[a-z0-9-]+)+$/i.test(base)) throw new Error('Invalid public base: https://host required');
   if (base === null && (!Number.isInteger(port) || port < 1 || port > 65535)) throw new Error('Invalid port');
   const prefix = base !== null ? base : 'http://127.0.0.1:' + port;
-  const list = await loadConfig(configPath);
+  const list = await loadConfig(configPath, { allowSharedWorkspace: true });
   return list.filter(w => w.enabled && (!w.publicReadOnly || Date.parse(w.expiresAt) > Date.now())).map(w => ({ id: w.id, name: w.name, url: prefix + '/mcp/' + w.token }));
 }
 async function checkRoot(rootArgument, configPath) {
@@ -56,7 +56,7 @@ async function rewriteConfig(configPath, before, config) {
   const temp = configPath + '.tmp-' + crypto.randomUUID();
   try {
     await fs.writeFile(temp, JSON.stringify(config, null, 2) + '\n', { flag: 'wx', mode: 0o600 });
-    await loadConfig(temp);
+    await loadConfig(temp, { allowSharedWorkspace: true });
     const latest = await fs.readFile(configPath);
     if (!latest.equals(before)) throw new Error('STALE_CONFIG: changed during local update');
     await fs.rename(temp, configPath);
@@ -66,7 +66,7 @@ async function addWorkspace(rootArgument, name = 'RK3588 project', configPath = 
   auditPath = process.env.LOCALBRIDGE_AUDIT_PATH || defaultAuditPath(), { enabled = true } = {}) {
   if (typeof enabled !== 'boolean') throw new Error('Invalid enabled flag');
   if (typeof name !== 'string' || !name.trim() || name.length > 80) throw new Error('Invalid workspace name');
-  const workspaces = await loadConfig(configPath);
+  const workspaces = await loadConfig(configPath, { allowSharedWorkspace: true });
   if (workspaces.some(w => w.publicReadOnly)) throw new Error('PUBLIC_CONFIG: add workspaces only to the regular config');
   if (workspaces.length >= 24) throw new Error('CONFIG_FULL: 24 workspaces maximum');
   const root = await checkRoot(rootArgument, configPath);
@@ -85,7 +85,7 @@ async function addWorkspace(rootArgument, name = 'RK3588 project', configPath = 
 async function createQaWorkspace(name = 'LocalBridge QA', configPath = process.env.LOCALBRIDGE_CONFIG_PATH || defaultPath(),
   auditPath = process.env.LOCALBRIDGE_AUDIT_PATH || defaultAuditPath(), homeRoot = os.homedir()) {
   if (typeof name !== 'string' || !name.trim() || name.length > 80) throw new Error('Invalid workspace name');
-  const current = await loadConfig(configPath);
+  const current = await loadConfig(configPath, { allowSharedWorkspace: true });
   if (current.some(w => w.publicReadOnly) || current.length >= 24) throw new Error('QA_CONFIG_INVALID: regular config with a free workspace slot required');
   const home = path.resolve(homeRoot), homeStat = await fs.lstat(home);
   if (!homeStat.isDirectory() || homeStat.isSymbolicLink() || await fs.realpath(home) !== home) throw new Error('QA_PATH_DENIED: real home directory required');
@@ -107,8 +107,9 @@ async function createQaWorkspace(name = 'LocalBridge QA', configPath = process.e
   return { ...result, desktop: false, autoCleanup: false };
 }
 async function listWorkspaces(configPath = process.env.LOCALBRIDGE_CONFIG_PATH || defaultPath()) {
-  const listed = (await loadConfig(configPath)).map(w => ({ id: w.id, name: w.name, root: w.root, enabled: w.enabled, write: w.write,
+  const listed = (await loadConfig(configPath, { allowSharedWorkspace: true })).map(w => ({ id: w.id, name: w.name, root: w.root, enabled: w.enabled, write: w.write,
     commands: w.commands, shell: w.shell, commandMode: w.commandMode, legacyConfig: w.legacyConfig, desktop: w.desktop,
+    ...(w.filesystemTrust ? { filesystemTrust: w.filesystemTrust } : {}),
     ...(w.publicReadOnly ? { publicReadOnly: true, expiresAt: w.expiresAt } : {}) }));
   // An unreachable entry is listed for local repair; it is never given a URL.
   const missing = await missingWorkspaceRoots(configPath).catch(() => []);
@@ -117,7 +118,7 @@ async function listWorkspaces(configPath = process.env.LOCALBRIDGE_CONFIG_PATH |
 }
 async function removeWorkspace(id, configPath = process.env.LOCALBRIDGE_CONFIG_PATH || defaultPath(), auditPath = process.env.LOCALBRIDGE_AUDIT_PATH || defaultAuditPath()) {
   if (typeof id !== 'string' || !/^[a-zA-Z0-9_-]{1,80}$/.test(id)) throw new Error('Invalid workspace id');
-  const workspaces = await loadConfig(configPath);
+  const workspaces = await loadConfig(configPath, { allowSharedWorkspace: true });
   const before = await fs.readFile(configPath);
   const config = upgradeConfig(JSON.parse(before.toString('utf8')));
   // Resolve against the raw config so an unreachable entry (for example an
@@ -135,7 +136,7 @@ async function removeWorkspace(id, configPath = process.env.LOCALBRIDGE_CONFIG_P
 async function modifyWorkspace(id, op, value, configPath = process.env.LOCALBRIDGE_CONFIG_PATH || defaultPath(), auditPath = process.env.LOCALBRIDGE_AUDIT_PATH || defaultAuditPath()) {
   if (!['rotate', 'set-write', 'set-commands', 'set-shell', 'set-desktop', 'disable', 'enable'].includes(op) || typeof id !== 'string' || !/^[a-zA-Z0-9_-]{1,80}$/.test(id)) throw new Error('Invalid local operation');
   if (['set-write', 'set-commands', 'set-shell', 'set-desktop'].includes(op) && typeof value !== 'boolean') throw new Error('Write/commands/shell/desktop setting must be on or off');
-  const workspaces = await loadConfig(configPath);
+  const workspaces = await loadConfig(configPath, { allowSharedWorkspace: true });
   const target = workspaces.find(w => w.id === id);
   if (!target) throw new Error('Workspace not found');
   if (target.publicReadOnly && ['set-write', 'set-commands', 'set-shell', 'set-desktop'].includes(op) && value) throw new Error('PUBLIC_READ_ONLY: write/commands/shell/desktop cannot be enabled');

@@ -176,7 +176,7 @@ class Jobs {
       this.prune();
       const id = submission?.jobId ?? (kind === 'build' ? 'build-' : '') + randomUUID();
       const { argv, env, executionMode, sandboxed, metadata, finalize, fds = [] } = await prepare(dir, id);
-      try { this.beforeSpawn(); } catch (error) { finalize?.(false); throw error; }
+      try { this.beforeSpawn(workspace); } catch (error) { finalize?.(false); throw error; }
       let archiveSession;
       if (this.archive) {
         try { archiveSession = this.archive.open(workspace, id, this.runtimeInstanceId); }
@@ -186,7 +186,7 @@ class Jobs {
       try {
         if (submission) {
           await submission.authorize();
-          this.beforeSpawn();
+          this.beforeSpawn(workspace);
         }
         child = spawn(argv[0], argv.slice(1), { cwd: dir, env, stdio: ['ignore', 'pipe', 'pipe', ...fds], detached: true });
       }

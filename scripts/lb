@@ -50,6 +50,7 @@ export PATH="$NODE_DIR/bin:$PATH"
 
 die() { echo "STOP: $*" >&2; exit 1; }
 setup() { (cd "$PROJECT" && "$NODE" src/setup.cjs "$@"); }
+funnel_node() { "$NODE" --no-global-search-paths "$@"; }
 active() { "$SYSTEMCTL" --user is-active --quiet "$UNIT"; }
 status_field() {  # prints a value from the status JSON (no tokens are stored there)
   [ -f "$STATUS" ] || return 0
@@ -61,6 +62,42 @@ unit_value() { # Escape a literal systemd quoted value, including specifiers.
   [[ "$value" != *$'\n'* && "$value" != *$'\r'* ]] || die "newline in unit configuration"
   value="${value//\\/\\\\}"; value="${value//\"/\\\"}"; value="${value//%/%%}"
   printf '%s' "$value"
+}
+
+# The installed launcher and system shell are the bootstrap trust anchors.
+# Check Node and the dependency-free policy module before executing either.
+trust_managed_runtime() {
+  local target canonical entry info owner mode index
+  for target in "$NODE" "$PROJECT/src/public.cjs" "$PROJECT/scripts/lb"; do
+    canonical="$(/usr/bin/realpath -e -- "$target")" || return 1
+    [[ "$target" = "$canonical" && -f "$target" ]] || return 1
+    local -a chain=("$target")
+    entry="$target"
+    while [[ "$entry" != / ]]; do
+      entry="${entry%/*}"
+      entry="${entry:-/}"
+      chain+=("$entry")
+    done
+    for ((index=${#chain[@]}-1; index>=0; index--)); do
+      entry="${chain[index]}"
+      [[ ! -L "$entry" ]] || return 1
+      if ((index)); then [[ -d "$entry" ]] || return 1; fi
+      case "$(/usr/bin/stat -f -c '%t' -- "$entry")" in
+        ef53|58465342|9123683e|1021994) ;;
+        *) return 1 ;;
+      esac
+      info="$(/usr/bin/stat -c '%u %a' -- "$entry")" || return 1
+      read -r owner mode <<< "$info"
+      [[ "$owner" = 0 || "$owner" = "$EUID" ]] || return 1
+      (( (8#$mode & 022) == 0 )) || return 1
+    done
+  done
+  NODE_OPTIONS= NODE_PATH= funnel_node -e '
+    const trust = require(process.argv[1] + "/src/public.cjs");
+    trust.assertRuntimeTrust({ projectRoot: process.argv[1] })
+      .then(() => process.argv[2] === "tailscale" && process.env.LB_TAILSCALE && trust.assertRuntimeExecutable(process.env.LB_TAILSCALE))
+      .catch(e => { console.error(e.message); process.exitCode = 78; });
+  ' "$PROJECT" "${1-}"
 }
 
 start_options() {
@@ -81,11 +118,13 @@ start_options() {
   [ "$HOURS" -ge 1 ] || [ "$MODE" = named ] || die "HOURS must be 1-72"
   if [ "$MODE" = public ] || [ "$MODE" = named ]; then [ -x "$CFD" ] || die "cloudflared not found at $CFD"; fi
   if [ "$MODE" = funnel ]; then
+    unset NODE_OPTIONS NODE_PATH
+    trust_managed_runtime tailscale || die "untrusted Funnel runtime"
     if [ "$RESTART_PREFLIGHT" = 1 ] && active && [ "$(status_field tunnel.mode)" = funnel ]; then
       [ "$(status_field pid)" = "$("$SYSTEMCTL" --user show -p MainPID --value "$UNIT")" ] || die "historical Funnel status; restart refused"
-      "$NODE" "$PROJECT/scripts/funnel-check.cjs" --managed-restart "$STATUS" "$(status_field pid)" || die "managed Funnel restart preflight failed"
+      funnel_node "$PROJECT/scripts/funnel-check.cjs" --managed-restart "$STATUS" "$(status_field pid)" || die "managed Funnel restart preflight failed"
     else
-      "$NODE" "$PROJECT/scripts/funnel-check.cjs" || die "funnel preflight failed; existing service was not changed"
+      funnel_node "$PROJECT/scripts/funnel-check.cjs" || die "funnel preflight failed; existing service was not changed"
     fi
   fi
   if [ "$MODE" = named ]; then
@@ -132,6 +171,7 @@ write_unit() {  # $1 = local|public|named|funnel  $2 = hours
     if [ "$1" = funnel ]; then
       args=" --funnel"
       extra+=$'\n'"Environment=LOCALBRIDGE_TUNNEL_MODE=funnel"
+      extra+=$'\n'"UnsetEnvironment=NODE_OPTIONS NODE_PATH BASH_ENV LD_PRELOAD LD_LIBRARY_PATH LD_AUDIT"
       extra+=$'\n'"Environment=\"LB_TAILSCALE=$(unit_value "$LB_TAILSCALE")\""
       extra+=$'\n'"Environment=\"LB_TAILSCALE_SOCKET=$(unit_value "$LB_TAILSCALE_SOCKET")\""
     fi
@@ -142,6 +182,10 @@ write_unit() {  # $1 = local|public|named|funnel  $2 = hours
       extra+=$'\n'"Environment=\"LOCALBRIDGE_NAMED_CONFIG=$(unit_value "$LB_NAMED_CONFIG")\""
       extra+=$'\n'"Environment=\"LOCALBRIDGE_TUNNEL_NAME=$(unit_value "$LB_TUNNEL_NAME")\""
     fi
+  fi
+  local exec_start="$NODE src/bridge.cjs$args"
+  if [ "$1" = funnel ]; then
+    exec_start="/bin/bash \"$(unit_value "$PROJECT/scripts/lb")\" _funnel-exec \"$(unit_value "$NODE")\""
   fi
   local tmp="$UNIT_DIR/.$UNIT.tmp"
   cat > "$tmp" <<EOF
@@ -158,7 +202,7 @@ Environment=LOCALBRIDGE_PORT=$PORT
 Environment=LOCALBRIDGE_TUNNEL_PROTOCOL=$TUNNEL_PROTOCOL
 Environment=NODE_USE_ENV_PROXY=1
 $extra
-ExecStart=$NODE src/bridge.cjs$args
+ExecStart=$exec_start
 KillMode=control-group
 TimeoutStopSec=15
 Restart=on-failure
@@ -177,7 +221,11 @@ preflight() {
   "$SYSTEMCTL" --user show-environment >/dev/null 2>&1 || die "systemd --user is not reachable from this session (see docs/BRIDGE_SERVICE.md)"
   active && die "service already running; use: scripts/lb status | stop | restart"
   if ss -ltn 2>/dev/null | grep -Eq "127\.0\.0\.1:$PORT([^0-9]|$)"; then die "port $PORT already in use (public-session.sh running?)"; fi
-  setup list >/dev/null || die "no valid workspace config; create one with: scripts/lb init /abs/dir name"
+  if [ "$MODE" = funnel ]; then
+    funnel_node "$PROJECT/src/setup.cjs" list >/dev/null || die "no valid workspace config"
+  else
+    setup list >/dev/null || die "no valid workspace config; create one with: scripts/lb init /abs/dir name"
+  fi
   local linger; linger="$(loginctl show-user "$(id -un)" -p Linger --value 2>/dev/null || echo unknown)"
   [ "$linger" = yes ] || echo "NOTE: Linger=$linger - the service stops when your last login session ends (see docs/BRIDGE_SERVICE.md)."
 }
@@ -317,6 +365,13 @@ url() {
 
 cmd="${1:-status}"; shift || true
 case "$cmd" in
+  _funnel-exec)
+    [ "$#" -eq 1 ] || exit 78
+    NODE="$1"
+    unset NODE_OPTIONS NODE_PATH
+    trust_managed_runtime tailscale || exit 78
+    exec "$NODE" --no-global-search-paths "$PROJECT/src/bridge.cjs" --funnel ;;
+
   coding-check|coding-start) "$NODE" "$PROJECT/scripts/coding-session.cjs" "${cmd#coding-}" "$@" ;;
   coding-status|coding-stop)
     [ "$#" -eq 0 ] || die "$cmd accepts no arguments"
@@ -331,10 +386,16 @@ case "$cmd" in
   status) show_status ;;
   maintenance) maintenance ;;
   owner-maintenance) exec "$NODE" "$PROJECT/scripts/owner-maintenance.cjs" "$@" ;;
-  native-start|native-status|native-stop|native-panic|native-handoff|native-restart|native-jobs|native-job|native-archive-mcp|native-url|native-build-transport|native-evidence)
+  native-start|native-restart|native-archive-mcp)
+    unset NODE_OPTIONS NODE_PATH
+    trust_managed_runtime || die "untrusted Native runtime"
+    exec "$NODE" --no-global-search-paths "$PROJECT/scripts/native-entry.cjs" "${cmd#native-}" "$@" ;;
+  native-status|native-stop|native-panic|native-handoff|native-jobs|native-job|native-url|native-build-transport|native-evidence)
     exec "$NODE" "$PROJECT/scripts/native-entry.cjs" "${cmd#native-}" "$@" ;;
   native-https-ingress)
-    exec "$NODE" "$PROJECT/scripts/native-https-ingress.cjs" start "$@" ;;
+    unset NODE_OPTIONS NODE_PATH
+    trust_managed_runtime || die "untrusted Native ingress runtime"
+    exec "$NODE" --no-global-search-paths "$PROJECT/scripts/native-https-ingress.cjs" start "$@" ;;
   native-https-status|native-https-stop)
     exec "$NODE" "$PROJECT/scripts/native-https-ingress.cjs" "${cmd#native-https-}" "$@" ;;
   tailscale-check) "$NODE" "$PROJECT/scripts/tailscale-check.cjs" ;;

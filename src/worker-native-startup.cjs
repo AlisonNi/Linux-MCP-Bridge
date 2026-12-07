@@ -1,4 +1,5 @@
 'use strict';
+const { workspaceWorkerAllowed } = require('./public.cjs');
 // Explicit local composition through registration only. No CLI, native executor,
 // READY, admission or implicit cleanup of uncertain submissions.
 const fs = require('node:fs/promises');
@@ -17,7 +18,7 @@ const { createNativeWorkerReadiness } = require('./worker-readiness.cjs');
 const { createControlPairBinding } = require('./worker-control-pair.cjs');
 const { createControlRegistration } = require('./worker-control-registration.cjs');
 const { createInstanceProtocol } = require('./worker-instance-events.cjs');
-const { attachPrototypeBackend } = require('./worker-mcp.cjs');
+const { attachNativeBootstrapBackend } = require('./worker-mcp.cjs');
 const { registrationResultDiagnostic } = require('./worker-control-diagnostics.cjs');
 const { policyMode, LIR1_REGISTRATION_POLICY } = require('./worker-registration-policy.cjs');
 const fail = () => { throw new Error('WORKER_NATIVE_STARTUP_UNVERIFIED'); };
@@ -57,7 +58,7 @@ function createNativeStartup({ registry, driver, command, registrationPolicy = L
             now.wallMs >= untilWall || BigInt(now.monotonicUs) >= untilMono) fail();
         last = now; await registry.check();
         const config = await loadPrototype(path.join(registry.directory, 'prototype.json'));
-        if (!config.workspace.enabled || !config.workspace.commands || config.workspace.id !== context.workspace.id ||
+        if (!workspaceWorkerAllowed(config.workspace) || config.workspace.id !== context.workspace.id ||
             config.workspace.root !== context.workspace.root || config.deadline !== Date.parse(context.deadline) ||
             authorizationFingerprint(config.workspace, config.deadline) !== context.authorizationHash) fail();
         if (owner && !same(await registry.read('launch-owner.json'), owner)) fail();
@@ -141,8 +142,7 @@ function createNativeStartup({ registry, driver, command, registrationPolicy = L
         if (Number(untilMono - process.hrtime.bigint() / 1000n) / 1000 < 16000 && untilWall < Date.parse(context.deadline)) fail();
         const registration = createControlRegistration({ registry, driver, registrationPolicy, registrationReleaseCoordination, registrationPublicationCoordination, prepare: async ({ permit, generations: ids }) => {
           // Status transition belongs only to the existing RG1 helper.
-          const backend = await attachPrototypeBackend({ configPath: path.join(registry.directory, 'prototype.json'),
-            socketPath: path.join(registry.directory, 'worker.sock'), expectedRuntimeInstanceId: context.workerRuntimeInstanceId, until: context.deadline });
+          const backend = await attachNativeBootstrapBackend(registry);
           const manager = createInstanceManager({ registry, driver });
           const protocol = await createInstanceProtocol({ registry, manager, generations: ids, stateDirectory: registry.directory });
           return protocol.prepareBeforeAdmission(backend, permit);
