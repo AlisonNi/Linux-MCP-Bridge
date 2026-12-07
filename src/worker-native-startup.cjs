@@ -1,4 +1,5 @@
 'use strict';
+const { SUBMIT_MS, EVIDENCE_MS, ENTRY_OBSERVATION_MS, STARTUP_MS, REGISTRATION_RESERVE_MS, BIND_MS, claimWindowMs } = require('./worker-startup-budget.cjs');
 const { workspaceWorkerAllowed } = require('./public.cjs');
 // Explicit local composition through registration only. No CLI, native executor,
 // READY, admission or implicit cleanup of uncertain submissions.
@@ -12,7 +13,7 @@ const { loadPrototype, processIdentity } = require('./worker-prototype.cjs');
 const { authorizationFingerprint } = require('./worker-guard.cjs');
 const { sampleClock, createActivationAnchor } = require('./worker-activation.cjs');
 const { stagedUnitProperties } = require('./worker-systemd-policy.cjs');
-const { createNativeWorkerSubmitter } = require('./worker-submission.cjs');
+const { createNativeWorkerSubmitter, nativeLaunchBudget } = require('./worker-submission.cjs');
 const { createNativeControlSubmitter, BINDING_POLICY } = require('./worker-native-control.cjs');
 const { createNativeWorkerReadiness } = require('./worker-readiness.cjs');
 const { createControlPairBinding } = require('./worker-control-pair.cjs');
@@ -49,8 +50,13 @@ function createNativeStartup({ registry, driver, command, registrationPolicy = L
       if (used) throw new Error('WORKER_NATIVE_STARTUP_ALREADY_USED'); used = true;
       let stage = 'preflight', owner, status, registrationFailure, claimed = false, abortPermit = null;
       const origin = sampleClock(), context = registry.context, abort = new AbortController(); let last = origin;
-      const untilWall = Math.min(origin.wallMs + 45000, Date.parse(context.deadline));
+      const untilWall = Math.min(origin.wallMs + STARTUP_MS, Date.parse(context.deadline));
       const untilMono = BigInt(origin.monotonicUs) + BigInt(Math.max(0, untilWall - origin.wallMs)) * 1000n;
+      // Keep the original long-session registration reserve. Short sessions
+      // remain bounded by their own authorization, as in the existing policy.
+      const registrationReserveMs = untilWall < Date.parse(context.deadline) ? REGISTRATION_RESERVE_MS : 0;
+      const phaseCutoff = untilMono - BigInt(registrationReserveMs) * 1000n;
+      const phaseWall = untilWall - registrationReserveMs;
       const attempted = [], queued = {}, bound = Object.fromEntries(ROLES.map(role => [role, false])), entries = {};
       async function check() {
         const now = sampleClock();
@@ -66,18 +72,48 @@ function createNativeStartup({ registry, driver, command, registrationPolicy = L
         const root = context.workspace, st = await fs.lstat(root.root);
         if (!st.isDirectory() || st.isSymbolicLink() || await fs.realpath(root.root) !== root.root || String(st.dev) !== root.dev || String(st.ino) !== root.ino) fail();
       }
-      async function bounded(fn, ms) {
-        await check(); let timer;
-        const remaining = Math.min(ms, untilWall - Date.now(), Number(untilMono - process.hrtime.bigint() / 1000n) / 1000);
-        try { const value = await Promise.race([Promise.resolve().then(fn), new Promise((_, reject) => {
-          timer = setTimeout(() => { abort.abort(); reject(new Error('TIMEOUT')); }, Math.max(1, remaining));
-        })]); await check(); return value; } finally { clearTimeout(timer); }
+      async function bounded(fn, ms, submission = false) {
+        await check();
+        const started = process.hrtime.bigint() / 1000n;
+        const remaining = Math.floor(Math.min(ms, phaseWall - Date.now(), Number(phaseCutoff - started) / 1000));
+        if (remaining <= 0) fail();
+        const stageDeadline = started + BigInt(remaining) * 1000n;
+        let timer, acknowledgedHash;
+        let rejectTimeout;
+        const timeout = new Promise((_, reject) => { rejectTimeout = reject; });
+        const expire = () => {
+          abort.abort();
+          rejectTimeout(new Error('TIMEOUT'));
+        };
+        const acknowledge = requestHash => {
+          const now = process.hrtime.bigint() / 1000n;
+          if (acknowledgedHash || abort.signal.aborted || now >= stageDeadline || Date.now() >= phaseWall) fail();
+          const reconciliationMs = Math.floor(Math.min(phaseWall - Date.now(), Number(phaseCutoff - now) / 1000));
+          if (reconciliationMs <= 0) fail();
+          // The dispatch timer gates receipt of a valid CLI ACK. Scope checks and
+          // durable evidence still have to finish inside the original phase.
+          acknowledgedHash = requestHash;
+          clearTimeout(timer);
+          timer = setTimeout(expire, reconciliationMs);
+        };
+        try {
+          timer = setTimeout(expire, remaining);
+          const value = await Promise.race([Promise.resolve().then(() => fn(submission ? acknowledge : undefined)), timeout]);
+          await check();
+          const cutoff = acknowledgedHash ? phaseCutoff : stageDeadline;
+          if (abort.signal.aborted || Date.now() >= phaseWall || process.hrtime.bigint() / 1000n >= cutoff ||
+              submission && (!acknowledgedHash || value.requestHash !== acknowledgedHash)) fail();
+          return value;
+        } finally { clearTimeout(timer); }
       }
       async function entered(role) {
         let socketIdentity;
         // A queued manager job is not a running identity. Wait only for private
         // evidence; never submit another command to retry startup.
-        const cutoff = process.hrtime.bigint() + 1500000000n;
+        const request = await registry.read('native-' + role + '-request.json');
+        const claimDeadline = role === 'worker' ? BigInt(request.entryUntilMonotonicUs) : BigInt(request.dispatch.monotonicUs) +
+          BigInt(claimWindowMs(nativeLaunchBudget(owner.clockAnchor, context, request.dispatch).remainingMs)) * 1000n;
+        const cutoff = claimDeadline + BigInt(EVIDENCE_MS) * 1000n;
         while (true) {
           await check();
           try {
@@ -86,9 +122,9 @@ function createNativeStartup({ registry, driver, command, registrationPolicy = L
             const identity = { dev: String(s.dev), ino: String(s.ino) };
             if (socketIdentity && !same(identity, socketIdentity)) fail(); socketIdentity = identity;
             // listen() precedes chmod(600); that transient inode is not ready.
-            if ((s.mode & 0o777) === 0o600) return;
+            if ((s.mode & 0o777) === 0o600 && process.hrtime.bigint() / 1000n < cutoff) return;
           } catch (e) { if (e.code !== 'ENOENT') throw e; }
-          if (process.hrtime.bigint() >= cutoff) fail();
+          if (process.hrtime.bigint() / 1000n >= cutoff) fail();
           await new Promise(resolve => setTimeout(resolve, 10));
         }
       }
@@ -121,25 +157,30 @@ function createNativeStartup({ registry, driver, command, registrationPolicy = L
           attempted.push(role); queued[role] = 'unknown';
           const submitter = role === 'worker' ? createNativeWorkerSubmitter({ registry, command }) :
             createNativeControlSubmitter({ registry, role, command, bindingPolicy: BINDING_POLICY, registrationPolicy, registrationReleaseCoordination, registrationPublicationCoordination, nativeProductPermit });
-          const result = await bounded(() => submitter.submit(plan, { signal: abort.signal }), 2500);
+          const result = await bounded(acknowledge => {
+            const now = sampleClock();
+            const fromWall = BigInt(now.monotonicUs) + BigInt(phaseWall - now.wallMs) * 1000n;
+            return submitter.submit(plan, { signal: abort.signal, acknowledge, phaseCutoff: fromWall < phaseCutoff ? fromWall : phaseCutoff });
+          }, SUBMIT_MS, true);
           if (result.status !== 'queued' || result.identityVerified !== false || result.readinessVerified !== false || result.deploymentReady !== false) fail();
           queued[role] = true;
           if (abortPermit) require('./worker-native-startup-abort.cjs').registerStartupAbortTarget(abortPermit, role, entries[role]);
-          stage = 'entry-' + role; await bounded(() => entered(role), 1800);
+          stage = 'entry-' + role; await bounded(() => entered(role), ENTRY_OBSERVATION_MS);
           if (role === 'worker') {
             stage = 'worker-readiness'; bound.worker = 'unknown';
-            const ready = await bounded(() => createNativeWorkerReadiness({ registry, driver }).probe(), 6000);
+            const ready = await bounded(() => createNativeWorkerReadiness({ registry, driver }).probe(), BIND_MS);
             if (ready.status !== 'verified' || ready.workerReadinessVerified !== true) fail(); bound.worker = true;
           }
         }
         stage = 'pair-binding'; bound.controller = bound.guard = 'unknown';
-        const pair = await bounded(() => createControlPairBinding({ registry, driver }).bind(), 6000);
+        const pair = await bounded(() => createControlPairBinding({ registry, driver }).bind(), BIND_MS);
         Object.assign(bound, pair.bound);
         if (pair.status !== 'verified' || pair.controlsBoundVerified !== true) fail();
         stage = 'registration';
         // The registration helper owns its <=15s window. Do not start one that
         // could outlive this composition's shorter process-relative budget.
-        if (Number(untilMono - process.hrtime.bigint() / 1000n) / 1000 < 16000 && untilWall < Date.parse(context.deadline)) fail();
+        if (registrationReserveMs && (untilWall - Date.now() < registrationReserveMs ||
+            untilMono - process.hrtime.bigint() / 1000n < BigInt(registrationReserveMs) * 1000n)) fail();
         const registration = createControlRegistration({ registry, driver, registrationPolicy, registrationReleaseCoordination, registrationPublicationCoordination, prepare: async ({ permit, generations: ids }) => {
           // Status transition belongs only to the existing RG1 helper.
           const backend = await attachNativeBootstrapBackend(registry);

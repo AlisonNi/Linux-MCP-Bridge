@@ -67,7 +67,7 @@ test('native submission: fixed v245 argv reserves activation time, preserves sho
     '--property=UnsetEnvironment=NODE_OPTIONS NODE_PATH LD_PRELOAD LD_LIBRARY_PATH BASH_ENV ENV',
     '--', process.execPath, ENTRY, f.directory
   ]);
-  assert.ok(!JSON.stringify(calls).includes(f.workspace.token)); assert.equal(options.timeout, 1000);
+  assert.ok(!JSON.stringify(calls).includes(f.workspace.token)); assert.ok(options.timeout > 0 && options.timeout <= 2000);
   assert.equal(options.env.XDG_RUNTIME_DIR, '/run/user/' + process.getuid()); assert.equal(options.env.NODE_OPTIONS, undefined);
   for (const file of ['native-worker-request.json', 'native-worker-outcome.json'])
     assert.equal((await fs.stat(path.join(f.directory, file))).mode & 0o777, 0o600);
@@ -115,6 +115,47 @@ test('native submission: thrown, nonzero or malformed command outcomes remain un
     await assert.rejects(claimNativeWorker(f.registry), /SUBMISSION_UNVERIFIED/);
   }
 });
+for (const scenario of [
+  { label: '500ms ACK', elapsed: 500, status: 'queued' },
+  { label: '1289ms ACK', elapsed: 1289, status: 'queued' },
+  { label: '1289ms ACK after 850ms request work', elapsed: 1289, setupMs: 850, status: 'queued' },
+  { label: 'ACK beyond the original claim deadline', elapsed: 1289, setupMs: 7000, status: 'unverified' },
+  { label: 'ACK after the command deadline', elapsed: 2001, status: 'unverified' },
+  { label: 'wall-clock rollback during ACK', elapsed: 500, wallDelta: -1, status: 'unverified' },
+  { label: 'forward clock jump beyond authorization', elapsed: 500, wallDelta: 45001, status: 'unverified' }
+]) test('native submission: ' + scenario.label + ' respects the original request', async t => {
+  const f = await fixture(t);
+  let now = f.now, samples = 0, calls = 0;
+  function advance(ms, wallDelta = ms) {
+    now = { wallMs: now.wallMs + wallDelta, monotonicUs: (BigInt(now.monotonicUs) + BigInt(ms) * 1000n).toString() };
+  }
+  const submitter = createNativeWorkerSubmitter({ registry: f.registry, clock() {
+    if (++samples === 2 && scenario.setupMs) advance(scenario.setupMs);
+    return now;
+  }, async command() {
+    calls++;
+    advance(scenario.elapsed, scenario.wallDelta);
+    return ack();
+  } });
+  const result = await submitter.submit(f.plan);
+  assert.equal(result.status, scenario.status);
+  assert.equal(result.identityVerified, false);
+  assert.equal(result.readinessVerified, false);
+  assert.equal((await f.registry.read('native-worker-outcome.json')).status, scenario.status);
+  if (scenario.status === 'unverified') assert.equal(result.actionMayHaveCompleted, true);
+  assert.equal(await f.registry.read('native-worker-entered.json'), null);
+  await assert.rejects(submitter.submit(f.plan), /ALREADY_USED/);
+  assert.equal(calls, 1);
+  assert.equal((await f.registry.inspect()).entries.length, 1);
+});
+test('native submission: a claim that would cut into the registration reserve never dispatches', async t => {
+  const f = await fixture(t);
+  let calls = 0;
+  const submitter = createNativeWorkerSubmitter({ registry: f.registry, clock: () => f.now, async command() { calls++; return ack(); } });
+  await assert.rejects(submitter.submit(f.plan, { phaseCutoff: BigInt(f.now.monotonicUs) + 7999000n }), /START_BUDGET_EXHAUSTED/);
+  assert.equal(calls, 0);
+  assert.equal(await f.registry.read('native-worker-request.json'), null);
+});
 test('native submission: timeout, late ACK and external abort never re-dispatch or rewrite uncertain outcome', async t => {
   const f = await fixture(t); let release, calls = 0; const dispatched = [];
   const submitter = createNativeWorkerSubmitter({ registry: f.registry, command: (exe, args) => {
@@ -154,6 +195,9 @@ test('native entry integration: injected submission starts the fixed real worker
       running.processChild.stdout.on('data', b => { out += b; if (out.includes('\n')) { clearTimeout(timer); resolve(); } });
       running.processChild.once('exit', () => { clearTimeout(timer); reject(new Error('WORKER_EXIT_BEFORE_READY')); });
     });
+    await ready;
+    assert.ok(await f.registry.read('native-worker-entered.json'));
+    assert.equal(await f.registry.read('native-worker-outcome.json'), null);
     return ack();
   } }).submit(f.plan);
   assert.equal(result.status, 'queued'); await ready;
@@ -216,4 +260,18 @@ test('prototype native execution check: denied monotonic grant rejects run befor
   assert.equal(worker.jobs.list(f.workspace.id, f.root).length, 0);
   await assert.rejects(fs.stat(path.join(f.root, 'counter')), { code: 'ENOENT' });
   allowed = true; await worker.stop('stop');
+});
+
+test('native claim: a long grant permits validation after six seconds but still rejects its owner', async t => {
+  const f = await fixture(t);
+  const result = await createNativeWorkerSubmitter({ registry: f.registry, command: async () => ack() }).submit(f.plan);
+  assert.equal(result.status, 'queued');
+  const request = await f.registry.read('native-worker-request.json');
+  const dispatch = BigInt(request.dispatchMonotonicUs);
+  assert.equal(BigInt(request.entryUntilMonotonicUs) - dispatch, 8000000n);
+  const clockAt = ms => () => ({ wallMs: request.dispatchWallMs + ms,
+    monotonicUs: String(dispatch + BigInt(ms) * 1000n) });
+  await assert.rejects(claimNativeWorker(f.registry, clockAt(6000)), /ENTRY_OWNER_COLLISION/);
+  await assert.rejects(claimNativeWorker(f.registry, clockAt(8000)), /ENTRY_EXPIRED_OR_CHANGED/);
+  assert.equal(await f.registry.read('native-worker-entered.json'), null);
 });

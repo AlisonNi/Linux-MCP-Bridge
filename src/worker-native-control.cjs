@@ -15,14 +15,15 @@ const { stagedUnitProperties } = require('./worker-systemd-policy.cjs');
 const { createRegistrationGate } = require('./worker-registration-gate.cjs');
 const { REGISTRATION_POLICY, IR1_REGISTRATION_POLICY, LIR1_REGISTRATION_POLICY, RELEASE_COORDINATION, PUBLICATION_COORDINATION, policyMode, registrationMode } = require('./worker-registration-policy.cjs');
 const { createRegistrationTiming } = require('./worker-registration-timing.cjs');
+const { claimWindowMs, confirmSubmission } = require('./worker-startup-budget.cjs');
 const BINDING_POLICY = 'pinned-readonly-v1';
-const ENTRY = __filename, ROLES = ['controller', 'guard'], RESERVE = 1505;
+const ENTRY = __filename, ROLES = ['controller', 'guard'];
 const hash = value => crypto.createHash('sha256').update(JSON.stringify(value)).digest('hex');
 const fail = suffix => { const code = 'WORKER_CONTROL_' + suffix; throw Object.assign(new Error(code), { code }); };
 const name = (role, kind) => 'native-' + role + '-' + kind + '.json';
 const cleanPath = p => typeof p === 'string' && path.isAbsolute(p) && path.normalize(p) === p && !/[\x00-\x1f\x7f%$]/.test(p);
-async function once(registry, file, value) {
-  await registry.check(); let h;
+async function once(registry, file, value, beforeWrite) {
+  await registry.check(); beforeWrite?.(); let h;
   try { h = await fs.open(path.join(registry.directory, file), constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600);
     await h.writeFile(JSON.stringify(value)); await h.sync(); } finally { await h?.close(); }
   const dir = await fs.open(registry.directory, constants.O_RDONLY | constants.O_DIRECTORY);
@@ -47,7 +48,7 @@ function createNativeControlSubmitter({ registry, role, command, clock = sampleC
   if (![registry.directory, process.execPath, ENTRY].every(cleanPath)) fail('PATH_INVALID');
   let used = false;
   return Object.freeze({ deploymentReady: false,
-    async submit(plan, { signal } = {}) {
+    async submit(plan, { signal, phaseCutoff, acknowledge } = {}) {
       if (used) fail('ALREADY_USED'); used = true;
       if (signal !== undefined && !(signal instanceof AbortSignal)) fail('SIGNAL_INVALID');
       if (signal?.aborted) fail('ABORTED');
@@ -65,38 +66,37 @@ function createNativeControlSubmitter({ registry, role, command, clock = sampleC
           !Number.isSafeInteger(plan.properties.RuntimeMaxUSec) || plan.properties.RuntimeMaxUSec <= 0 || plan.properties.RuntimeMaxUSec > 1800000000 ||
           role === 'guard' && (plan.properties.RuntimeMaxUSec !== 60000000 || !Number.isSafeInteger(plan.properties.TimeoutStartUSec) ||
             plan.properties.TimeoutStartUSec <= 0 || plan.properties.TimeoutStartUSec > 1805000000)) fail('PLAN_INVALID');
-      const startupUs = (Math.floor(budget.remainingMs) - RESERVE) * 1000;
-      if (startupUs <= 0) fail('START_BUDGET_EXHAUSTED');
+      const claimMs = claimWindowMs(budget.remainingMs), claimUs = BigInt(claimMs) * 1000n;
+      const startupUs = (Math.floor(budget.remainingMs) - claimMs - 5) * 1000;
+      if (startupUs <= 0 || phaseCutoff !== undefined && budget.mono + claimUs > phaseCutoff) fail('START_BUDGET_EXHAUSTED');
       const runtimeUs = role === 'guard' ? 60000000 : product ? startupUs + policy.cleanupMs * 1000 : Math.min(startupUs, plan.properties.RuntimeMaxUSec);
       const spec = { version: registrationPolicy ? policyMode(registrationPolicy).requestVersion : bindingPolicy ? 2 : 1, ...(bindingPolicy ? { bindingPolicy } : {}), ...(registrationPolicy ? { registrationPolicy } : {}), ...(registrationReleaseCoordination ? { releaseCoordination: RELEASE_COORDINATION } : {}), ...(registrationPublicationCoordination ? { publicationCoordination: PUBLICATION_COORDINATION } : {}), role, launchId: original.owner.launchId, generationId: original.entry.generationId, unit: original.entry.unit,
         context: registry.context, owner: original.owner, dispatch: now, runtimeUs,
         startupUs: role === 'guard' ? product ? startupUs + policy.guardStartupSlackMs * 1000 : Math.min(startupUs, plan.properties.TimeoutStartUSec) : 1500000 };
       await once(registry, name(role, 'request'), spec);
-      const abort = new AbortController(), onAbort = () => abort.abort(); let timer;
-      signal?.addEventListener('abort', onAbort, { once: true });
       try {
         const current = await nativeLaunchScope(registry, { role, self: true }), fresh = clock();
         const left = nativeLaunchBudget(original.owner.clockAnchor, registry.context, fresh);
         if (!same(current, original) || !same(await registry.read(name(role, 'request')), spec) || await registry.read(name(role, 'entered')) ||
-            fresh.wallMs < now.wallMs || left.mono < budget.mono || left.mono >= budget.mono + 1500000n ||
-            budget.mono + 1500000n + BigInt(role === 'guard' ? spec.startupUs : runtimeUs) > left.cutoff + (product ? BigInt(role === 'guard' ? policy.guardStartupSlackMs * 1000 : policy.cleanupMs * 1000) : 0n) || signal?.aborted) fail('DISPATCH_CHANGED');
+            fresh.wallMs < now.wallMs || left.mono < budget.mono || left.mono >= budget.mono + claimUs ||
+            budget.mono + claimUs + BigInt(role === 'guard' ? spec.startupUs : runtimeUs) > left.cutoff + (product ? BigInt(role === 'guard' ? policy.guardStartupSlackMs * 1000 : policy.cleanupMs * 1000) : 0n) || signal?.aborted) fail('DISPATCH_CHANGED');
         const args = nativeControlCommandArgs(spec, registry.directory, !!product);
-        const result = await Promise.race([Promise.resolve().then(() => {
-          if (abort.signal.aborted) fail('ABORTED');
-          return command('/usr/bin/systemd-run', args, { timeout: 1000, maxBuffer: 4096, encoding: 'utf8', signal: abort.signal,
-            env: { PATH: '/usr/bin:/bin', XDG_RUNTIME_DIR: '/run/user/' + process.getuid(), DBUS_SESSION_BUS_ADDRESS: 'unix:path=/run/user/' + process.getuid() + '/bus' } });
-        }), new Promise((_, reject) => { timer = setTimeout(() => { abort.abort(); reject(new Error('TIMEOUT')); }, 1000); })]);
+        const { result, check } = await confirmSubmission({ command, args, signal, clock,
+          dispatch: { mono: budget.mono, wallMs: now.wallMs }, fresh: left.mono, cutoff: left.cutoff, phaseCutoff, claimMs });
         if (!result || typeof result.stdout !== 'string' || typeof result.stderr !== 'string' || result.exitCode !== undefined && result.exitCode !== 0 ||
-            result.code !== undefined && result.code !== 0 || result.signal || Buffer.byteLength(result.stdout) + Buffer.byteLength(result.stderr) > 4096 || abort.signal.aborted)
+            result.code !== undefined && result.code !== 0 || result.signal || Buffer.byteLength(result.stdout) + Buffer.byteLength(result.stderr) > 4096)
           fail('SUBMISSION_UNVERIFIED');
+        const requestHash = hash(spec);
+        acknowledge?.(requestHash);
         if (!same(await nativeLaunchScope(registry, { role, self: true }), original)) fail('DISPATCH_CHANGED');
-        nativeLaunchBudget(original.owner.clockAnchor, registry.context, clock());
-        const resultRecord = { version: 1, status: 'queued', requestHash: hash(spec), identityVerified: false, readinessVerified: false, deploymentReady: false };
-        await once(registry, name(role, 'outcome'), resultRecord); return Object.freeze(resultRecord);
+        const resultRecord = { version: 1, status: 'queued', requestHash, identityVerified: false, readinessVerified: false, deploymentReady: false };
+        await once(registry, name(role, 'outcome'), resultRecord, () => {
+          nativeLaunchBudget(original.owner.clockAnchor, registry.context, clock()); check();
+        }); return Object.freeze(resultRecord);
       } catch {
         const result = { version: 1, status: 'unverified', actionMayHaveCompleted: true, requestHash: hash(spec), identityVerified: false, readinessVerified: false, deploymentReady: false };
         await once(registry, name(role, 'outcome'), result).catch(() => {}); return Object.freeze(result);
-      } finally { clearTimeout(timer); signal?.removeEventListener('abort', onAbort); }
+      }
     }
   });
 }
@@ -108,7 +108,7 @@ function validateControlRequest(spec, initial, registry, role, product = null) {
       spec.launchId !== initial.owner.launchId || spec.generationId !== initial.entry.generationId || spec.unit !== initial.entry.unit) fail('ENTRY_INVALID');
   const policy = product ? require('./worker-native-product-scope.cjs').nativeProductPolicy(product) : null;
   const grant = nativeLaunchBudget(initial.owner.clockAnchor, registry.context, spec.dispatch);
-  const limit = (Math.floor(grant.remainingMs) - RESERVE) * 1000;
+  const limit = (Math.floor(grant.remainingMs) - claimWindowMs(grant.remainingMs) - 5) * 1000;
   if (!Number.isSafeInteger(spec.runtimeUs) || spec.runtimeUs <= 0 || !Number.isSafeInteger(spec.startupUs) || spec.startupUs <= 0 ||
       (role === 'guard' ? spec.runtimeUs !== 60000000 || spec.startupUs > limit + (policy ? policy.guardStartupSlackMs * 1000 : 0) : spec.runtimeUs > limit + (policy ? policy.cleanupMs * 1000 : 0) || spec.startupUs !== 1500000)) fail('ENTRY_INVALID');
   return grant;
@@ -121,12 +121,22 @@ async function startNativeControl(role, directory, { nativeProduct = false } = {
   const product = nativeProduct ? await require('./worker-native-product-scope.cjs').readNativeProduct(registry) : null;
   const grant = validateControlRequest(spec, initial, registry, role, product);
   if (identity.pid === initial.owner.owner.pid) fail('ENTRY_INVALID');
+  // The original controller running grant remains independent of the claim window.
+  const claimMs = claimWindowMs(grant.remainingMs), claimUs = BigInt(claimMs) * 1000n;
+  const controllerUntil = grant.mono + (BigInt(spec.runtimeUs) < claimUs ? 1500000n : claimUs) + BigInt(spec.runtimeUs);
+  const controllerUntilWall = spec.dispatch.wallMs + Number(controllerUntil - grant.mono) / 1000;
   const own = { pid: identity.pid, bootId: identity.bootId, startTime: identity.startTime };
   let pinned = null, barrier = null, barrierUsed = false, registration, prepareTiming;
+  function checkClock(starting) {
+    const now = sampleClock(), b = nativeLaunchBudget(initial.owner.clockAnchor, registry.context, now);
+    if (now.wallMs < spec.dispatch.wallMs || b.mono < grant.mono ||
+        starting && (b.mono >= grant.mono + claimUs || now.wallMs >= spec.dispatch.wallMs + claimMs) ||
+        role === 'controller' && (b.mono >= controllerUntil || now.wallMs >= controllerUntilWall)) fail('ENTRY_CHANGED');
+  }
   async function check(starting = false) {
     if (!starting && registration?.active) return registration.check();
     const enabled = spec.version >= 2 && !starting;
-    const current = await nativeLaunchScope(registry, { role, allowBound: enabled }), now = sampleClock();
+    const current = await nativeLaunchScope(registry, { role, allowBound: enabled });
     if (enabled) {
       if (!same({ ...current, entry: initial.entry }, initial) ||
           !same({ ...current.entry, state: initial.entry.state, observed: initial.entry.observed }, initial.entry)) fail('ENTRY_CHANGED');
@@ -136,12 +146,10 @@ async function startNativeControl(role, directory, { nativeProduct = false } = {
         if (!pinned) pinned = structuredClone(observed);
       } else if (pinned) fail('BINDING_CHANGED');
     }
-    const b = nativeLaunchBudget(initial.owner.clockAnchor, registry.context, now);
-    if ((!enabled && !same(current, initial)) || !same(await registry.read(name(role, 'request')), spec) || now.wallMs < spec.dispatch.wallMs || b.mono < grant.mono ||
-        starting && b.mono >= grant.mono + 1500000n ||
-        role === 'controller' && b.mono >= grant.mono + 1500000n + BigInt(spec.runtimeUs)) fail('ENTRY_CHANGED');
+    if ((!enabled && !same(current, initial)) || !same(await registry.read(name(role, 'request')), spec)) fail('ENTRY_CHANGED');
     const outcome = await registry.read(name(role, 'outcome'));
     if (outcome && (outcome.status !== 'queued' || outcome.requestHash !== hash(spec))) fail('SUBMISSION_UNVERIFIED');
+    checkClock(starting);
     return current.entry;
   }
   if (registrationMode(spec)) registration = createRegistrationGate({ registry, role, initial, spec, own,
@@ -153,7 +161,7 @@ async function startNativeControl(role, directory, { nativeProduct = false } = {
     }, stop: () => stop(), onRefusal: error => reporter.report('timer', registration?.diagnosticPhase, error),
     onPrepareTiming: event => prepareTiming?.mark(event) });
   await check(true);
-  await once(registry, name(role, 'entered'), { version: 1, requestHash: hash(spec), processIdentity: own });
+  await once(registry, name(role, 'entered'), { version: 1, requestHash: hash(spec), processIdentity: own }, () => checkClock(true));
   const socketPath = path.join(directory, role + '-control.sock');
   if (Buffer.byteLength(socketPath) > 100) fail('SOCKET_PATH_LIMIT');
   try { await fs.lstat(socketPath); fail('SOCKET_EXISTS'); } catch (e) { if (e.code !== 'ENOENT') throw e; }
@@ -228,9 +236,8 @@ async function startNativeControl(role, directory, { nativeProduct = false } = {
             untilWall: Math.min(now.wallMs + 1500, Date.parse(registry.context.deadline)),
             untilMono: left.mono + 1500000n < left.cutoff ? left.mono + 1500000n : left.cutoff };
           if (role === 'controller') {
-            const shortMono = grant.mono + 1500000n + BigInt(spec.runtimeUs);
-            if (shortMono < barrier.untilMono) barrier.untilMono = shortMono;
-            barrier.untilWall = Math.min(barrier.untilWall, spec.dispatch.wallMs + 1500 + spec.runtimeUs / 1000);
+            if (controllerUntil < barrier.untilMono) barrier.untilMono = controllerUntil;
+            barrier.untilWall = Math.min(barrier.untilWall, controllerUntilWall);
           }
           const remaining = Math.min(barrier.untilWall - Date.now(), Number(barrier.untilMono - process.hrtime.bigint() / 1000n) / 1000);
           barrierTimer = setTimeout(() => { void stop().catch(() => {}); }, Math.max(1, remaining));

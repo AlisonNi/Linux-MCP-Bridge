@@ -34,6 +34,10 @@ if (require.main === module) {
   else startNativeWorker(process.argv[2]).then(worker => {
     for (const signal of ['SIGTERM', 'SIGINT']) process.once(signal, () => { void worker.stop('stop').then(() => process.exit(0), () => process.exit(1)); });
     console.log(JSON.stringify({ ready: true, runtimeInstanceId: worker.runtimeInstanceId, nativeIsolationVerified: false }));
-  }).catch(() => { console.error('WORKER_NATIVE_ENTRY_REFUSED'); process.exitCode = 1; });
+  }).catch(error => {
+    console.error('WORKER_NATIVE_ENTRY_REFUSED');
+    if (/^WORKER_NATIVE_[A-Z_]+$/.test(error?.code || '')) console.error(error.code);
+    process.exitCode = 1;
+  });
 }
 module.exports = { startNativeWorker };

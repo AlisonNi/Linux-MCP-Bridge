@@ -7,6 +7,7 @@ const http = require('node:http');
 const { spawn } = require('node:child_process');
 const { fixture } = require('./fixtures/worker-readiness-fixture.cjs');
 const { createNativeControlSubmitter, startNativeControl } = require('../src/worker-native-control.cjs');
+const { sampleClock } = require('../src/worker-activation.cjs');
 const { stagedUnitProperties } = require('../src/worker-systemd-policy.cjs');
 const ENTRY = path.resolve(__dirname, '../src/worker-native-control.cjs');
 async function prepare(t, role) {
@@ -25,7 +26,7 @@ function request(f, role, { token = f.workspace.token, method = 'GET', route = '
     }); q.on('error', reject); q.on('timeout', () => q.destroy(new Error('TIMEOUT'))); q.end();
   });
 }
-async function launch(t, f, role) {
+async function launch(t, f, role, { enterBeforeAck = false } = {}) {
   let child, exited, ready;
   t.after(async () => { if (child && child.exitCode === null && child.signalCode === null) child.kill('SIGTERM'); if (exited) await exited; });
   const result = await createNativeControlSubmitter({ registry: f.registry, role, command: async (exe, args) => {
@@ -37,6 +38,11 @@ async function launch(t, f, role) {
       child.stdout.on('data', b => { body += b; if (body.includes('\n')) { clearTimeout(timer); resolve(); } });
       child.once('exit', () => { clearTimeout(timer); reject(new Error('ENTRY_EXIT')); });
     });
+    if (enterBeforeAck) {
+      await ready;
+      assert.ok(await f.registry.read('native-' + role + '-entered.json'));
+      assert.equal(await f.registry.read('native-' + role + '-outcome.json'), null);
+    }
     return { stdout: '', stderr: '' };
   } }).submit(f.plan);
   assert.equal(result.status, 'queued'); await ready;
@@ -66,14 +72,14 @@ for (const role of ['controller', 'guard']) {
       '--property=UnsetEnvironment=NODE_OPTIONS NODE_PATH LD_PRELOAD LD_LIBRARY_PATH BASH_ENV ENV',
       '--', process.execPath, ENTRY, role, f.directory
     ]);
-    assert.ok(!JSON.stringify(calls).includes(f.workspace.token)); assert.equal(options.timeout, 1000);
-    assert.ok(spec.startupUs <= (Date.parse(f.context.deadline) - spec.dispatch.wallMs - 1505) * 1000);
+    assert.ok(!JSON.stringify(calls).includes(f.workspace.token)); assert.ok(options.timeout > 0 && options.timeout <= 2000);
+    assert.ok(spec.startupUs <= (Date.parse(f.context.deadline) - spec.dispatch.wallMs - 8005) * 1000);
     if (role === 'guard') assert.equal(spec.runtimeUs, 60000000);
     for (const kind of ['request', 'outcome']) assert.equal((await fs.stat(path.join(f.directory, 'native-' + role + '-' + kind + '.json'))).mode & 0o777, 0o600);
     assert.equal((await f.registry.inspect()).entries.find(e => e.role === role).state, 'reserved');
   });
   test(`native control ${role}: actual isolated entry only exposes authenticated unadmitted info`, async t => {
-    const f = await prepare(t, role), { child } = await launch(t, f, role);
+    const f = await prepare(t, role), { child } = await launch(t, f, role, { enterBeforeAck: true });
     const response = await request(f, role); assert.equal(response.status, 200);
     const info = JSON.parse(response.body);
     assert.equal(info.role, role); assert.equal(info.processIdentity.pid, child.pid);
@@ -120,20 +126,65 @@ test('native control: revocation refuses submission and closes an already staged
   await assert.rejects(fs.lstat(path.join(f.directory, 'controller-control.sock')), { code: 'ENOENT' });
   await assert.rejects(createNativeControlSubmitter({ registry: f.registry, role: 'controller', command() { throw new Error('MUST_NOT_RUN'); } }).submit(f.plan), /AUTHORIZATION_CHANGED/);
 });
-test('native control: late ACK stays unverified and cannot enter or recreate an endpoint', async t => {
-  const f = await prepare(t, 'guard'); const dispatched = [];
-  const submitter = createNativeControlSubmitter({ registry: f.registry, role: 'guard', command: (exe, args) => {
-    dispatched.push(args);
-    return new Promise(resolve => setTimeout(() => resolve({ stdout: '', stderr: '' }), 1100));
-  } });
-  const result = await submitter.submit(f.plan);
-  assert.equal(result.status, 'unverified'); assert.equal(result.readinessVerified, false);
-  assert.equal(dispatched.length, 1); assert.equal(dispatched[0].filter(a => a === '--collect').length, 1);
-  const child = spawn(process.execPath, [ENTRY, 'guard', f.directory], { stdio: 'ignore' });
-  assert.equal(await new Promise(resolve => child.once('exit', resolve)), 1);
-  await assert.rejects(fs.lstat(path.join(f.directory, 'guard-control.sock')), { code: 'ENOENT' });
-  await assert.rejects(submitter.submit(f.plan), /ALREADY_USED/);
-});
+for (const role of ['controller', 'guard']) {
+  for (const elapsed of [500, 1289, 2001]) test(`native control ${role}: monotonic ${elapsed}ms acknowledgement`, async t => {
+    const f = await prepare(t, role);
+    let now = sampleClock(), calls = 0;
+    const submitter = createNativeControlSubmitter({ registry: f.registry, role, clock: () => now, async command() {
+      calls++;
+      now = { wallMs: now.wallMs + elapsed, monotonicUs: (BigInt(now.monotonicUs) + BigInt(elapsed) * 1000n).toString() };
+      return { stdout: '', stderr: '' };
+    } });
+    const result = await submitter.submit(f.plan), expected = elapsed < 2000 ? 'queued' : 'unverified';
+    assert.equal(result.status, expected);
+    assert.equal(result.identityVerified, false);
+    assert.equal(result.readinessVerified, false);
+    assert.equal((await f.registry.read('native-' + role + '-outcome.json')).status, expected);
+    assert.equal(await f.registry.read('native-' + role + '-entered.json'), null);
+    await assert.rejects(submitter.submit(f.plan), /ALREADY_USED/);
+    assert.equal(calls, 1);
+  });
+
+  test(`native control ${role}: a process entering at the claim deadline cannot recognize the queued request`, async t => {
+    const f = await prepare(t, role);
+    const submitter = createNativeControlSubmitter({ registry: f.registry, role, command: async () => ({ stdout: '', stderr: '' }) });
+    assert.equal((await submitter.submit(f.plan)).status, 'queued');
+    const spec = await f.registry.read('native-' + role + '-request.json');
+    const time = { wallMs: spec.dispatch.wallMs + 8000, monotonicUs: (BigInt(spec.dispatch.monotonicUs) + 8000000n).toString() };
+    const child = spawn(process.execPath, ['-e', `
+      const [entry, role, directory, time] = process.argv.slice(1);
+      require(require('node:path').join(require('node:path').dirname(entry), 'worker-activation.cjs')).sampleClock = () => JSON.parse(time);
+      require(entry).startNativeControl(role, directory).then(result => {
+        process.exit(result ? 2 : 3);
+      }, error => { process.exit(error.code === 'WORKER_CONTROL_ENTRY_CHANGED' ? 0 : 1); });
+    `, ENTRY, role, f.directory, JSON.stringify(time)], { stdio: 'ignore' });
+    assert.equal(await new Promise(resolve => child.once('exit', resolve)), 0);
+    assert.equal(await f.registry.read('native-' + role + '-entered.json'), null);
+    await assert.rejects(fs.lstat(path.join(f.directory, role + '-control.sock')), { code: 'ENOENT' });
+  });
+
+  test(`native control ${role}: command timeout freezes a lost acknowledgement and blocks entry`, async t => {
+    const f = await prepare(t, role);
+    const dispatched = [], now = sampleClock();
+    let release;
+    const submitter = createNativeControlSubmitter({ registry: f.registry, role, clock: () => now, command: (exe, args) => {
+      dispatched.push(args);
+      return new Promise(resolve => { release = resolve; });
+    } });
+    const result = await submitter.submit(f.plan);
+    assert.equal(result.status, 'unverified');
+    assert.equal(result.actionMayHaveCompleted, true);
+    release({ stdout: '', stderr: '' });
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal((await f.registry.read('native-' + role + '-outcome.json')).status, 'unverified');
+    assert.equal(dispatched.length, 1);
+    const child = spawn(process.execPath, [ENTRY, role, f.directory], { stdio: 'ignore' });
+    assert.equal(await new Promise(resolve => child.once('exit', resolve)), 1);
+    assert.equal(await f.registry.read('native-' + role + '-entered.json'), null);
+    await assert.rejects(fs.lstat(path.join(f.directory, role + '-control.sock')), { code: 'ENOENT' });
+    await assert.rejects(submitter.submit(f.plan), /ALREADY_USED/);
+  });
+}
 test('native control: aborted input, unknown lease and changed root refuse before dispatch', async t => {
   const f = await prepare(t, 'controller'); let calls = 0;
   const make = () => createNativeControlSubmitter({ registry: f.registry, role: 'controller', command: async () => { calls++; } });

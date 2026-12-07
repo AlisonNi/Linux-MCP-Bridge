@@ -194,3 +194,47 @@ for (const [hierarchy, options] of [['systemd-v1', {}], ['unified-v2', { registr
     assert.equal(await f.registry.read('lease.json'), null);
     assert.equal(REGISTRATION_POLICY, 'registration-readonly-v1');
   });
+
+test('native startup: timely ACK survives slow outcome persistence without granting entry', async t => {
+  const f = await startupFixture(t);
+  f.beforeSubmit = () => ({ stdout: '', stderr: '' });
+  const open = fs.open;
+  let delayed = false;
+  t.mock.method(fs, 'open', async (file, ...args) => {
+    if (file === path.join(f.directory, 'native-worker-outcome.json') && !delayed) {
+      delayed = true;
+      await new Promise(resolve => setTimeout(resolve, 4100));
+    }
+    return open(file, ...args);
+  });
+  const result = await f.startup().start();
+  assert.equal(delayed, true);
+  assert.equal(result.failureStage, 'entry-worker');
+  assert.deepEqual(result.queueAcknowledged, { worker: true });
+  assert.deepEqual(f.calls, ['worker']);
+  assert.equal(result.bound.worker, false);
+  assert.equal(result.startupRegisteredVerified, false);
+  assert.equal(await f.registry.read('native-worker-entered.json'), null);
+});
+
+test('native startup: a durable ACK cannot accept a revoked workspace', async t => {
+  const f = await startupFixture(t);
+  f.beforeSubmit = () => ({ stdout: '', stderr: '' });
+  const open = fs.open;
+  let revoked = false;
+  t.mock.method(fs, 'open', async (file, ...args) => {
+    if (file === path.join(f.directory, 'native-worker-outcome.json') && !revoked) {
+      revoked = true;
+      await fs.rename(f.root, f.root + '-revoked');
+      await fs.mkdir(f.root, { mode: 0o700 });
+    }
+    return open(file, ...args);
+  });
+  const result = await f.startup().start();
+  assert.equal(revoked, true);
+  assert.equal((await f.registry.read('native-worker-outcome.json')).status, 'queued');
+  assert.equal(result.failureStage, 'submit-worker');
+  assert.deepEqual(result.queueAcknowledged, { worker: 'unknown' });
+  assert.deepEqual(f.calls, ['worker']);
+  assert.equal(result.startupRegisteredVerified, false);
+});

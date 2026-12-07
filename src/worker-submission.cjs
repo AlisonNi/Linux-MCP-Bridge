@@ -14,14 +14,15 @@ const { registrationMode } = require('./worker-registration-policy.cjs');
 const { isPausedStateReader, matchesPausedStateReader } = require('./worker-registration-state.cjs');
 const { loadPrototype, processIdentity } = require('./worker-prototype.cjs');
 const { authorizationFingerprint } = require('./worker-guard.cjs');
-const ENTRY = path.join(__dirname, 'worker-native-worker.cjs'), RESERVE_MS = 1500;
+const { claimWindowMs, confirmSubmission } = require('./worker-startup-budget.cjs');
+const ENTRY = path.join(__dirname, 'worker-native-worker.cjs');
 const UNPARSED_BINDING_LEASE = Symbol('unparsed-private-binding-lease');
 const REQUEST = 'native-worker-request.json', OUTCOME = 'native-worker-outcome.json', ENTERED = 'native-worker-entered.json';
 const fail = suffix => { const code = 'WORKER_NATIVE_' + suffix; throw Object.assign(new Error(code), { code }); };
 const hash = v => crypto.createHash('sha256').update(JSON.stringify(v)).digest('hex');
 const cleanPath = p => typeof p === 'string' && path.isAbsolute(p) && path.normalize(p) === p && !/[\x00-\x1f\x7f%$]/.test(p);
-async function once(registry, name, value) {
-  await registry.check(); let file;
+async function once(registry, name, value, beforeWrite) {
+  await registry.check(); beforeWrite?.(); let file;
   try { file = await fs.open(path.join(registry.directory, name), constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600);
     await file.writeFile(JSON.stringify(value)); await file.sync(); }
   finally { await file?.close(); }
@@ -144,20 +145,20 @@ function createNativeWorkerSubmitter({ registry, command, clock = sampleClock } 
   if (![registry.directory, process.execPath, ENTRY].every(cleanPath)) fail('PATH_INVALID');
   let used = false;
   return Object.freeze({ deploymentReady: false, evidence: 'injected-worker-submission-only',
-    async submit(plan, { signal } = {}) {
+    async submit(plan, { signal, phaseCutoff, acknowledge } = {}) {
       if (used) fail('ALREADY_USED'); used = true;
       if (signal !== undefined && !(signal instanceof AbortSignal)) fail('SIGNAL_INVALID');
       if (signal?.aborted) fail('ABORTED');
       const original = await scope(registry, { self: true }); validatePlan(plan, registry, original);
       const now = clock(), b = budget(original.owner.clockAnchor, registry.context, now);
-      const runtime = Math.min((Math.floor(b.remainingMs) - RESERVE_MS - 5) * 1000, plan.properties.RuntimeMaxUSec);
-      if (runtime <= 0) fail('START_BUDGET_EXHAUSTED');
+      const claimMs = claimWindowMs(b.remainingMs);
+      const runtime = Math.min((Math.floor(b.remainingMs) - claimMs - 5) * 1000, plan.properties.RuntimeMaxUSec);
+      const entryUntil = b.mono + BigInt(claimMs) * 1000n;
+      if (runtime <= 0 || phaseCutoff !== undefined && entryUntil > phaseCutoff) fail('START_BUDGET_EXHAUSTED');
       const spec = { version: 1, kind: 'native-worker-start-v1', launchId: plan.launchId, generationId: plan.generationId,
         unit: plan.unit, context: registry.context, owner: original.owner, dispatchWallMs: now.wallMs,
-        dispatchMonotonicUs: b.mono.toString(), entryUntilMonotonicUs: (b.mono + BigInt(RESERVE_MS) * 1000n).toString(), runtimeMaxUs: runtime };
+        dispatchMonotonicUs: b.mono.toString(), entryUntilMonotonicUs: entryUntil.toString(), runtimeMaxUs: runtime };
       await once(registry, REQUEST, spec);
-      let timer; const abort = new AbortController(), onAbort = () => abort.abort();
-      signal?.addEventListener('abort', onAbort, { once: true });
       try {
         const current = await scope(registry, { self: true }), currentTime = clock();
         const dispatchBudget = budget(original.owner.clockAnchor, registry.context, currentTime);
@@ -166,24 +167,25 @@ function createNativeWorkerSubmitter({ registry, command, clock = sampleClock } 
             dispatchBudget.mono >= BigInt(spec.entryUntilMonotonicUs) ||
             BigInt(spec.entryUntilMonotonicUs) + BigInt(spec.runtimeMaxUs) > dispatchBudget.cutoff || signal?.aborted)
           fail('DISPATCH_CHANGED');
-        const options = { timeout: 1000, maxBuffer: 4096, encoding: 'utf8', signal: abort.signal,
-          env: { PATH: '/usr/bin:/bin', XDG_RUNTIME_DIR: '/run/user/' + process.getuid(),
-            DBUS_SESSION_BUS_ADDRESS: 'unix:path=/run/user/' + process.getuid() + '/bus' } };
-        const result = await Promise.race([Promise.resolve().then(() => { if (abort.signal.aborted) fail('ABORTED'); return command('/usr/bin/systemd-run', nativeWorkerCommandArgs(spec, registry.directory), options); }),
-          new Promise((_, reject) => { timer = setTimeout(() => { abort.abort(); reject(new Error('TIMEOUT')); }, 1000); })]);
+        const { result, check } = await confirmSubmission({ command, args: nativeWorkerCommandArgs(spec, registry.directory),
+          signal, clock, dispatch: { mono: b.mono, wallMs: now.wallMs }, fresh: dispatchBudget.mono,
+          cutoff: dispatchBudget.cutoff, phaseCutoff, claimMs });
         if (!result || typeof result.stdout !== 'string' || typeof result.stderr !== 'string' ||
             result.exitCode !== undefined && result.exitCode !== 0 || result.code !== undefined && result.code !== 0 ||
-            result.signal || Buffer.byteLength(result.stdout || '') + Buffer.byteLength(result.stderr || '') > 4096 || abort.signal.aborted)
+            result.signal || Buffer.byteLength(result.stdout || '') + Buffer.byteLength(result.stderr || '') > 4096)
           fail('SUBMISSION_UNVERIFIED');
+        const requestHash = hash(spec);
+        acknowledge?.(requestHash);
         const after = await scope(registry, { self: true });
         if (!same(after.owner, original.owner) || !same(after.status, original.status)) fail('DISPATCH_CHANGED');
-        budget(original.owner.clockAnchor, registry.context, clock());
-        const outcome = { version: 1, requestHash: hash(spec), status: 'queued', identityVerified: false, readinessVerified: false, deploymentReady: false };
-        await once(registry, OUTCOME, outcome); return Object.freeze(outcome);
+        const outcome = { version: 1, requestHash, status: 'queued', identityVerified: false, readinessVerified: false, deploymentReady: false };
+        await once(registry, OUTCOME, outcome, () => {
+          budget(original.owner.clockAnchor, registry.context, clock()); check();
+        }); return Object.freeze(outcome);
       } catch {
         await once(registry, OUTCOME, { version: 1, requestHash: hash(spec), status: 'unverified', actionMayHaveCompleted: true }).catch(() => {});
         return Object.freeze({ status: 'unverified', actionMayHaveCompleted: true, identityVerified: false, readinessVerified: false, deploymentReady: false });
-      } finally { clearTimeout(timer); signal?.removeEventListener('abort', onAbort); }
+      }
     }
   });
 }
@@ -207,27 +209,42 @@ function validateRequest(spec, state, registry) {
       spec.version !== 1 || spec.kind !== 'native-worker-start-v1' || !same(spec.owner, state.owner) || !same(spec.context, registry.context) ||
       spec.launchId !== state.owner.launchId || spec.generationId !== state.entry.generationId || spec.unit !== state.entry.unit ||
       !Number.isSafeInteger(spec.dispatchWallMs) || !/^\d{1,20}$/.test(spec.dispatchMonotonicUs) || !/^\d{1,20}$/.test(spec.entryUntilMonotonicUs) ||
-      BigInt(spec.entryUntilMonotonicUs) !== BigInt(spec.dispatchMonotonicUs) + BigInt(RESERVE_MS) * 1000n ||
+      BigInt(spec.entryUntilMonotonicUs) !== BigInt(spec.dispatchMonotonicUs) + BigInt(claimWindowMs(budget(state.owner.clockAnchor, registry.context,
+        { wallMs: spec.dispatchWallMs, monotonicUs: spec.dispatchMonotonicUs }).remainingMs)) * 1000n ||
       !Number.isSafeInteger(spec.runtimeMaxUs) || spec.runtimeMaxUs <= 0) fail('REQUEST_INVALID');
 }
 async function claimNativeWorker(registry, clock = sampleClock) {
   const state = await scope(registry), spec = await registry.read(REQUEST);
   validateRequest(spec, state, registry);
-  const check = async () => {
-    const current = await scope(registry), now = clock(), b = budget(state.owner.clockAnchor, registry.context, now);
-    if (!same(current.owner, state.owner) || !same(current.status, state.status) || !same(await registry.read(REQUEST), spec) ||
-        now.wallMs < spec.dispatchWallMs || b.mono < BigInt(spec.dispatchMonotonicUs) || b.mono >= BigInt(spec.entryUntilMonotonicUs)) fail('ENTRY_EXPIRED_OR_CHANGED');
+  const claimMs = Number((BigInt(spec.entryUntilMonotonicUs) - BigInt(spec.dispatchMonotonicUs)) / 1000n);
+  function checkClock() {
+    const now = clock(), b = budget(state.owner.clockAnchor, registry.context, now);
+    if (now.wallMs < spec.dispatchWallMs || now.wallMs >= spec.dispatchWallMs + claimMs ||
+        b.mono < BigInt(spec.dispatchMonotonicUs) || b.mono >= BigInt(spec.entryUntilMonotonicUs)) fail('ENTRY_EXPIRED_OR_CHANGED');
+    if (BigInt(spec.entryUntilMonotonicUs) + BigInt(spec.runtimeMaxUs) > b.cutoff) fail('REQUEST_INVALID');
+  }
+  async function verifyEvidence() {
+    if (!same(await registry.read(REQUEST), spec)) fail('ENTRY_EXPIRED_OR_CHANGED');
     const outcome = await registry.read(OUTCOME);
     if (outcome && (outcome.status !== 'queued' || outcome.requestHash !== hash(spec))) fail('SUBMISSION_UNVERIFIED');
-    if (BigInt(spec.entryUntilMonotonicUs) + BigInt(spec.runtimeMaxUs) > b.cutoff) fail('REQUEST_INVALID');
-    const grantAtDispatch = budget(state.owner.clockAnchor, registry.context,
-      { wallMs: spec.dispatchWallMs, monotonicUs: spec.dispatchMonotonicUs });
-    if (spec.runtimeMaxUs > (Math.floor(grantAtDispatch.remainingMs) - RESERVE_MS - 5) * 1000) fail('REQUEST_INVALID');
+    checkClock();
+  }
+  const grantAtDispatch = budget(state.owner.clockAnchor, registry.context,
+    { wallMs: spec.dispatchWallMs, monotonicUs: spec.dispatchMonotonicUs });
+  if (spec.runtimeMaxUs > (Math.floor(grantAtDispatch.remainingMs) - claimMs - 5) * 1000) fail('REQUEST_INVALID');
+  // The scope above is the initial live validation. Repeating that full
+  // observation here consumes the claim window before identity can be written.
+  await verifyEvidence();
+  const check = async () => {
+    const current = await scope(registry);
+    if (!same(current.owner, state.owner) || !same(current.status, state.status) ||
+        !same(current.entry, state.entry)) fail('ENTRY_EXPIRED_OR_CHANGED');
+    await verifyEvidence();
   };
-  await check();
   const identity = await processIdentity();
   if (identity.pid === state.owner.owner.pid) fail('ENTRY_OWNER_COLLISION');
-  await once(registry, ENTERED, { version: 1, requestHash: hash(spec), processIdentity: { pid: identity.pid, bootId: identity.bootId, startTime: identity.startTime } });
+  await once(registry, ENTERED, { version: 1, requestHash: hash(spec),
+    processIdentity: { pid: identity.pid, bootId: identity.bootId, startTime: identity.startTime } }, checkClock);
   return { spec, workspace: state.workspace, check, remaining: () => budget(state.owner.clockAnchor, registry.context, clock()).remainingMs };
 }
 async function inspectNativeWorkerStart(registry, { allowBound = false } = {}) {
