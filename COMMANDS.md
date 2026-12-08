@@ -216,7 +216,7 @@ native_job_id='替换为原 jobId'
 
 ### Native HTTPS 入口
 
-以下命令限独立授权的实验窗口。0.6.0 受管回环 Native 支持范围仅含本机访问，`native-start` 拒绝 `--public`、`--named` 和 `--funnel`。当前版本的公网 HTTPS 交接与跨主机 Tailscale Serve 需各自实测后才可列入正式支持。
+以下命令限独立授权的实验窗口。0.6.0 受管回环 Native 支持范围仅含本机访问，`native-start` 拒绝 `--public`、`--named` 和 `--funnel`。跨主机 Tailnet Serve 和非 Tailnet 公网 Funnel 已完成隔离端到端验收，平台和正式部署边界见 [发布说明](RELEASE_NOTES.md#验收范围与已知边界)。
 
 先运行上面的 `lb native-start`，在另一个终端用 `lb native-https-ingress` 附着 HTTPS。两条命令使用同一工作区配置（仅一个已启用的工作区）和同一入口状态目录。自定义路径通过 `--config` 和 `--entry-dir` 传入。HTTPS 入口要求独立 ACK，使用显式指定的 Tailscale 可执行文件及私有 daemon socket（`--tailscale` / `--socket` 或 `LB_TAILSCALE` / `LB_TAILSCALE_SOCKET`）。daemon 应由本次入口独占，运行前应已完成 Tailscale 登录及该模式所需的 HTTPS 设置。
 
@@ -226,9 +226,9 @@ native_job_id='替换为原 jobId'
   --tailscale <ABS_BIN> --socket <ABS_SOCKET> \
   --ack I_UNDERSTAND_ISOLATED_NATIVE_HTTPS_INGRESS
 
-# 授权的公网网页联调使用独立 Funnel，443 需要显式确认
+# 授权的公网联调使用独立 Funnel，以下使用实测端口 8443
 ./scripts/lb native-https-ingress --workspace <ID> --transport funnel \
-  --https-port 443 --allow-port-443 --tailscale <ABS_BIN> --socket <ABS_SOCKET> \
+  --https-port 8443 --tailscale <ABS_BIN> --socket <ABS_SOCKET> \
   --ack I_UNDERSTAND_ISOLATED_NATIVE_HTTPS_INGRESS
 
 ./scripts/lb native-https-status
@@ -237,9 +237,9 @@ native_job_id='替换为原 jobId'
 ./scripts/lb native-https-stop
 ```
 
-显式使用 Funnel 时默认端口为 8443，也支持 10000。即使端口不同，只要目标 daemon 已有 Serve 或 Funnel 配置，入口就返回 `NATIVE_HTTPS_INGRESS_DAEMON_NOT_IDLE`。业务 443 Funnel 与 Native HTTPS 分别使用独立 daemon。需要同一 daemon 时，先在获授权的维护窗口核实原路由已撤销，再启动下一条入口。
+显式使用 Funnel 时默认端口为 8443，也支持 10000。使用 443 时须显式传入 `--https-port 443 --allow-port-443`。即使端口不同，只要目标 daemon 已有 Serve 或 Funnel 配置，入口就返回 `NATIVE_HTTPS_INGRESS_DAEMON_NOT_IDLE`。业务 443 Funnel 与 Native HTTPS 分别使用独立 daemon。需要同一 daemon 时，先在获授权的维护窗口核实原路由已撤销，再启动下一条入口。
 
-正常交接期间，入口最多容忍 10 秒已核实的维护状态。新 MCP 身份挑战和原 daemon 路由核验均须在该窗口内完成。连接中断后，客户端使用同一 HTTPS origin 和原工作区授权创建新 Streamable HTTP 会话，重新执行 initialize 和 tools/list，再以原 jobId 查询作业，避免重放。在线入口在工作区撤权、owner 失联、绑定改变或租期截止时撤销路由，租期取原 Worker 截止时间与 `--max-duration-ms` 中较早者（上限 30 分钟）。收尾时先用 `native-https-stop` 核对 `routeRevoked=true`，再按需 `native-stop`。状态中的 `cleanup.scope=local-daemon` 仅记录本地配置清除的证据。Serve 需从独立 Tailnet 客户端复核，Funnel 需从 Tailnet 外网络复核。保留 `cleanup-warning` 及 daemon 租约证据，避免使用全局 reset。原 Worker 已核实关闭后，可以启动 `native-archive-mcp`，再用 `native-https-ingress --archive-mode` 建立有独立租期的只读归档入口。旧版本写入的 HTTPS 状态缺少进程身份时，使用原前台终端退出其进程。
+正常交接期间，入口最多容忍 10 秒已核实的维护状态。新 MCP 身份挑战和原 daemon 路由核验均须在该窗口内完成。连接中断后，客户端使用同一 HTTPS origin 和原工作区授权创建新 Streamable HTTP 会话，重新执行 initialize 和 tools/list，再以原 jobId 查询作业，避免重放。在线入口在工作区撤权、owner 失联、绑定改变或租期截止时撤销路由，租期取原 Worker 截止时间与 `--max-duration-ms` 中较早者（上限 30 分钟）。收尾时先用 `native-https-stop` 核对 `routeRevoked=true`，再按需 `native-stop`。状态中的 `cleanup.scope=local-daemon` 仅记录本地配置清除的证据。Serve 需从独立 Tailnet 客户端复核，Funnel 需从 Tailnet 外网络复核。保留 `cleanup-warning` 及 daemon 租约证据，避免使用全局 reset。原 Worker 已核实关闭后，可以启动 `native-archive-mcp`，再用 `native-https-ingress --archive-mode` 建立有独立租期的只读归档入口。归档路由记录的截止时间可能晚于归档 MCP，后端停止后由 Ingress 健康检查撤路。正常收尾先撤归档路由并完成外部不可达复核，再从原前台会话停止归档 MCP。旧版本写入的 HTTPS 状态缺少进程身份时，使用原前台终端退出其进程。
 
 省略 `--transport` 时使用 Tailnet 内的 Serve。使用公网 Funnel 须显式指定 `--transport funnel` 并确认公网访问范围。两种方式都要求专用私有 daemon，发现其他路由时拒绝启动。受管启动先检查 Runtime，入口再验证原 MCP 后端的身份挑战。
 
