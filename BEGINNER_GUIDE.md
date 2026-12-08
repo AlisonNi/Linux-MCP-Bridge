@@ -126,3 +126,21 @@ LB_TAILSCALE_SOCKET=$HOME/.local/state/localbridge-linux/tailscale-lab/tailscale
 ## 5. 进阶能力
 
 如需启用 **通用 Linux 观察/诊断/构建 Profile**、**RK3588 硬件测试（V4L2/RKNN/RGA）** 或 **实验性 Worker 后端**，请参阅 [COMMANDS.md](COMMANDS.md)。
+
+
+## 6. Native Worker 与 Tailscale HTTPS 入口
+
+普通模式可继续按第 3 节操作。启用 Native 时，使用非 root Linux 用户、Node.js 24 或以上、可用的用户级 systemd manager 和 bubblewrap。首次构建通知组件还需要 C 编译器。
+
+1. 准备独立的 v2 配置文件，权限设为 `0600`。只启用一个 Private 工作区，使用新生成的 64 位十六进制 Token，设置 `commands=true`、`shell=false`、`desktop=false`。只需读文件时设 `write=false`，省略 `filesystemTrust`。使用自己的文件和目录，避免暴露生产项目。
+2. 使用三个互不嵌套的绝对路径作为工作区根、入口状态目录和 Transport 目录。入口和 Transport 目录使用 `0700`，入口路径尽量短。准备一个已登录、在线且 `serve status` 为空的专用 Tailscale daemon。使用可执行文件和该 daemon 的 socket 的绝对路径。
+3. 按 [README 的命令序列](README.md#native-worker-与-tailscale-https-快速上手)构建 Transport，执行 `native-check`。看到 `preflight-verified` 后启动前台 Worker。看到 `ready` 后，在另一终端启动 HTTPS Ingress。Serve 仅供 Tailnet 设备访问。获批的公网 Funnel 使用显式 `--transport funnel --https-port 8443`。若获批使用标准 HTTPS 端口，传入 `--https-port 443 --allow-port-443`，URL 可省略端口。Funnel 使用专用节点的 Tailscale DNS 名称。
+4. 从 `native-https-status` 获取 origin，再在私有终端使用 `native-url`。Serve 从另一台 Tailnet 设备验证，Funnel 从未接入该 Tailnet 的公网设备验证。成功连接后，若执行 Handoff，用新会话查询原 `jobId`。完整 MCP URL 的路径包含凭据。
+5. 结束时先 `native-https-stop`。确认 `routeRevoked=true`、专用 daemon 无配置且独立客户端无法建立新会话，再运行 `native-stop` 并核对关闭回执。只读归档需另开窗口，步骤和租期见 [Native HTTPS 入口](COMMANDS.md#native-https-入口)。
+
+| 现象 | 排查 |
+| --- | --- |
+| `untrusted Native runtime` | 核对 Node.js、启动器、源码、依赖及祖先路径。所有权须符合 Runtime Trust，移除非预期的组和其他用户写权限。 |
+| `NATIVE_ENTRY_LOCATION_REFUSED` / `NATIVE_ENTRY_PATH_LIMIT` | 使用三处互不嵌套的规范绝对路径。入口过长时改用更短的私有目录。 |
+| `FUNNEL_PRIVATE_SOCKET_INVALID` / `NATIVE_HTTPS_INGRESS_DAEMON_NOT_IDLE` | 确认 `--socket` 指向本次专用的本地 Unix socket，并用该 socket 只读查看现有路由。发现残留时核对所有权。 |
+| `NATIVE_ENTRY_MANAGER_TIMEOUT` | 用当前普通用户检查 `systemctl --user show -p Version` 和用户总线响应。 |

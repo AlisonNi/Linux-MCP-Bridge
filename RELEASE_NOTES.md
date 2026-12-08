@@ -1,6 +1,6 @@
 # LocalBridge 0.6.0 发布说明
 
-普通 Jobs 继续作为默认后端。Native Worker 是生产级显式 opt-in，范围限于非 root Linux 用户级 systemd、单工作区受管回环 Streamable HTTP。
+普通 Jobs 继续作为默认后端。Native Worker 是非 root Linux 用户级 systemd 上的显式 opt-in，提供单工作区受管回环 Streamable HTTP。需要远程访问时可使用单独授权的 Native HTTPS Ingress。
 
 - 启用时按 [运维命令](COMMANDS.md#32-执行后端与-native-worker-运维) 准备通知组件，使用 `lb native-start` 和显式 ACK，核实 `native-status` 为 `ready` 后接入客户端。
 - 状态管理使用 `native-status`。维护前暂停新作业，由原 owner 使用 `native-handoff` 替换 MCP 前台，确认同端口、原 Worker、原 jobId 和原截止时间。客户端重连后用原 jobId 对账。
@@ -11,7 +11,7 @@
 
 | 环境 | 已验证范围 |
 | --- | --- |
-| 原生 ARM64 / systemd 245 | Native Private 与 Shared（Group Read、Trusted Group）隔离。独立 Private 工作区另完成跨设备 Tailnet Serve 和非 Tailnet 公网 Funnel 端到端实机验收，包含在途作业交接、撤路和停机后只读归档。 |
+| 原生 ARM64 / systemd 245 | Native Private 与 Shared（Group Read、Trusted Group）隔离。独立 Private 工作区另完成跨设备 Tailnet Serve 和非 Tailnet 公网 Funnel 端到端实机验收（11/11 PASS），包含在途作业交接、撤路和停机后只读归档。 |
 | Ubuntu 24.04 ARM64 / systemd 255.4 | QEMU TCG 裸测确认 systemd 接受 Worker unit 属性。全生命周期仍待原生硬件或 KVM 环境复验。 |
 
 HTTPS 验收使用专用 daemon、独立授权与限时路由。生产部署支持范围仍以单独审批为准。OpenAI Secure MCP Tunnel 和 Gemini OAuth 不在本版支持范围内。

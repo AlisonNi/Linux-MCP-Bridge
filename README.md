@@ -210,6 +210,40 @@ npm ci --omit=dev
 
 > **常见提示**：若公网启动报 `PUBLIC_UNTRUSTED_PATH`，请对运行脚本移除组/他写权限（`chmod go-w src/*.cjs scripts/*.cjs scripts/*.py`）并确认工作区目录权限为 `0700`。
 
+### Native Worker 与 Tailscale HTTPS 快速上手
+
+普通 Bridge 默认使用 Ordinary Jobs，提供项目文件、沙箱命令、Linux 观察与可选 RK3588 工具。Native Worker 是单工作区显式 opt-in，由用户级 systemd 管理 Worker、Controller 和 Guard。Filesystem Trust Policy 提供 Private、Group Read 和 Trusted Group，后两种共享模式关闭命令执行。Native HTTPS Ingress 使用 Serve 提供 Tailnet 私有接入，或在独立授权下使用 Funnel 提供稳定的公网 Tailscale HTTPS 域名。
+
+先按[新手指南](BEGINNER_GUIDE.md#6-native-worker-与-tailscale-https-入口)准备独立配置、短入口目录和专用 daemon。以下变量均为占位参数。Serve 取 `TRANSPORT=serve`，获批公网联调时取 `TRANSPORT=funnel`。命令使用实测的 `8443`，Funnel 如选用 `443` 须同时传入 `--allow-port-443`。
+
+```bash
+./scripts/lb native-build-transport "$TRANSPORT_DIR"
+./scripts/lb native-check --workspace "$WORKSPACE_ID" --config "$CONFIG_PATH" --entry-dir "$ENTRY_DIR" --transport-dir "$TRANSPORT_DIR"
+# 在前台启动，等待 ready
+./scripts/lb native-start --workspace "$WORKSPACE_ID" --config "$CONFIG_PATH" --entry-dir "$ENTRY_DIR" --transport-dir "$TRANSPORT_DIR" --duration-ms 900000 --ack I_UNDERSTAND_NATIVE_ENTRY_OPT_IN
+# 另一个前台终端
+./scripts/lb native-https-ingress --workspace "$WORKSPACE_ID" --config "$CONFIG_PATH" --entry-dir "$ENTRY_DIR" --transport "$TRANSPORT" --https-port 8443 --tailscale "$TAILSCALE_BIN" --socket "$TAILSCALE_SOCKET" --max-duration-ms 900000 --ack I_UNDERSTAND_ISOLATED_NATIVE_HTTPS_INGRESS
+./scripts/lb native-https-status --entry-dir "$ENTRY_DIR"
+# HTTPS_ORIGIN 取状态返回的 origin。完整 URL 仅在私有终端查看
+./scripts/lb native-url --config "$CONFIG_PATH" --entry-dir "$ENTRY_DIR" --origin "$HTTPS_ORIGIN"
+./scripts/lb native-handoff --entry-dir "$ENTRY_DIR"
+./scripts/lb native-https-stop --entry-dir "$ENTRY_DIR"
+# 独立客户端确认撤路后再停 Worker
+./scripts/lb native-stop --entry-dir "$ENTRY_DIR"
+./scripts/lb native-evidence --entry-dir "$ENTRY_DIR" --config "$CONFIG_PATH"
+# 关闭回执与终态清理验证通过后，可启动只读归档
+./scripts/lb native-archive-mcp --config "$CONFIG_PATH" --entry-dir "$ENTRY_DIR" --duration-ms 900000 --ack I_UNDERSTAND_NATIVE_ENTRY_OPT_IN
+```
+
+Handoff 后用原 HTTPS origin 和工作区授权建立新 MCP 会话，按原 `jobId` 查询。需要远程归档时，可在专用 daemon 回到空闲状态后用同一 Ingress 命令加 `--archive-mode`。先撤归档路由并从独立客户端复核，再停止归档 MCP。
+
+| 环境 | 验收范围 |
+| --- | --- |
+| 原生 ARM64 / systemd 245 | Private、Group Read、Trusted Group 隔离。独立 Private 工作区完成跨设备 Tailnet Serve 和非 Tailnet 公网 Funnel，公网验收 11/11。 |
+| systemd 255.4 | 已验证 Worker unit 属性兼容，全生命周期待原生硬件或 KVM 复验。 |
+
+归档 MCP 与归档路由各自计算租期。路由标示截止可能稍晚，后端退出后由后台健康检查撤路，属于已知 P3 运维项。[验收细节](RELEASE_NOTES.md#验收范围与已知边界)
+
 ### 安全边界
 
 - **默认回环监听**：仅绑定 `127.0.0.1:6793`，拒绝携带 `Origin` 头的浏览器直连请求。
