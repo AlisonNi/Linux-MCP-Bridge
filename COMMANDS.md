@@ -4,45 +4,78 @@
 
 ---
 
-## 1. `scripts/lb` 本机管理命令
+## 1. 按使用频率查命令
 
-### 工作区配置
+[首次准备](#首次准备) · [高频启停](#高频启停) · [进阶维护](#进阶维护) · [诊断与体检](#诊断与体检)。变量和专用 daemon 的准备步骤见[新手指南](BEGINNER_GUIDE.md#场景-b个人多设备私有接入)。
+
+### 首次准备
+
+| 用途 | 示例 |
+| --- | --- |
+| 初始化普通 Bridge，登记第一个项目。 | `./scripts/lb init "$WORKSPACE_ROOT"` |
+| 已有配置时添加项目。 | `./scripts/lb add "$WORKSPACE_ROOT"` |
+| 查看工作区 ID 和权限。 | `./scripts/lb list` |
+| 准备 Native READY 通知组件，可重复核验。 | `./scripts/lb native-build-transport "$TRANSPORT_DIR"` |
+| 只读预检 Native 运行环境、工作区和 Transport。 | `./scripts/lb native-check --workspace "$WORKSPACE_ID" --config "$CONFIG_PATH" --entry-dir "$ENTRY_DIR" --transport-dir "$TRANSPORT_DIR"` |
+
+### 高频启停
+
+| 用途 | 示例 |
+| --- | --- |
+| 本机启动普通 Bridge。 | `./scripts/lb start` |
+| 查看普通 Bridge 状态。 | `./scripts/lb status` |
+| 在私有终端读取当前普通 Bridge 的工作区 URL。 | `./scripts/lb url` |
+| 正常关闭普通 Bridge。 | `./scripts/lb stop` |
+| 紧急切断普通 Bridge 隧道并终止作业。 | `./scripts/lb panic` |
+| 查看 Native Worker 状态和截止时间。 | `./scripts/lb native-status --entry-dir "$ENTRY_DIR" --config "$CONFIG_PATH"` |
+| 为已验证的 Ingress origin 生成 Native MCP URL。 | `./scripts/lb native-url --config "$CONFIG_PATH" --entry-dir "$ENTRY_DIR" --origin "$HTTPS_ORIGIN"` |
+| 先撤 Native HTTPS 路由，再从独立客户端复核。 | `./scripts/lb native-https-stop --entry-dir "$ENTRY_DIR"` |
+| 正常关闭 Native Worker，随后核对关闭回执。 | `./scripts/lb native-stop --entry-dir "$ENTRY_DIR"` |
+
+Native 前台启动的完整示例见[执行后端与 Native Worker 运维](#32-执行后端与-native-worker-运维)，远程接入参数见 [Native HTTPS 入口](#native-https-入口)。
+
+普通 Bridge 公网隧道各自需要相应依赖、配置与交互确认 `PUBLIC`。以下命令各选其一。Quick 和普通 Funnel 接受 1–72 小时，默认 12 小时。Named 接受 1–72 小时或 `0`，默认 `0` 会持续至手动停止。普通 Funnel 使用 `LB_TAILSCALE` 与 `LB_TAILSCALE_SOCKET` 指向专用 daemon。
 
 ```bash
-./scripts/lb init /abs/dir [name]          # 首次初始化配置并添加工作区
-./scripts/lb add /abs/dir [name]           # 追加工作区（路径在前、名称在后）
-./scripts/lb list                          # 列出全部工作区 ID、路径与权限（不打印 token）
-./scripts/lb unreachable                   # 检查失效/未挂载的工作区路径
-./scripts/lb enable <ID> | disable <ID>    # 启用或暂停工作区
-./scripts/lb set-write <ID> on|off         # 控制文件写入工具
-./scripts/lb set-commands <ID> on|off      # 控制命令执行（run_command）
-./scripts/lb set-shell <ID> on|off         # off=bubblewrap 沙箱（默认）；on=宿主 Bash
-./scripts/lb set-desktop <ID> on|off       # 控制 X11 + AT-SPI 桌面工具（默认 off）
-./scripts/lb rotate <ID>                   # 轮换该工作区 token（旧 URL 立即失效）
-./scripts/lb remove <ID>                   # 从配置移除工作区（不删磁盘文件）
-./scripts/lb show-url <ID>                 # 显示该工作区当前完整 MCP URL
+# Cloudflare Quick，临时地址
+./scripts/lb start --public 2
+# Cloudflare Named，已配置的域名
+./scripts/lb start --named 2
+# 普通 Bridge 的 Tailscale Funnel，使用专用节点的域名
+LB_TAILSCALE="$TAILSCALE_BIN" LB_TAILSCALE_SOCKET="$TAILSCALE_SOCKET" ./scripts/lb start --funnel 2
 ```
 
-### 服务与隧道生命周期
+### 进阶维护
 
-```bash
-./scripts/lb start                         # 仅本机 127.0.0.1:6793 启动
-./scripts/lb start --public [hours]        # Cloudflare Quick Tunnel（1–72 小时，默认 12，到期自动停止；需键入 PUBLIC）
-./scripts/lb start --named [hours]         # Cloudflare Named Tunnel（允许 0 或 1–72 小时，默认 0=持续运行直到手动 stop/panic；需键入 PUBLIC）
-./scripts/lb start --funnel [hours]        # Tailscale Funnel（1–72 小时，默认 12，到期自动停止；需设 LB_TAILSCALE 与 LB_TAILSCALE_SOCKET 并键入 PUBLIC）
-./scripts/lb status                        # 查看服务、隧道、截止时间与工作区汇总
-./scripts/lb logs                          # 查看 systemd --user 服务日志
-./scripts/lb stop                          # 正常停止服务与隧道
-./scripts/lb restart [--public|--funnel N] # 停止后按指定模式重启
-./scripts/lb panic                         # 紧急停止：立即断开公网并终止全部运行作业
-```
+| 用途 | 示例 |
+| --- | --- |
+| 保留在途作业并交接 Native MCP 前台，客户端随后重连。 | `./scripts/lb native-handoff --entry-dir "$ENTRY_DIR"` |
+| 关闭回执验证后列出保留的历史作业。 | `./scripts/lb native-jobs --entry-dir "$ENTRY_DIR" --config "$CONFIG_PATH"` |
+| 用原作业 ID 读取结果，不重放命令。 | `./scripts/lb native-job "$JOB_ID" --entry-dir "$ENTRY_DIR" --config "$CONFIG_PATH"` |
+| 已验证停机后临时启动只读归档 MCP。 | `./scripts/lb native-archive-mcp --entry-dir "$ENTRY_DIR" --config "$CONFIG_PATH" --duration-ms 900000 --ack I_UNDERSTAND_NATIVE_ENTRY_OPT_IN` |
+| 启用或暂停普通工作区。 | `./scripts/lb enable "$WORKSPACE_ID"` / `./scripts/lb disable "$WORKSPACE_ID"` |
+| 关闭文件写入、命令、宿主 Bash 或桌面能力。 | 分别用 `./scripts/lb set-write "$WORKSPACE_ID" off`、`./scripts/lb set-commands "$WORKSPACE_ID" off`、`./scripts/lb set-shell "$WORKSPACE_ID" off`、`./scripts/lb set-desktop "$WORKSPACE_ID" off`。 |
+| 轮换默认配置中该工作区的 Token，使旧地址失效。 | `./scripts/lb rotate "$WORKSPACE_ID"` |
+| 从普通配置注销工作区，保留磁盘文件。 | `./scripts/lb remove "$WORKSPACE_ID"` |
+
+### 诊断与体检
+
+| 用途 | 示例 |
+| --- | --- |
+| 查看普通 Bridge 用户级服务日志。 | `./scripts/lb logs 30` |
+| 查找不可达的已登记目录。 | `./scripts/lb unreachable` |
+| 查看 Native HTTPS 的 origin、状态与撤路记录。 | `./scripts/lb native-https-status --entry-dir "$ENTRY_DIR"` |
+| 读取脱敏生命周期证据、关闭回执及作业记录。 | `./scripts/lb native-evidence --entry-dir "$ENTRY_DIR" --config "$CONFIG_PATH"` |
+| 在线核验 MCP 协议与后端，另采协议快照。 | `./scripts/lb native-evidence --entry-dir "$ENTRY_DIR" --config "$CONFIG_PATH" --capture-protocol` |
 
 ### 单工程限时 Coding 窗口（Tailscale Funnel）
 
 ```bash
-./scripts/lb coding-check --root /abs/project --origin https://<host>.ts.net --minutes 30
-./scripts/lb coding-start --root /abs/project --origin https://<host>.ts.net --until <UTC_ISO> --expect-review <SHA256>
-./scripts/lb coding-status | coding-url | coding-stop
+./scripts/lb coding-check --root "$WORKSPACE_ROOT" --origin "$HTTPS_ORIGIN" --minutes 30
+./scripts/lb coding-start --root "$WORKSPACE_ROOT" --origin "$HTTPS_ORIGIN" --until "$UNTIL_UTC" --expect-review "$REVIEW_SHA256"
+./scripts/lb coding-status
+./scripts/lb coding-url
+./scripts/lb coding-stop
 ```
 
 ---
@@ -177,7 +210,7 @@ LOCALBRIDGE_WORKER_BACKEND=0 ./scripts/lb start
 ```bash
 # 1. 在私有 0700 目录构建/核验 READY=1 通知组件（首次构建，后续幂等校验）
 ./scripts/lb native-build-transport "$HOME/.local/state/localbridge-linux/ready-transport"
-./scripts/lb native-check --workspace <ID> \
+./scripts/lb native-check --workspace "$WORKSPACE_ID" \
   --transport-dir "$HOME/.local/state/localbridge-linux/ready-transport"
 
 # 2. 启动受管 Native Worker 会话（可选 --port 指定回环端口，默认 0 随机端口；--duration-ms 为 10000..1800000）
@@ -222,19 +255,19 @@ native_job_id='替换为原 jobId'
 
 ```bash
 # Tailnet 内使用 Serve，默认 443，受 tailnet 访问规则及 MCP 工作区 Token 控制
-./scripts/lb native-https-ingress --workspace <ID> --transport serve \
-  --tailscale <ABS_BIN> --socket <ABS_SOCKET> \
+./scripts/lb native-https-ingress --workspace "$WORKSPACE_ID" --config "$CONFIG_PATH" --entry-dir "$ENTRY_DIR" --transport serve \
+  --tailscale "$TAILSCALE_BIN" --socket "$TAILSCALE_SOCKET" \
   --ack I_UNDERSTAND_ISOLATED_NATIVE_HTTPS_INGRESS
 
 # 授权的公网联调使用独立 Funnel，以下使用实测端口 8443
-./scripts/lb native-https-ingress --workspace <ID> --transport funnel \
-  --https-port 8443 --tailscale <ABS_BIN> --socket <ABS_SOCKET> \
+./scripts/lb native-https-ingress --workspace "$WORKSPACE_ID" --config "$CONFIG_PATH" --entry-dir "$ENTRY_DIR" --transport funnel \
+  --https-port 8443 --tailscale "$TAILSCALE_BIN" --socket "$TAILSCALE_SOCKET" \
   --ack I_UNDERSTAND_ISOLATED_NATIVE_HTTPS_INGRESS
 
-./scripts/lb native-https-status
+./scripts/lb native-https-status --entry-dir "$ENTRY_DIR"
 # 使用 status 返回的 origin，仅在私有终端获取含工作区 Token 的完整地址
-./scripts/lb native-url --origin <HTTPS_ORIGIN>
-./scripts/lb native-https-stop
+./scripts/lb native-url --config "$CONFIG_PATH" --entry-dir "$ENTRY_DIR" --origin "$HTTPS_ORIGIN"
+./scripts/lb native-https-stop --entry-dir "$ENTRY_DIR"
 ```
 
 显式使用 Funnel 时默认端口为 8443，也支持 10000。使用 443 时须显式传入 `--https-port 443 --allow-port-443`。即使端口不同，只要目标 daemon 已有 Serve 或 Funnel 配置，入口就返回 `NATIVE_HTTPS_INGRESS_DAEMON_NOT_IDLE`。业务 443 Funnel 与 Native HTTPS 分别使用独立 daemon。需要同一 daemon 时，先在获授权的维护窗口核实原路由已撤销，再启动下一条入口。
