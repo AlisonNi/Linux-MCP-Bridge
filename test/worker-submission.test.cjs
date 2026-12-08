@@ -102,11 +102,12 @@ test('native submission: too little time, revoked config and changed workspace r
 });
 test('native submission: thrown, nonzero or malformed command outcomes remain uncertain and redact raw diagnostics', async t => {
   for (const value of [null, { stdout: '', stderr: '', exitCode: 1 }, { stdout: 'x'.repeat(4097), stderr: '' }, 'throw']) {
-    const f = await fixture(t); const secret = f.workspace.token; const dispatched = [];
+    const f = await fixture(t); const secret = f.workspace.token; const dispatched = [], diagnostics = [];
     const result = await createNativeWorkerSubmitter({ registry: f.registry, command: async (exe, args) => {
       dispatched.push({ exe, args });
       if (value === 'throw') throw new Error(secret); return value;
-    } }).submit(f.plan);
+    } }).submit(f.plan, { onFailure: reason => diagnostics.push(reason) });
+    assert.deepEqual(diagnostics, ['command-failed']);
     assert.equal(dispatched.length, 1, 'DEV-COLLECT: failed or malformed submission is never retried');
     assert.equal(dispatched[0].args.filter(a => a === '--collect').length, 1);
     assert.equal(result.status, 'unverified'); assert.equal(result.actionMayHaveCompleted, true);
@@ -120,8 +121,8 @@ for (const scenario of [
   { label: '1289ms ACK', elapsed: 1289, status: 'queued' },
   { label: '1289ms ACK after 850ms request work', elapsed: 1289, setupMs: 850, status: 'queued' },
   { label: 'ACK beyond the original claim deadline', elapsed: 1289, setupMs: 7000, status: 'unverified' },
-  { label: 'ACK after the command deadline', elapsed: 2001, status: 'unverified' },
-  { label: 'wall-clock rollback during ACK', elapsed: 500, wallDelta: -1, status: 'unverified' },
+  { label: 'ACK after the command deadline', elapsed: 2001, status: 'unverified', diagnostic: 'ack-timeout' },
+  { label: 'wall-clock rollback during ACK', elapsed: 500, wallDelta: -1, status: 'unverified', diagnostic: 'scope-changed' },
   { label: 'forward clock jump beyond authorization', elapsed: 500, wallDelta: 45001, status: 'unverified' }
 ]) test('native submission: ' + scenario.label + ' respects the original request', async t => {
   const f = await fixture(t);
@@ -137,7 +138,9 @@ for (const scenario of [
     advance(scenario.elapsed, scenario.wallDelta);
     return ack();
   } });
-  const result = await submitter.submit(f.plan);
+  const diagnostics = [];
+  const result = await submitter.submit(f.plan, { onFailure: reason => diagnostics.push(reason) });
+  if (scenario.diagnostic) assert.deepEqual(diagnostics, [scenario.diagnostic]);
   assert.equal(result.status, scenario.status);
   assert.equal(result.identityVerified, false);
   assert.equal(result.readinessVerified, false);

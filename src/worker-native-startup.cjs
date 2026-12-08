@@ -48,7 +48,7 @@ function createNativeStartup({ registry, driver, command, registrationPolicy = L
   return Object.freeze({ deploymentReady: false,
     async start() {
       if (used) throw new Error('WORKER_NATIVE_STARTUP_ALREADY_USED'); used = true;
-      let stage = 'preflight', owner, status, registrationFailure, claimed = false, abortPermit = null;
+      let stage = 'preflight', owner, status, registrationFailure, submissionFailure, claimed = false, abortPermit = null;
       const origin = sampleClock(), context = registry.context, abort = new AbortController(); let last = origin;
       const untilWall = Math.min(origin.wallMs + STARTUP_MS, Date.parse(context.deadline));
       const untilMono = BigInt(origin.monotonicUs) + BigInt(Math.max(0, untilWall - origin.wallMs)) * 1000n;
@@ -170,7 +170,7 @@ function createNativeStartup({ registry, driver, command, registrationPolicy = L
           const result = await bounded(acknowledge => {
             const now = sampleClock();
             const fromWall = BigInt(now.monotonicUs) + BigInt(phaseWall - now.wallMs) * 1000n;
-            return submitter.submit(plan, { signal: abort.signal, acknowledge, phaseCutoff: fromWall < phaseCutoff ? fromWall : phaseCutoff });
+            return submitter.submit(plan, { signal: abort.signal, acknowledge, onFailure: reason => { submissionFailure = reason; }, phaseCutoff: fromWall < phaseCutoff ? fromWall : phaseCutoff });
           }, SUBMIT_MS, true);
           if (result.status !== 'queued' || result.identityVerified !== false || result.readinessVerified !== false || result.deploymentReady !== false) fail();
           queued[role] = true;
@@ -218,7 +218,7 @@ function createNativeStartup({ registry, driver, command, registrationPolicy = L
           abortResult = await authority.executeStartupAbort({ registry, driver, permit: abortPermit, reason: 'startup-failed' }).catch(() => null);
         }
         const outcome = { version: 1, status: 'unverified', ...(owner ? { launchId: owner.launchId } : {}), attempted, queueAcknowledged: queued, bound,
-          failureStage: stage, failureCode: /^WORKER_[A-Z_]+$/.test(error.code || error.message) ? error.code || error.message : 'UNVERIFIED', ...(registrationFailure ? { registrationFailure } : {}), startupRegisteredVerified: false, readyNotificationSent: false, controllerAdmitted: false,
+          failureStage: stage, failureCode: /^WORKER_[A-Z_]+$/.test(error.code || error.message) ? error.code || error.message : 'UNVERIFIED', ...(registrationFailure ? { registrationFailure } : {}), ...(submissionFailure ? { submissionFailure } : {}), startupRegisteredVerified: false, readyNotificationSent: false, controllerAdmitted: false,
           cleanupVerified: false, deploymentReady: false, ...(abortResult ? { startupAbort: { cleanupVerified: abortResult.cleanupVerified, evidencePersisted: abortResult.evidencePersisted, unverifiedTargets: abortResult.unverifiedTargets, frozen: abortResult.frozen } } : {}) };
         if (claimed) await once(registry, 'native-startup-result.json', outcome).catch(() => {});
         return Object.freeze(outcome);

@@ -14,6 +14,7 @@ const { StreamableHTTPClientTransport } = require('@modelcontextprotocol/sdk/cli
 const { mkTempDir } = require('../scripts/lb-temp-root.cjs');
 const { buildReadyTransport } = require('../src/ready-transport.cjs');
 const { createSystemdInstanceDriver } = require('../src/worker-systemd.cjs');
+const { workerExecStartUs } = require('../src/worker-startup-budget.cjs');
 const { createNativeProduct } = require('../src/worker-native-product.cjs');
 const {
   NATIVE_ENTRY_ACK,
@@ -144,7 +145,7 @@ async function createEntryHarness(t) {
             NoNewPrivileges: 'yes', SendSIGKILL: 'yes', UMask: '0077', Transient: 'yes', Type: guard ? 'notify' : 'exec',
             NotifyAccess: guard ? 'main' : 'none',
             RuntimeMaxUSec: (role === 'worker' ? spec.runtimeMaxUs : spec.runtimeUs) + 'us',
-            TimeoutStartUSec: guard ? spec.startupUs + 'us' : '1500ms',
+            TimeoutStartUSec: (role === 'worker' ? workerExecStartUs(spec) : spec.startupUs) + 'us',
             TimeoutStopUSec: guard ? '5s' : '15s',
             InactiveExitTimestampMonotonic: dispatch,
             ActiveEnterTimestampMonotonic: guard ? '0' : (BigInt(dispatch) + 1000n).toString()

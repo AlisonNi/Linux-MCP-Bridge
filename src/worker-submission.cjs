@@ -163,7 +163,7 @@ function createNativeWorkerSubmitter({ registry, command, clock = sampleClock } 
   if (![registry.directory, process.execPath, ENTRY].every(cleanPath)) fail('PATH_INVALID');
   let used = false;
   return Object.freeze({ deploymentReady: false, evidence: 'injected-worker-submission-only',
-    async submit(plan, { signal, phaseCutoff, acknowledge } = {}) {
+    async submit(plan, { signal, phaseCutoff, acknowledge, onFailure } = {}) {
       if (used) fail('ALREADY_USED'); used = true;
       if (signal !== undefined && !(signal instanceof AbortSignal)) fail('SIGNAL_INVALID');
       if (signal?.aborted) fail('ABORTED');
@@ -177,6 +177,7 @@ function createNativeWorkerSubmitter({ registry, command, clock = sampleClock } 
         unit: plan.unit, context: registry.context, owner: original.owner, dispatchWallMs: now.wallMs,
         dispatchMonotonicUs: b.mono.toString(), entryUntilMonotonicUs: entryUntil.toString(), runtimeMaxUs: runtime };
       await once(registry, REQUEST, spec);
+      let failure = 'scope-changed';
       try {
         const current = await scope(registry, { self: true }), currentTime = clock();
         const dispatchBudget = budget(original.owner.clockAnchor, registry.context, currentTime);
@@ -185,6 +186,7 @@ function createNativeWorkerSubmitter({ registry, command, clock = sampleClock } 
             dispatchBudget.mono >= BigInt(spec.entryUntilMonotonicUs) ||
             BigInt(spec.entryUntilMonotonicUs) + BigInt(spec.runtimeMaxUs) > dispatchBudget.cutoff || signal?.aborted)
           fail('DISPATCH_CHANGED');
+        failure = 'command-failed';
         const { result, check } = await confirmSubmission({ command, args: nativeWorkerCommandArgs(spec, registry.directory),
           signal, clock, dispatch: { mono: b.mono, wallMs: now.wallMs }, fresh: dispatchBudget.mono,
           cutoff: dispatchBudget.cutoff, phaseCutoff, claimMs });
@@ -194,13 +196,19 @@ function createNativeWorkerSubmitter({ registry, command, clock = sampleClock } 
           fail('SUBMISSION_UNVERIFIED');
         const requestHash = hash(spec);
         acknowledge?.(requestHash);
+        failure = 'scope-changed';
         const after = await scope(registry, { self: true });
         if (!same(after.owner, original.owner) || !same(after.status, original.status)) fail('DISPATCH_CHANGED');
         const outcome = { version: 1, requestHash, status: 'queued', identityVerified: false, readinessVerified: false, deploymentReady: false };
         await once(registry, OUTCOME, outcome, () => {
           budget(original.owner.clockAnchor, registry.context, clock()); check();
         }); return Object.freeze(outcome);
-      } catch {
+      } catch (error) {
+        if (error?.code === 'WORKER_NATIVE_SUBMISSION_SCOPE_CHANGED') failure = 'scope-changed';
+        else if (error?.code === 'WORKER_NATIVE_ACK_TIMEOUT' ||
+            failure === 'command-failed' && error?.killed && error.signal === 'SIGTERM' && error.code === null)
+          failure = 'ack-timeout';
+        try { onFailure?.(failure); } catch { /* Diagnostics cannot change submission evidence. */ }
         await once(registry, OUTCOME, { version: 1, requestHash: hash(spec), status: 'unverified', actionMayHaveCompleted: true }).catch(() => {});
         return Object.freeze({ status: 'unverified', actionMayHaveCompleted: true, identityVerified: false, readinessVerified: false, deploymentReady: false });
       }

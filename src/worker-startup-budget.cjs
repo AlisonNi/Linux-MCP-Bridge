@@ -39,11 +39,13 @@ async function confirmSubmission({ command, args, signal, clock, dispatch, fresh
   const deadline = [ackUntil, claimUntil].reduce((first, second) => first < second ? first : second, authorizedUntil);
   const ackUntilWall = Math.min(start.wallMs + ACK_MS, dispatch.wallMs + claimMs);
   const controller = new AbortController();
-  const timeoutError = () => new Error('TIMEOUT');
+  const timeoutError = () => Object.assign(new Error('TIMEOUT'), { code: 'WORKER_NATIVE_ACK_TIMEOUT' });
   let timer, onAbort, lastMono = fresh, lastWall = dispatch.wallMs;
   function check(ack = false) {
     const now = clock(), mono = BigInt(now.monotonicUs);
-    if (controller.signal.aborted || signal?.aborted || now.wallMs < lastWall || mono < lastMono ||
+    if (now.wallMs < lastWall || mono < lastMono)
+      throw Object.assign(new Error('CLOCK_CHANGED'), { code: 'WORKER_NATIVE_SUBMISSION_SCOPE_CHANGED' });
+    if (controller.signal.aborted || signal?.aborted ||
         mono >= (ack ? deadline : authorizedUntil) || ack && now.wallMs >= ackUntilWall)
       throw timeoutError();
     lastMono = mono;

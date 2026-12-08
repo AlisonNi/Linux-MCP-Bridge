@@ -94,9 +94,13 @@ async function runCli(argv, { bindManager = defaultBindManager, publishReady, si
       timeout: 2000, maxBuffer: 4096, encoding: 'utf8',
       env: { PATH: '/usr/bin:/bin', XDG_RUNTIME_DIR: '/run/user/' + uid,
         DBUS_SESSION_BUS_ADDRESS: 'unix:path=/run/user/' + uid + '/bus' }
-    }).catch(() => fail('NATIVE_ENTRY_MANAGER_UNAVAILABLE'));
+    }).catch(error => {
+      if (error.killed && error.signal === 'SIGTERM' && error.code === null)
+        fail('NATIVE_ENTRY_MANAGER_TIMEOUT');
+      fail('NATIVE_ENTRY_MANAGER_COMMAND_FAILED');
+    });
     const version = /^Version=([0-9][A-Za-z0-9.+~_-]*)$/m.exec(manager.stdout)?.[1];
-    if (!version) fail('NATIVE_ENTRY_MANAGER_UNAVAILABLE');
+    if (!version) fail('NATIVE_ENTRY_MANAGER_VERSION_INVALID');
     return { ...result, systemdUserManager: version };
   }
   if (sub === 'status') {
